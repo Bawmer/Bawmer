@@ -1,0 +1,368 @@
+{
+  ".github/workflows/mastering-compressor.yml": {
+    "mtime": 1795711387.325261,
+    "seen": 1795990778.40418,
+    "ast_hash": "4ea642551807c010285ddacb9a6e3f0e",
+    "semantic_hash": ""
+  },
+  "electron/main.js": {
+    "mtime": 1795711387.325261,
+    "seen": 1795990778.4041867,
+    "ast_hash": "31a765121603ccc0a9a266a04bb0e935",
+    "semantic_hash": ""
+  },
+  "electron/preload.js": {
+    "mtime": 1795711387.325609,
+    "seen": 1795990778.404189,
+    "ast_hash": "19154486588d7f6960d6659ede04d8ab",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/dsp/include/lumen/ColorStage.h": {
+    "mtime": 1795711387.3274932,
+    "seen": 1795990778.4041908,
+    "ast_hash": "3414643cb5dd41fc99a1acb3091a84f3",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/dsp/include/lumen/CompressorEngine.h": {
+    "mtime": 1795711387.3275938,
+    "seen": 1795990778.4041917,
+    "ast_hash": "04b0f5a59b8477251f1662a681b89748",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/dsp/include/lumen/DspCommon.h": {
+    "mtime": 1795711387.3275938,
+    "seen": 1795990778.404193,
+    "ast_hash": "fe3c971733d7ed135a05a2c20d0225bf",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/dsp/include/lumen/Envelope.h": {
+    "mtime": 1795711387.3275938,
+    "seen": 1795990778.4041939,
+    "ast_hash": "367a88c8dbfdc09ec11952600f18adee",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/dsp/include/lumen/FeedbackSolver.h": {
+    "mtime": 1795711387.3275938,
+    "seen": 1795990778.4041946,
+    "ast_hash": "2977b2b923d9dc10042d94ff45c64327",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/dsp/include/lumen/Filters.h": {
+    "mtime": 1795711387.3275938,
+    "seen": 1795990778.4041958,
+    "ast_hash": "f4510afe88a348d792033e118d597b56",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/dsp/include/lumen/GainComputer.h": {
+    "mtime": 1795711387.3275938,
+    "seen": 1795990778.4041965,
+    "ast_hash": "f2a888a36d1633e5e59bcc05d259b817",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/dsp/include/lumen/Lookahead.h": {
+    "mtime": 1795711387.3275938,
+    "seen": 1795990778.4041975,
+    "ast_hash": "67f035ec8f3755594e7fb56dae038612",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/dsp/include/lumen/Oversampler.h": {
+    "mtime": 1795711387.3275938,
+    "seen": 1795990778.4041984,
+    "ast_hash": "222c463757d616791df2e274e8127e37",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/dsp/include/lumen/TruePeak.h": {
+    "mtime": 1795711387.3275938,
+    "seen": 1795990778.4041994,
+    "ast_hash": "52b1ae757d899ca23139b32a04c0734a",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/Displays.cpp": {
+    "mtime": 1795711387.3284552,
+    "seen": 1795990778.4042,
+    "ast_hash": "afb047c28f4124d1357ed723364917e2",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/Displays.h": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.404201,
+    "ast_hash": "5aaff2122af7932bb97ee9b210f488b9",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/LookAndFeel.cpp": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.4042017,
+    "ast_hash": "f056e9c64da525791e35d0ceab4c2801",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/LookAndFeel.h": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.4042025,
+    "ast_hash": "f30ebc8eb916919339c6ffa484ebcfdb",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/Parameters.cpp": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.404204,
+    "ast_hash": "4f52786b5073c982ad38c4ef72a89ba1",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/Parameters.h": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.4042048,
+    "ast_hash": "4750d60174f90ec31387f1478e921423",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/PluginEditor.cpp": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.4042056,
+    "ast_hash": "a046c8320cd1a72cc798bdb3ddbb5637",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/PluginEditor.h": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.4042063,
+    "ast_hash": "3304145bede07e5df96e55d875c8f02d",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/PluginProcessor.cpp": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.404207,
+    "ast_hash": "23060e9b4bbeaab433c817a88bc84c39",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/PluginProcessor.h": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.404208,
+    "ast_hash": "545f7e147936aa9a744c30e6a254b02a",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/PresetManager.cpp": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.4042087,
+    "ast_hash": "8c4c9b2387fb8eeaa1bb3e52f87f8f8d",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/plugin/Source/PresetManager.h": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.4042096,
+    "ast_hash": "ce1b8d54b8670962ab5b1c929d949e48",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/tests/TestMain.cpp": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.4042103,
+    "ast_hash": "03d38be6759cf9060f9729e0740c021c",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/tools/PluginTests.cpp": {
+    "mtime": 1795711387.3285332,
+    "seen": 1795990778.4042113,
+    "ast_hash": "1bb8e2706449d04a97e4684772814510",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/tools/UiSnapshot.cpp": {
+    "mtime": 1795711387.3299043,
+    "seen": 1795990778.404212,
+    "ast_hash": "c619d2df2ddb0f4a537ffe985994d848",
+    "semantic_hash": ""
+  },
+  "package.json": {
+    "mtime": 1795711387.3299043,
+    "seen": 1795990778.4042127,
+    "ast_hash": "d0f558e09692e98bcd458c90b6a793e4",
+    "semantic_hash": ""
+  },
+  "public/desktop/app.js": {
+    "mtime": 1795711387.330777,
+    "seen": 1795990778.4042132,
+    "ast_hash": "47072d8b25e487132167ac2ebdca1f6f",
+    "semantic_hash": ""
+  },
+  "public/desktop/audio-engine.js": {
+    "mtime": 1795711387.3313107,
+    "seen": 1795990778.404214,
+    "ast_hash": "1ff502ab7ad259b7d4cc815880119059",
+    "semantic_hash": ""
+  },
+  "public/desktop/capture-worklet.js": {
+    "mtime": 1795711387.3313107,
+    "seen": 1795990778.4042149,
+    "ast_hash": "efa899ff72236a77b3ed695dc758e016",
+    "semantic_hash": ""
+  },
+  "public/desktop/compositor.js": {
+    "mtime": 1795711387.3313107,
+    "seen": 1795990778.4042153,
+    "ast_hash": "2874ea597b6a1702deee5a11679ffa63",
+    "semantic_hash": ""
+  },
+  "public/desktop/editor.js": {
+    "mtime": 1795711387.3313107,
+    "seen": 1795990778.404216,
+    "ast_hash": "63cbf5b14f5f651299d357c3fe53e72a",
+    "semantic_hash": ""
+  },
+  "public/desktop/region.js": {
+    "mtime": 1795711387.3313107,
+    "seen": 1795990778.4042168,
+    "ast_hash": "835bfaf3c7bef18a9ad67ebd071dd398",
+    "semantic_hash": ""
+  },
+  "public/desktop/styles.css": {
+    "mtime": 1795711387.3313107,
+    "seen": 1795990778.4042172,
+    "ast_hash": "7d7155089800e4071cc2c61da7c522b2",
+    "semantic_hash": ""
+  },
+  "public/desktop/util.js": {
+    "mtime": 1795711387.3313107,
+    "seen": 1795990778.4042182,
+    "ast_hash": "3f6872a6151aa22ac94d701aba39596b",
+    "semantic_hash": ""
+  },
+  "public/mobile/mobile.css": {
+    "mtime": 1795711387.332254,
+    "seen": 1795990778.404219,
+    "ast_hash": "f86dbc00e55d3219ee111b56029226b3",
+    "semantic_hash": ""
+  },
+  "public/mobile/mobile.js": {
+    "mtime": 1795711387.332254,
+    "seen": 1795990778.4042194,
+    "ast_hash": "ea57b3ae4a2e2c3761ff207099ef026b",
+    "semantic_hash": ""
+  },
+  "server/app.js": {
+    "mtime": 1795711387.8420417,
+    "seen": 1795990778.40422,
+    "ast_hash": "ebd8f020b5f3f5bd54387421e6b81f95",
+    "semantic_hash": ""
+  },
+  "server/daw.js": {
+    "mtime": 1795711387.8474205,
+    "seen": 1795990778.4042208,
+    "ast_hash": "543409254aa8d2fe20d3bdf034f0a685",
+    "semantic_hash": ""
+  },
+  "server/exporter.js": {
+    "mtime": 1795711387.8474205,
+    "seen": 1795990778.4042218,
+    "ast_hash": "20e5bdb28e09e5f7890d605b1b8cb32b",
+    "semantic_hash": ""
+  },
+  "server/index.js": {
+    "mtime": 1795711387.8474205,
+    "seen": 1795990778.4042225,
+    "ast_hash": "45a516645f7bfbfdd972fd5388ac22d0",
+    "semantic_hash": ""
+  },
+  "server/live.js": {
+    "mtime": 1795711387.8474205,
+    "seen": 1795990778.4042277,
+    "ast_hash": "12252766746787d89d7040b817611451",
+    "semantic_hash": ""
+  },
+  "server/net.js": {
+    "mtime": 1795711387.8474205,
+    "seen": 1795990778.4042287,
+    "ast_hash": "c5718b876731931a47813ee33985ac86",
+    "semantic_hash": ""
+  },
+  "server/sessions.js": {
+    "mtime": 1795711387.8474205,
+    "seen": 1795990778.4042294,
+    "ast_hash": "60e3b5bcd4c5387bef97c110841ba3fc",
+    "semantic_hash": ""
+  },
+  "server/sync.js": {
+    "mtime": 1795711387.8474205,
+    "seen": 1795990778.4042299,
+    "ast_hash": "e0a7fcaccfad0a2b8d24d2d194873a3d",
+    "semantic_hash": ""
+  },
+  "server/wav.js": {
+    "mtime": 1795711387.8474205,
+    "seen": 1795990778.4042306,
+    "ast_hash": "84d7208ba7e265cfd67ddfea2bd75a72",
+    "semantic_hash": ""
+  },
+  "test/e2e.js": {
+    "mtime": 1795711387.8474205,
+    "seen": 1795990778.4042313,
+    "ast_hash": "76ec58065809d60aea91608843223cf2",
+    "semantic_hash": ""
+  },
+  "test/unit/core.test.js": {
+    "mtime": 1795711387.8480008,
+    "seen": 1795990778.4042323,
+    "ast_hash": "942774e58264ac14fa4e1b8c356e65e9",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1795711387.325261,
+    "seen": 1795990778.404233,
+    "ast_hash": "d3c47dc7c107218e343fe0b749199e9d",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/CMakeLists.txt": {
+    "mtime": 1795711387.3256598,
+    "seen": 1795990778.4042335,
+    "ast_hash": "78057cc5a5992f6222b895604338e67d",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/README.md": {
+    "mtime": 1795711387.3256598,
+    "seen": 1795990778.4042342,
+    "ast_hash": "76fb5d2718e08672587291e2e4d1e1b3",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/docs/DSP_ENGINE_PROMPT.md": {
+    "mtime": 1795711387.3256598,
+    "seen": 1795990778.4042351,
+    "ast_hash": "61eb6a457b6a96a5858debd131a884bb",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/docs/ENGINE_NOTES.md": {
+    "mtime": 1795711387.3260372,
+    "seen": 1795990778.4042356,
+    "ast_hash": "a0ebd8fc42c055ad084bee83c8a06545",
+    "semantic_hash": ""
+  },
+  "public/desktop/index.html": {
+    "mtime": 1795711387.3313107,
+    "seen": 1795990778.4042366,
+    "ast_hash": "dc2e49a7c13e6ba743f9f01a9d48b85c",
+    "semantic_hash": ""
+  },
+  "public/desktop/mini.html": {
+    "mtime": 1795711387.3313107,
+    "seen": 1795990778.4042373,
+    "ast_hash": "f03339d738a7e43d77011ddcde4bffe7",
+    "semantic_hash": ""
+  },
+  "public/mobile/index.html": {
+    "mtime": 1795711387.332254,
+    "seen": 1795990778.404238,
+    "ast_hash": "9aae2672e444497628fd168f0b34b6b2",
+    "semantic_hash": ""
+  },
+  "mastering-compressor/docs/screenshot.png": {
+    "mtime": 1795711387.3260372,
+    "seen": 1795990778.404239,
+    "ast_hash": "9402b119e3983c3e813a467fe9f48d2f",
+    "semantic_hash": ""
+  },
+  "public/mobile/icon.svg": {
+    "mtime": 1795711387.3313107,
+    "seen": 1795990778.4042397,
+    "ast_hash": "68ab64f5beaf24941dd8cf386844856f",
+    "semantic_hash": ""
+  },
+  "package-lock.json": {
+    "mtime": 1795711387.3299043,
+    "seen": 1795990778.4042404,
+    "ast_hash": "aaf07ca012206c0564cf7414f9cc051d",
+    "semantic_hash": ""
+  }
+}
