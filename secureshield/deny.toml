@@ -8,6 +8,7 @@ yanked = "deny"
 [licenses]
 allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0"]
 confidence-threshold = 0.9
+unused-allowed-license = "allow"
 # Our own crates are publish = false, so they are skipped as private.
 [licenses.private]
 ignore = true
@@ -15,6 +16,8 @@ ignore = true
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Internal workspace crates are path deps without versions; they are never published.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
