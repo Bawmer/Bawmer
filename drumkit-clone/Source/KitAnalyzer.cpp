@@ -1,4 +1,6 @@
 #include "KitAnalyzer.h"
+#include "DrumSeparator.h"
+#include "TimeStretch.h"
 
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
@@ -719,14 +721,17 @@ void PadSample::applyEdit()
         audio.copyFrom (ch, 0, original, ch, s, len);
     if (edit.reverse)
         audio.reverse (0, len);
+    if (edit.pitch != 0.0f || edit.stretch != 1.0f)
+        audio = TimeStretch::process (audio, sampleRate, edit.stretch, edit.pitch, ! edit.reverse);
+    const int outLen = audio.getNumSamples();
 
     int fadeIn = juce::jmax (0, (int) std::lround (edit.fadeIn * sampleRate));
     int fadeOut = juce::jmax (0, (int) std::lround (edit.fadeOut * sampleRate));
-    if (fadeIn + fadeOut > len)
+    if (fadeIn + fadeOut > outLen)
     {
-        const double scale = (double) len / (fadeIn + fadeOut);
+        const double scale = (double) outLen / (fadeIn + fadeOut);
         fadeIn = (int) (fadeIn * scale);
-        fadeOut = juce::jmin (len - fadeIn, (int) (fadeOut * scale));
+        fadeOut = juce::jmin (outLen - fadeIn, (int) (fadeOut * scale));
     }
     // equal-power curves sound smoother on drums than straight lines
     for (int ch = 0; ch < numCh; ++ch)
@@ -735,7 +740,7 @@ void PadSample::applyEdit()
         for (int i = 0; i < fadeIn; ++i)
             x[i] *= std::sin (juce::MathConstants<float>::halfPi * (float) i / (float) fadeIn);
         for (int i = 0; i < fadeOut; ++i)
-            x[len - 1 - i] *= std::sin (juce::MathConstants<float>::halfPi * (float) i / (float) fadeOut);
+            x[outLen - 1 - i] *= std::sin (juce::MathConstants<float>::halfPi * (float) i / (float) fadeOut);
     }
     rebuildThumb();
 }
@@ -993,9 +998,59 @@ Kit::Ptr KitAnalyzer::analyseFile (const juce::File& file, const AnalysisSetting
     if (! progress (0.02f))
         return nullptr;
 
-    auto kit = analyse (buffer, reader->sampleRate, settings, progress);
+    // AI drum isolation first: hits are then found in the drums alone
+    auto isolation = Isolation::notUsed;
+    std::shared_ptr<juce::AudioBuffer<float>> stem;
+    float analysisStart = 0.02f;
+    if (settings.aiIsolation != AnalysisSettings::aiOff)
+    {
+        if (settings.onStage) settings.onStage (true);
+        juce::String aiError;
+        auto separated = std::make_shared<juce::AudioBuffer<float>>();
+        const bool ok = DrumSeparator::separate (buffer, reader->sampleRate, *separated,
+                                                 [&] (float p) { return progress (0.02f + 0.5f * p); }, aiError);
+        if (settings.onStage) settings.onStage (false);
+        if (! ok && aiError.isEmpty())
+            return nullptr;     // cancelled
+
+        if (! ok)
+        {
+            isolation = Isolation::unavailable;
+            if (settings.aiIsolation == AnalysisSettings::aiOn)
+            {
+                error = aiError;
+                return nullptr;
+            }
+        }
+        else
+        {
+            // Auto leaves material that is (nearly) all drums untouched - the network only adds artefacts there
+            double mixEnergy = 0.0, drumEnergy = 0.0;
+            for (int ch = 0; ch < channels; ++ch)
+            {
+                mixEnergy += std::pow ((double) buffer.getRMSLevel (ch, 0, length), 2.0);
+                drumEnergy += std::pow ((double) separated->getRMSLevel (ch, 0, length), 2.0);
+            }
+            const double drumShare = mixEnergy > 0.0 ? drumEnergy / mixEnergy : 1.0;
+            if (settings.aiIsolation == AnalysisSettings::aiAuto && drumShare > 0.8)
+                isolation = Isolation::drumsOnly;
+            else
+            {
+                isolation = Isolation::isolated;
+                buffer = *separated;
+                stem = separated;
+            }
+        }
+        analysisStart = 0.52f;
+    }
+
+    auto kit = analyse (buffer, reader->sampleRate, settings,
+                        [&] (float p) { return progress (analysisStart + (1.0f - analysisStart) * p); });
     if (kit != nullptr)
     {
+        kit->isolation = isolation;
+        kit->drumStem = stem;
+        kit->stemSampleRate = reader->sampleRate;
         kit->sourceName = file.getFileNameWithoutExtension();
         if (kit->pads.empty())
             error = "No hits found in \"" + file.getFileName() + "\" - try raising Sensitivity";

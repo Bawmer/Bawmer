@@ -47,6 +47,8 @@ juce_add_plugin(DrumkitClone
 target_sources(DrumkitClone PRIVATE
     Source/KitAnalyzer.cpp
         Source/MidiExport.cpp
+        Source/DrumSeparator.cpp
+        Source/TimeStretch.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
@@ -65,6 +67,22 @@ target_link_libraries(DrumkitClone
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags)
 
+# The AI drum model ships inside each bundle (Contents/Resources) / next to the standalone app.
+set(DKC_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/Resources/drums-unet.bin")
+foreach(format IN LISTS DKC_FORMATS)
+    set(target DrumkitClone_${format})
+    if(format STREQUAL "Standalone" AND NOT APPLE)
+        set(dest "$<TARGET_FILE_DIR:${target}>")
+    else()
+        set(dest "$<TARGET_FILE_DIR:${target}>/../Resources")
+    endif()
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${dest}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DKC_MODEL}" "${dest}/drums-unet.bin"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/Resources/THIRD_PARTY_NOTICES.txt" "${dest}/THIRD_PARTY_NOTICES.txt"
+        VERBATIM)
+endforeach()
+
 if(DKC_BUILD_TESTS)
     # Builds the plugin sources straight into a console app: no plugin wrapper needed.
     juce_add_console_app(DrumkitCloneTests PRODUCT_NAME "DrumkitCloneTests")
@@ -72,9 +90,12 @@ if(DKC_BUILD_TESTS)
         Tests/Main.cpp
         Source/KitAnalyzer.cpp
         Source/MidiExport.cpp
+        Source/DrumSeparator.cpp
+        Source/TimeStretch.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp)
     target_include_directories(DrumkitCloneTests PRIVATE Source)
+    target_compile_definitions(DrumkitCloneTests PRIVATE DKC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(DrumkitCloneTests PRIVATE
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0

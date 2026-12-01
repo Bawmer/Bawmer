@@ -82,6 +82,9 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<float> sensitivity { 0.5f }, separation { 0.5f };
+    std::atomic<int> aiIsolation { dkc::AnalysisSettings::aiAuto };
+    /** True while the analysis is running the AI drum isolation. */
+    bool isIsolating() const                            { return isolating.load(); }
 
     static juce::String gainId (int pad)                { return "gain" + juce::String (pad); }
     static juce::String tuneId (int pad)                { return "tune" + juce::String (pad); }
@@ -121,7 +124,7 @@ private:
     bool hasPending = false;
     juce::String status, sourcePath;
     std::unique_ptr<AnalysisThread> analysisThread;
-    std::atomic<bool> analysing { false };
+    std::atomic<bool> analysing { false }, isolating { false };
     std::atomic<float> progress { 0.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumkitCloneProcessor)

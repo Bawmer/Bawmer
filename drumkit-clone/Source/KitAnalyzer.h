@@ -19,11 +19,17 @@ struct SampleEdit
     float start = 0.0f, end = 1.0f;   // trim, as fractions of the original (before reversing)
     float fadeIn = 0.0f, fadeOut = 0.0f;  // seconds, applied to what is played
     bool reverse = false;
+    float pitch = 0.0f;               // semitones, length kept
+    float stretch = 1.0f;             // length factor, pitch kept
 
-    bool isDefault() const   { return start <= 0.0f && end >= 1.0f && fadeIn <= 0.0f && fadeOut <= 0.0f && ! reverse; }
+    bool isDefault() const
+    {
+        return start <= 0.0f && end >= 1.0f && fadeIn <= 0.0f && fadeOut <= 0.0f && ! reverse && pitch == 0.0f && stretch == 1.0f;
+    }
     bool operator== (const SampleEdit& o) const
     {
-        return start == o.start && end == o.end && fadeIn == o.fadeIn && fadeOut == o.fadeOut && reverse == o.reverse;
+        return start == o.start && end == o.end && fadeIn == o.fadeIn && fadeOut == o.fadeOut && reverse == o.reverse
+            && pitch == o.pitch && stretch == o.stretch;
     }
     bool operator!= (const SampleEdit& o) const   { return ! operator== (o); }
 };
@@ -54,9 +60,15 @@ struct HitMark
     float velocity = 1.0f;            // 0..1, relative to the loudest hit of the same pad
 };
 
+enum class Isolation { notUsed = 0, isolated, drumsOnly, unavailable };
+
 struct Kit : public juce::ReferenceCountedObject
 {
     using Ptr = juce::ReferenceCountedObjectPtr<Kit>;
+
+    Isolation isolation = Isolation::notUsed;
+    std::shared_ptr<const juce::AudioBuffer<float>> drumStem;   // the AI-isolated drums (not saved with the project)
+    double stemSampleRate = 44100.0;
 
     juce::String sourceName;
     double sourceSeconds = 0.0;
@@ -69,9 +81,13 @@ struct Kit : public juce::ReferenceCountedObject
 
 struct AnalysisSettings
 {
+    enum AiMode { aiAuto = 0, aiOn, aiOff };
+
     float sensitivity = 0.5f;         // 0..1, higher finds quieter hits
     float separation = 0.5f;          // 0..1, higher splits similar sounds into more pads
     int maxPads = kMaxPads;
+    int aiIsolation = aiAuto;         // Auto: isolate full mixes, leave drum-only material alone
+    std::function<void (bool isolating)> onStage;
 };
 
 /** progress callback: receives 0..1, return false to cancel. */

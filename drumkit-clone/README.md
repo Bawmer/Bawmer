@@ -17,6 +17,7 @@ ready to play from MIDI.
 
 | Control | What it does |
 | --- | --- |
+| AI isolation | **Auto** (default) pulls the drums out of full mixes with a neural network before finding hits, and skips it for material that is already just drums. **On** always isolates, **Off** never does. |
 | Sensitivity | Higher finds quieter hits (ghost notes, soft hats). Lower ignores them. |
 | Separation | Higher splits similar sounds onto more pads; lower merges them. |
 | Re-analyze | Runs the same file again with the current two settings. |
@@ -38,6 +39,8 @@ Double-click a pad (or select it and press **Edit sample**) to open the editor.
 | Start / End bars | Drag to trim the sample (or type exact values in ms below). |
 | Fade squares | Drag the top squares to set the fade-in and fade-out (equal-power curves). |
 | Reverse | Plays the trimmed region backwards; the waveform flips so left is always what plays first. |
+| Pitch | Shifts the pitch ±24 semitones and keeps the length (Tune, below the pads, repitches like a classic sampler and changes the length). |
+| Stretch | Makes the sample 25-400 % as long and keeps the pitch. The first ~12 ms of the attack are kept as they are, so hits stay punchy. |
 | Play / click the waveform | Auditions the pad. Each change also plays it once when you let go. |
 | Replace... | Puts your own one-shot on the pad. Its hits and MIDI stay, so the pattern now plays your sound. |
 | Reset | Back to the sample as it was found. |
@@ -70,8 +73,27 @@ The coloured markers on the waveform show which pad each detected hit went to.
 The kit is saved inside the DAW project, so a session reopens with its pads even
 if the original file is gone.
 
+## AI drum isolation
+
+Dropping a whole song works best with **AI isolation** on (Auto turns it on by
+itself for full mixes). Before looking for hits, a neural network separates the
+drums from vocals, bass and other instruments; the kit is then built from the drums
+alone, and **Export kit...** also saves the isolated `Drum stem.wav`.
+
+The network is the drums model of [Spleeter](https://github.com/deezer/spleeter)'s
+pretrained 4-stem separator (Deezer, MIT licence), run natively inside the plugin -
+no ML runtime or internet connection. Its weights are `drums-unet.bin` (20 MB) in the
+plugin's `Contents/Resources` folder, so keep the `.vst3` folder in one piece when
+installing. A 3-minute song takes roughly 10-20 seconds on a 4-core machine.
+
+Quality: it is a solid, older open model (around 6 dB SDR on drums in published
+benchmarks) - kick, snare and hats come through cleanly in most mixes; expect some
+bleed from bass and synths with sharp attacks, and less separation than today's
+best commercial separators. Drum-only loops are left untouched in Auto mode.
+
 ## How it works
 
+0. **Isolate** (songs) - the AI drum isolation above.
 1. **Find hits** - spectral flux over mel bands with an adaptive threshold, then
    each onset is moved onto the actual start of the attack.
 2. **Group by sound** - every hit gets a level-independent spectrum and decay
@@ -88,7 +110,7 @@ if the original file is gone.
 What to expect: loops and drum stems come out clean. In a dense full mix, sounds
 that always land together (a kick with the same bass note every time) end up on
 one pad, and pitched instruments with sharp attacks can claim pads of their own.
-This is signal processing, not a trained stem-separation model.
+AI isolation (on by default for full mixes) removes most of that.
 
 ## Building
 
@@ -121,4 +143,6 @@ synthesises drum material and checks hit detection, grouping, isolation, MIDI
 playback and state save/restore.
 
 JUCE is used under its AGPLv3 / commercial licence terms; VST is a trademark of
-Steinberg Media Technologies GmbH.
+Steinberg Media Technologies GmbH. The drum model comes from Spleeter (MIT, Deezer);
+see `Resources/THIRD_PARTY_NOTICES.txt`. `tools/export_spleeter_drums.py` rebuilds
+`drums-unet.bin` from Spleeter's published checkpoint.

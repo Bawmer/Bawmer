@@ -370,6 +370,7 @@ void DrumkitCloneProcessor::cancelAnalysis()
         analysisThread.reset();
     }
     analysing.store (false);
+    isolating.store (false);
 }
 
 void DrumkitCloneProcessor::startAnalysis (const juce::File& file)
@@ -385,6 +386,8 @@ void DrumkitCloneProcessor::startAnalysis (const juce::File& file)
     AnalysisSettings settings;
     settings.sensitivity = sensitivity.load();
     settings.separation = separation.load();
+    settings.aiIsolation = aiIsolation.load();
+    settings.onStage = [this] (bool on) { isolating.store (on); };
     analysisThread = std::make_unique<AnalysisThread> (*this, file, settings);
     analysisThread->startThread();
     sendChangeMessage();
@@ -464,6 +467,19 @@ bool DrumkitCloneProcessor::exportKit (const juce::File& folder, juce::String& e
         }
     }
 
+    // the AI-isolated drum stem, when this kit was made from one
+    if (current->drumStem != nullptr)
+    {
+        PadSample stem;
+        stem.sampleRate = current->stemSampleRate;
+        stem.audio.makeCopyOf (*current->drumStem);
+        if (! writeWav (stem, folder.getChildFile ("Drum stem.wav")))
+        {
+            error = "Couldn't write the drum stem";
+            return false;
+        }
+    }
+
     // MIDI: the whole pattern as one multi-track file, plus one file per drum
     auto options = getMidiOptions();
     const auto midiFolder = folder.getChildFile ("MIDI");
@@ -523,6 +539,7 @@ void DrumkitCloneProcessor::getStateInformation (juce::MemoryBlock& dest)
     root.removeChild (root.getChildWithName ("Kit"), nullptr);
     root.setProperty ("sensitivity", sensitivity.load(), nullptr);
     root.setProperty ("separation", separation.load(), nullptr);
+    root.setProperty ("aiIsolation", aiIsolation.load(), nullptr);
     root.setProperty ("midiBpm", midiBpmOverride.load(), nullptr);
     root.setProperty ("midiQuantize", midiQuantize.load(), nullptr);
     root.setProperty ("midiNoteMap", midiNoteMap.load(), nullptr);
@@ -581,6 +598,8 @@ void DrumkitCloneProcessor::getStateInformation (juce::MemoryBlock& dest)
                 p.setProperty ("editFadeIn", pad.edit.fadeIn, nullptr);
                 p.setProperty ("editFadeOut", pad.edit.fadeOut, nullptr);
                 p.setProperty ("editReverse", pad.edit.reverse, nullptr);
+                p.setProperty ("editPitch", pad.edit.pitch, nullptr);
+                p.setProperty ("editStretch", pad.edit.stretch, nullptr);
             }
             k.appendChild (p, nullptr);
         }
@@ -602,6 +621,8 @@ void DrumkitCloneProcessor::setStateInformation (const void* data, int size)
 
     sensitivity.store ((float) root.getProperty ("sensitivity", 0.5f));
     separation.store ((float) root.getProperty ("separation", 0.5f));
+    aiIsolation.store ((int) root.getProperty ("aiIsolation", (int) AnalysisSettings::aiAuto));
+    root.removeProperty ("aiIsolation", nullptr);
     midiBpmOverride.store ((double) root.getProperty ("midiBpm", 0.0));
     midiQuantize.store ((int) root.getProperty ("midiQuantize", 0));
     midiNoteMap.store ((int) root.getProperty ("midiNoteMap", (int) MidiOptions::padNotes));
@@ -671,6 +692,8 @@ void DrumkitCloneProcessor::setStateInformation (const void* data, int size)
             pad.edit.fadeIn = p.getProperty ("editFadeIn", 0.0f);
             pad.edit.fadeOut = p.getProperty ("editFadeOut", 0.0f);
             pad.edit.reverse = p.getProperty ("editReverse", false);
+            pad.edit.pitch = p.getProperty ("editPitch", 0.0f);
+            pad.edit.stretch = p.getProperty ("editStretch", 1.0f);
             pad.applyEdit();
             restored->pads.push_back (std::move (pad));
         }

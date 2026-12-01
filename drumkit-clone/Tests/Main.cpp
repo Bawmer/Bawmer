@@ -3,6 +3,8 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "MidiExport.h"
+#include "DrumSeparator.h"
+#include "TimeStretch.h"
 #include <iostream>
 
 using namespace dkc;
@@ -494,6 +496,218 @@ int main (int argc, char** argv)
         DrumkitCloneProcessor empty;
         CHECK (empty.replacePadSample (0, wavFile, error) && empty.getKit() != nullptr && empty.getKit()->pads.size() == 1, "a kit can be built from one-shots alone");
         wavFile.deleteFile();
+    }
+
+    auto mixFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("dkc-test-mix.wav");
+    std::cout << "9. AI drum isolation\n";
+    {
+        juce::String error;
+        auto net = DrumSeparator::loadModel (error);
+        mixFile.deleteFile();
+        CHECK (net != nullptr, "model failed to load: " << error);
+
+        // the network against TensorFlow's output for the same input (local check, needs the reference files)
+        const auto refDir = juce::SystemStats::getEnvironmentVariable ("DKC_REF_DIR", {});
+        if (net != nullptr && refDir.isNotEmpty())
+        {
+            juce::MemoryBlock inData, outData;
+            juce::File (refDir).getChildFile ("ref-in.f32").loadFileAsData (inData);
+            juce::File (refDir).getChildFile ("ref-out.f32").loadFileAsData (outData);
+            const int T = 512, F = 1024;
+            std::vector<float> mask ((size_t) T * F * 2);
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            DrumSeparator::runNet (*net, (const float*) inData.getData(), T, F, mask.data());
+            const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+            const float* ref = (const float*) outData.getData();
+            double maxDiff = 0.0, meanDiff = 0.0;
+            for (size_t i = 0; i < mask.size(); ++i)
+            {
+                const double d = std::abs (mask[i] - ref[i]);
+                maxDiff = juce::jmax (maxDiff, d);
+                meanDiff += d;
+            }
+            meanDiff /= (double) mask.size();
+            std::cout << "  vs TensorFlow: max diff " << maxDiff << ", mean diff " << meanDiff << " (" << juce::String (ms / 1000.0, 2) << " s per 512x1024 block)\n";
+            CHECK (maxDiff < 0.05 && meanDiff < 1.0e-3, "network output differs from TensorFlow");   // float16 weights
+        }
+
+        // STFT path: an all-ones mask gives the input back
+        {
+            Synth s (3.0);
+            for (double t = 0.1; t < 2.9; t += 0.25) s.snare (t);
+            juce::AudioBuffer<float> out;
+            DrumSeparator::processStft (s.buffer, out, [] (const float*, int T, int F, float* m) { std::fill (m, m + (size_t) T * F * 2, 1.0f); },
+                                        [] (float) { return true; });
+            float maxErr = 0.0f;
+            for (int i = 0; i < s.buffer.getNumSamples(); ++i)
+                maxErr = juce::jmax (maxErr, std::abs (out.getSample (0, i) - s.buffer.getSample (0, i)));
+            std::cout << "  STFT round trip error: " << maxErr << "\n";
+            CHECK (maxErr < 1.0e-4f, "STFT/ISTFT round trip is not transparent");
+        }
+
+        // separation quality on a synthetic mix: drums + bass + chords
+        if (net != nullptr)
+        {
+            auto drumsOnly = makeLoop (4, false);
+            Synth music (drumsOnly.buffer.getNumSamples() / drumsOnly.sr);
+            for (int bar = 0; bar < 4; ++bar)
+            {
+                static const double roots[] = { 110.0, 87.3, 130.8, 98.0 };
+                music.bass (bar * 2.0 + 0.02, 1.95, roots[bar] / 2.0, 0.25f);
+                for (double interval : { 1.0, 1.26, 1.5, 2.0 })     // a sustained chord, saw-ish
+                {
+                    const double f = roots[bar] * 2.0 * interval;
+                    music.add ((int) ((bar * 2.0) * music.sr), (int) (2.0 * music.sr), [f, &music] (int i)
+                    {
+                        const double ph = std::fmod (f * i / music.sr, 1.0);
+                        const double env = juce::jmin (1.0, i / (0.05 * music.sr)) * juce::jmin (1.0, (2.0 * music.sr - i) / (0.05 * music.sr));
+                        return (float) ((2.0 * ph - 1.0) * env);
+                    }, 0.06f);
+                }
+            }
+            juce::AudioBuffer<float> mix (drumsOnly.buffer);
+            for (int ch = 0; ch < 2; ++ch) mix.addFrom (ch, 0, music.buffer, ch, 0, mix.getNumSamples());
+
+            auto sdr = [&] (const juce::AudioBuffer<float>& est)
+            {
+                double sig = 0.0, err = 0.0;
+                for (int i = 0; i < mix.getNumSamples(); ++i)
+                {
+                    const double d = drumsOnly.buffer.getSample (0, i);
+                    sig += d * d;
+                    err += (d - est.getSample (0, i)) * (d - est.getSample (0, i));
+                }
+                return 10.0 * std::log10 (sig / juce::jmax (1.0e-12, err));
+            };
+            std::cout << "  (mix as the estimate: " << juce::String (sdr (mix), 2) << " dB)\n";
+
+            {
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (mixFile), drumsOnly.sr, 2, 24, {}, 0));
+                w->writeFromAudioSampleBuffer (mix, 0, mix.getNumSamples());
+            }
+            juce::AudioBuffer<float> stem;
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            CHECK (DrumSeparator::separate (mix, drumsOnly.sr, stem, [] (float) { return true; }, error), "separate failed: " << error);
+            std::cout << "  separate(): " << juce::String (mix.getNumSamples() / drumsOnly.sr, 1) << " s of audio in "
+                      << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 2) << " s, SDR " << juce::String (sdr (stem), 2) << " dB\n";
+            CHECK (sdr (stem) > sdr (mix) + 3.0, "isolation should clearly improve on the mix");
+        }
+
+        // resampler: an impulse stays where it was through 48k -> 44.1k -> 48k
+        {
+            juce::AudioBuffer<float> imp (1, 48000);
+            imp.clear();
+            imp.setSample (0, 12000, 1.0f);
+            auto there = DrumSeparator::resample (imp, 48000.0, 44100.0);
+            auto back = DrumSeparator::resample (there, 44100.0, 48000.0);
+            int peakAt = 0;
+            for (int i = 0; i < back.getNumSamples(); ++i)
+                if (std::abs (back.getSample (0, i)) > std::abs (back.getSample (0, peakAt))) peakAt = i;
+            CHECK (std::abs (peakAt - 12000) <= 1 && there.getNumSamples() == 44100, "resampler shifts or changes length (peak at " << peakAt << ")");
+        }
+    }
+
+    std::cout << "10. AI isolation in the analysis\n";
+    if (mixFile.existsAsFile())
+    {
+        auto run = [&] (int mode)
+        {
+            AnalysisSettings st;
+            st.aiIsolation = mode;
+            juce::String err;
+            auto kit = KitAnalyzer::analyseFile (mixFile, st, noProgress, err);
+            if (kit != nullptr) describe (*kit);
+            return kit;
+        };
+        std::cout << "  full mix, AI off:\n";
+        auto plain = run (AnalysisSettings::aiOff);
+        std::cout << "  full mix, AI auto:\n";
+        auto isolated = run (AnalysisSettings::aiAuto);
+        CHECK (isolated != nullptr && isolated->isolation == Isolation::isolated && isolated->drumStem != nullptr, "auto should isolate a full mix");
+        if (isolated != nullptr && plain != nullptr)
+        {
+            CHECK (std::abs (isolated->totalHits - 32) <= 2, "isolated mix should give ~32 hits, got " << isolated->totalHits);
+            CHECK (hitsOfType (*isolated, Kick) >= 7 && hitsOfType (*isolated, Snare) + hitsOfType (*isolated, Clap) >= 7, "kick/snare should be found in the isolated drums");
+            std::cout << "  hits found: " << plain->totalHits << " without AI, " << isolated->totalHits << " with (32 drum hits in the mix)\n";
+        }
+
+        // a drum-only loop: Auto leaves it alone
+        auto loopFile = mixFile.getSiblingFile ("dkc-test-loop.wav");
+        {
+            auto loop = makeLoop (4, false);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (loopFile), loop.sr, 2, 24, {}, 0));
+            w->writeFromAudioSampleBuffer (loop.buffer, 0, loop.buffer.getNumSamples());
+        }
+        AnalysisSettings st;
+        juce::String err;
+        auto loopKit = KitAnalyzer::analyseFile (loopFile, st, noProgress, err);
+        CHECK (loopKit != nullptr && loopKit->isolation == Isolation::drumsOnly && loopKit->totalHits == 32, "auto should skip isolation on a drum loop");
+        loopFile.deleteFile();
+        mixFile.deleteFile();
+    }
+
+    std::cout << "11. pitch shift and time stretch\n";
+    {
+        const double sr = 44100.0;
+        juce::AudioBuffer<float> sine (1, 44100);
+        for (int i = 0; i < sine.getNumSamples(); ++i)
+            sine.setSample (0, i, 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 440.0 * i / sr));
+        auto freqOf = [sr] (const juce::AudioBuffer<float>& b)
+        {
+            // zero crossings over the middle half
+            const int a = b.getNumSamples() / 4, e = 3 * b.getNumSamples() / 4;
+            int first = -1, last = -1, count = 0;
+            for (int i = a; i < e - 1; ++i)
+                if (b.getSample (0, i) <= 0.0f && b.getSample (0, i + 1) > 0.0f)
+                {
+                    if (first < 0) first = i;
+                    last = i;
+                    ++count;
+                }
+            return count > 1 ? (count - 1) * sr / (last - first) : 0.0;
+        };
+
+        auto up = TimeStretch::process (sine, sr, 1.0f, 7.0f, false);
+        std::cout << "  +7 st: " << juce::String (freqOf (up), 1) << " Hz (expect 659.3), length " << up.getNumSamples() << "\n";
+        CHECK (std::abs (freqOf (up) - 659.26) < 4.0 && up.getNumSamples() == 44100, "pitch shift wrong");
+        auto down = TimeStretch::process (sine, sr, 1.0f, -12.0f, false);
+        CHECK (std::abs (freqOf (down) - 220.0) < 2.0 && down.getNumSamples() == 44100, "octave down wrong: " << freqOf (down));
+        auto longer = TimeStretch::process (sine, sr, 2.0f, 0.0f, false);
+        std::cout << "  stretch x2: " << juce::String (freqOf (longer), 1) << " Hz, length " << longer.getNumSamples() << "\n";
+        CHECK (std::abs (freqOf (longer) - 440.0) < 3.0 && longer.getNumSamples() == 88200, "stretch should keep pitch and double the length");
+        auto both = TimeStretch::process (sine, sr, 0.5f, 12.0f, false);
+        CHECK (std::abs (freqOf (both) - 880.0) < 6.0 && both.getNumSamples() == 22050, "stretch + pitch together wrong: " << freqOf (both));
+        // level should stay about the same
+        CHECK (std::abs (longer.getRMSLevel (0, 11025, 66150) / sine.getRMSLevel (0, 11025, 22050) - 1.0f) < 0.1f, "stretch changes the level");
+
+        // the attack of a drum hit is kept as it was
+        Synth k (0.6);
+        k.kick (0.0);
+        auto stretched = TimeStretch::process (k.buffer, sr, 1.8f, 0.0f, true);
+        bool attackKept = true;
+        for (int i = 0; i < (int) (0.006 * sr); ++i)
+            attackKept &= stretched.getSample (0, i) == k.buffer.getSample (0, i);
+        CHECK (attackKept, "attack should be untouched by the stretch");
+        CHECK (std::abs (stretched.getNumSamples() - (int) (k.buffer.getNumSamples() * 1.8)) <= 1, "stretched kick length wrong");
+
+        // through the pad edit + project state
+        auto loop = makeLoop (2, false);
+        DrumkitCloneProcessor proc;
+        proc.setKit (KitAnalyzer::analyse (loop.buffer, loop.sr, settings, noProgress));
+        const int before = proc.getKit()->pads[0].audio.getNumSamples();
+        SampleEdit e;
+        e.pitch = -5.0f;
+        e.stretch = 1.5f;
+        proc.applyPadEdit (0, e);
+        CHECK (std::abs (proc.getKit()->pads[0].audio.getNumSamples() - (int) std::lround (before * 1.5)) <= 1, "pad stretch length wrong");
+        juce::MemoryBlock state;
+        proc.getStateInformation (state);
+        DrumkitCloneProcessor other;
+        other.setStateInformation (state.getData(), (int) state.getSize());
+        CHECK (other.getKit() != nullptr && other.getKit()->pads[0].edit == e
+               && other.getKit()->pads[0].audio.getNumSamples() == proc.getKit()->pads[0].audio.getNumSamples(), "pitch/stretch should be saved");
     }
 
     std::cout << (failures == 0 ? "ALL PASSED" : "FAILED") << " (" << failures << " failures)\n";

@@ -70,8 +70,8 @@ public:
         {
             g.setColour (kText);
             g.setFont (uiFont (15.0f, true));
-            g.drawText ("Finding hits, grouping and isolating...", inner.removeFromTop (inner.getHeight() * 0.55f),
-                        juce::Justification::centredBottom);
+            g.drawText (p.isIsolating() ? "Isolating the drums with AI..." : "Finding hits, grouping and isolating...",
+                        inner.removeFromTop (inner.getHeight() * 0.55f), juce::Justification::centredBottom);
             auto bar = inner.removeFromTop (16.0f).withSizeKeepingCentre (juce::jmin (360.0f, inner.getWidth()), 6.0f);
             g.setColour (kPanelLight);
             g.fillRoundedRectangle (bar, 3.0f);
@@ -354,6 +354,19 @@ public:
         setup (endSlider, endLabel, "END");
         setup (fadeInSlider, fadeInLabel, "FADE IN");
         setup (fadeOutSlider, fadeOutLabel, "FADE OUT");
+        setup (pitchSlider, pitchLabel, "PITCH");
+        setup (stretchSlider, stretchLabel, "STRETCH");
+        pitchSlider.setRange (-24.0, 24.0, 0.01);
+        pitchSlider.setTextValueSuffix (" st");
+        pitchSlider.setNumDecimalPlacesToDisplay (2);
+        pitchSlider.setDoubleClickReturnValue (true, 0.0);
+        pitchSlider.setTooltip ("Pitch shift that keeps the length (Tune below repitches like a classic sampler)");
+        stretchSlider.setRange (25.0, 400.0, 0.1);
+        stretchSlider.setSkewFactorFromMidPoint (100.0);
+        stretchSlider.setTextValueSuffix (" %");
+        stretchSlider.setNumDecimalPlacesToDisplay (1);
+        stretchSlider.setDoubleClickReturnValue (true, 100.0);
+        stretchSlider.setTooltip ("Time stretch that keeps the pitch; the attack stays tight");
     }
 
     int getPad() const     { return pad; }
@@ -437,8 +450,8 @@ public:
         g.fillRect (juce::Rectangle<float> (x1, w.getY(), w.getRight() - x1, w.getHeight()));
 
         // fade curves
-        const float fi = xFor (dispStart() + edit.fadeIn / (float) lengthSeconds);
-        const float fo = xFor (dispEnd() - edit.fadeOut / (float) lengthSeconds);
+        const float fi = xFor (dispStart() + edit.fadeIn / outScale());
+        const float fo = xFor (dispEnd() - edit.fadeOut / outScale());
         juce::Path fades;
         fades.startNewSubPath (x0, w.getBottom() - 2.0f);
         for (int k = 1; k <= 24; ++k)
@@ -468,7 +481,7 @@ public:
 
         g.setFont (uiFont (11.0f));
         g.setColour (kDim);
-        const double playedMs = juce::jmax (0.0f, edit.end - edit.start) * lengthSeconds * 1000.0;
+        const double playedMs = juce::jmax (0.0f, edit.end - edit.start) * outScale() * 1000.0;
         g.drawText ("Plays " + juce::String (playedMs, 1) + " ms of " + juce::String (lengthSeconds * 1000.0, 1)
                         + " ms   -   drag the bars to trim, the squares to fade, click the waveform to play",
                     hintArea, juce::Justification::centredLeft);
@@ -489,12 +502,15 @@ public:
         playButton.setBounds (top.removeFromRight (64).reduced (0, 2));
         titleArea = top;
 
-        auto controls = r.removeFromBottom (52);
+        auto controls = r.removeFromBottom (80);
         hintArea = r.removeFromBottom (20);
         r.removeFromTop (6);
         waveArea = r.reduced (6, 0);
 
-        auto row1 = controls.removeFromTop (24), row2 = controls.withTrimmedTop (4);
+        auto row1 = controls.removeFromTop (24);
+        controls.removeFromTop (4);
+        auto row2 = controls.removeFromTop (24);
+        auto row3 = controls.withTrimmedTop (4);
         auto place = [] (juce::Rectangle<int> area, juce::Label& l, juce::Slider& s)
         {
             l.setBounds (area.removeFromLeft (70));
@@ -504,6 +520,8 @@ public:
         place (row1, endLabel, endSlider);
         place (row2.removeFromLeft (row2.getWidth() / 2), fadeInLabel, fadeInSlider);
         place (row2, fadeOutLabel, fadeOutSlider);
+        place (row3.removeFromLeft (row3.getWidth() / 2), pitchLabel, pitchSlider);
+        place (row3, stretchLabel, stretchSlider);
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -529,7 +547,7 @@ public:
             return;
         const float u = juce::jlimit (0.0f, 1.0f, (e.position.x - (float) waveArea.getX()) / (float) waveArea.getWidth());
         const float minSpan = (float) juce::jmin (1.0, 0.005 / lengthSeconds);
-        const float len = (float) lengthSeconds;
+        const float len = outScale();
         float ds = dispStart(), de = dispEnd();
         switch (dragging)
         {
@@ -571,7 +589,7 @@ private:
     float fadeGainAt (float x) const
     {
         const float t = (x - (float) waveArea.getX()) / (float) waveArea.getWidth();
-        const float intoFade = (t - dispStart()) * (float) lengthSeconds, outOfFade = (dispEnd() - t) * (float) lengthSeconds;
+        const float intoFade = (t - dispStart()) * outScale(), outOfFade = (dispEnd() - t) * outScale();
         float gain = 1.0f;
         if (edit.fadeIn > 0.0f && intoFade < edit.fadeIn)
             gain *= std::sin (juce::MathConstants<float>::halfPi * juce::jlimit (0.0f, 1.0f, intoFade / edit.fadeIn));
@@ -585,8 +603,8 @@ private:
         const auto w = waveArea.toFloat().expanded (0.0f, 4.0f);
         if (! w.contains (p))
             return none;
-        const float fi = xFor (dispStart() + edit.fadeIn / (float) lengthSeconds);
-        const float fo = xFor (dispEnd() - edit.fadeOut / (float) lengthSeconds);
+        const float fi = xFor (dispStart() + edit.fadeIn / outScale());
+        const float fo = xFor (dispEnd() - edit.fadeOut / outScale());
         if (p.y < w.getY() + 18.0f)
         {
             if (std::abs (p.x - fo) < 7.0f) return fadeOutHandle;
@@ -597,9 +615,12 @@ private:
         return none;
     }
 
+    /** seconds of played audio per unit of the waveform's width (the stretch changes it) */
+    float outScale() const   { return (float) lengthSeconds * edit.stretch; }
+
     void clampFades()
     {
-        const float span = juce::jmax (0.0f, edit.end - edit.start) * (float) lengthSeconds;
+        const float span = juce::jmax (0.0f, edit.end - edit.start) * outScale();
         edit.fadeIn = juce::jlimit (0.0f, span, edit.fadeIn);
         edit.fadeOut = juce::jlimit (0.0f, span - edit.fadeIn, edit.fadeOut);
     }
@@ -607,11 +628,13 @@ private:
     void updateControls()
     {
         const double ms = lengthSeconds * 1000.0;
-        const float span = juce::jmax (0.0f, edit.end - edit.start) * (float) ms;
+        const float span = juce::jmax (0.0f, edit.end - edit.start) * outScale() * 1000.0f;
         startSlider.setRange (0.0, juce::jmax (1.0, ms), 0.1);
         endSlider.setRange (0.0, juce::jmax (1.0, ms), 0.1);
-        fadeInSlider.setRange (0.0, juce::jmax (1.0, ms), 0.1);
-        fadeOutSlider.setRange (0.0, juce::jmax (1.0, ms), 0.1);
+        fadeInSlider.setRange (0.0, juce::jmax (1.0, ms * edit.stretch), 0.1);
+        fadeOutSlider.setRange (0.0, juce::jmax (1.0, ms * edit.stretch), 0.1);
+        pitchSlider.setValue (edit.pitch, juce::dontSendNotification);
+        stretchSlider.setValue (edit.stretch * 100.0, juce::dontSendNotification);
         // the sliders show the played region in playback order
         startSlider.setValue (dispStart() * ms, juce::dontSendNotification);
         endSlider.setValue (dispEnd() * ms, juce::dontSendNotification);
@@ -630,6 +653,15 @@ private:
         else if (&s == &endSlider)     de = juce::jlimit (ds + minSpan, 1.0f, (float) s.getValue() / ms);
         else if (&s == &fadeInSlider)  edit.fadeIn = (float) s.getValue() / 1000.0f;
         else if (&s == &fadeOutSlider) edit.fadeOut = (float) s.getValue() / 1000.0f;
+        else if (&s == &pitchSlider)   edit.pitch = (float) s.getValue();
+        else if (&s == &stretchSlider)
+        {
+            // fades keep their place on the waveform when the length changes
+            const float ratio = (float) s.getValue() / 100.0f / edit.stretch;
+            edit.stretch = (float) s.getValue() / 100.0f;
+            edit.fadeIn *= ratio;
+            edit.fadeOut *= ratio;
+        }
         setDisplayRange (ds, de);
         clampFades();
         repaint();
@@ -657,8 +689,8 @@ private:
 
     juce::TextButton playButton { "Play" }, reverseButton { "Reverse" }, replaceButton { "Replace..." },
                      resetButton { "Reset" }, doneButton { "Done" };
-    juce::Slider startSlider, endSlider, fadeInSlider, fadeOutSlider;
-    juce::Label startLabel, endLabel, fadeInLabel, fadeOutLabel;
+    juce::Slider startSlider, endSlider, fadeInSlider, fadeOutSlider, pitchSlider, stretchSlider;
+    juce::Label startLabel, endLabel, fadeInLabel, fadeOutLabel, pitchLabel, stretchLabel;
 };
 
 
@@ -720,6 +752,13 @@ DrumkitCloneEditor::DrumkitCloneEditor (DrumkitCloneProcessor& p)
     setupLabel (panLabel, "PAN");
     setupLabel (masterLabel, "MASTER");
     setupLabel (bpmLabel, "BPM");
+    setupLabel (aiLabel, "AI ISOLATION");
+    aiBox.addItemList ({ "Auto", "On", "Off" }, 1);
+    aiBox.setSelectedItemIndex (processor.aiIsolation.load(), juce::dontSendNotification);
+    aiBox.onChange = [this] { processor.aiIsolation.store (aiBox.getSelectedItemIndex()); };
+    aiBox.setTooltip ("AI drum isolation pulls the drums out of a full mix before the kit is made.\n"
+                      "Auto: on for songs, skipped for material that is already just drums. Takes effect on the next analysis.");
+    addAndMakeVisible (aiBox);
     setupLabel (quantizeLabel, "QUANTIZE");
     setupLabel (noteMapLabel, "NOTES");
     setupLabel (layoutLabel, "FILES");
@@ -821,8 +860,11 @@ void DrumkitCloneEditor::resized()
     };
 
     auto analysisRow = area.removeFromTop (26);
-    reanalyseButton.setBounds (analysisRow.removeFromRight (110).reduced (0, 1));
-    analysisRow.removeFromRight (14);
+    reanalyseButton.setBounds (analysisRow.removeFromRight (100).reduced (0, 1));
+    analysisRow.removeFromRight (10);
+    aiBox.setBounds (analysisRow.removeFromRight (78).reduced (0, 2));
+    aiLabel.setBounds (analysisRow.removeFromRight (96));
+    analysisRow.removeFromRight (10);
     row (analysisRow.removeFromLeft (analysisRow.getWidth() / 2).withTrimmedRight (10), sensitivityLabel, sensitivity);
     row (analysisRow, separationLabel, separation);
     area.removeFromTop (8);
@@ -881,6 +923,11 @@ void DrumkitCloneEditor::refresh()
         infoLabel.setText ({}, juce::dontSendNotification);
 
     exportButton.setEnabled (hasKit);
+    aiBox.setSelectedItemIndex (processor.aiIsolation.load(), juce::dontSendNotification);
+    if (hasKit && kit->isolation == dkc::Isolation::isolated)
+        infoLabel.setText (infoLabel.getText() + "  -  AI-isolated", juce::dontSendNotification);
+    else if (hasKit && kit->isolation == dkc::Isolation::unavailable)
+        infoLabel.setText (infoLabel.getText() + "  -  AI model missing", juce::dontSendNotification);
     if (samplePanel->isVisible() && ! samplePanel->load (samplePanel->getPad()))
         editPad (-1);
     midiHandle->setEnabled (hasKit);

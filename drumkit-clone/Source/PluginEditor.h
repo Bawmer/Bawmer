@@ -58,7 +58,8 @@ private:
 
     juce::TextButton loadButton { "Load audio..." }, exportButton { "Export kit..." }, reanalyseButton { "Re-analyze" };
     juce::Slider bpm;
-    juce::ComboBox quantizeBox, noteMapBox, layoutBox;
+    juce::ComboBox quantizeBox, noteMapBox, layoutBox, aiBox;
+    juce::Label aiLabel;
     juce::Label bpmLabel, quantizeLabel, noteMapLabel, layoutLabel;
     juce::Slider sensitivity, separation, gain, tune, pan, master;
     juce::Label sensitivityLabel, separationLabel, gainLabel, tuneLabel, panLabel, masterLabel, selectedLabel, infoLabel;
