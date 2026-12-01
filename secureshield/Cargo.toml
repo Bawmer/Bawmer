@@ -1,14 +1,45 @@
 [workspace]
 resolver = "2"
-members = ["crates/ss-core", "crates/ss-cli"]
+members = [
+    "crates/ss-core",
+    "crates/ss-store",
+    "crates/ss-sigdb",
+    "crates/ss-engine",
+    "crates/ss-quarantine",
+    "crates/ss-agent",
+    "crates/ss-cli",
+]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.88"
 license = "LicenseRef-SecureShield-Proprietary"
 repository = "https://github.com/bawmer/bawmer"
 publish = false
+
+[workspace.dependencies]
+ss-core = { path = "crates/ss-core" }
+ss-store = { path = "crates/ss-store" }
+ss-sigdb = { path = "crates/ss-sigdb" }
+ss-engine = { path = "crates/ss-engine" }
+ss-quarantine = { path = "crates/ss-quarantine" }
+ss-agent = { path = "crates/ss-agent" }
+yara-x = { version = "=1.25.0", default-features = false, features = ["constant-folding", "exact-atoms", "fast-regexp", "pe-module", "elf-module", "macho-module", "hash-module", "math-module", "string-module", "time-module", "dotnet-module", "lnk-module", "zip-module"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+ed25519-dalek = "2.2"
+chacha20poly1305 = { version = "0.10", features = ["stream"] }
+sha2 = "0.10"
+getrandom = "0.2"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zstd = { version = "0.13", default-features = false }
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+walkdir = "2.5"
+rayon = "1.10"
+thiserror = "2"
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

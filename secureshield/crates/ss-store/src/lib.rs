@@ -1,0 +1,995 @@
+//! # ss-store — local SQLite database
+//!
+//! * Schema is versioned with `PRAGMA user_version`; migrations in
+//!   `migrations/NNNN_*.sql` are applied in order inside a transaction.
+//! * WAL mode so the UI/CLI can read while the service writes.
+//! * Corruption recovery: if `PRAGMA quick_check` fails on open, the file is
+//!   moved aside (`*.corrupt-<ts>`) and a fresh database is created — scan
+//!   history is expendable, protection must keep working. Quarantine blobs
+//!   are self-describing so they can be re-indexed (Phase 2).
+
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use ss_core::verdict::{DetectionLayer, ThreatLevel};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+
+/// Store errors.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// SQLite error.
+    #[error("database: {0}")]
+    Sql(#[from] rusqlite::Error),
+    /// I/O error.
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    /// Record not found.
+    #[error("not found: {0}")]
+    NotFound(String),
+}
+
+/// Result alias.
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+/// Current Unix time in seconds.
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Exclusion kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExclusionKind {
+    /// File or folder path (prefix match on path components).
+    Path,
+    /// SHA-256 of a file.
+    Hash,
+    /// Process image path (real-time protection, Phase 2).
+    Process,
+    /// Code-signing publisher (Phase 2).
+    Publisher,
+}
+
+impl ExclusionKind {
+    /// Database key.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Hash => "hash",
+            Self::Process => "process",
+            Self::Publisher => "publisher",
+        }
+    }
+    /// Parse a database key.
+    pub fn from_key(s: &str) -> Option<Self> {
+        [Self::Path, Self::Hash, Self::Process, Self::Publisher]
+            .into_iter()
+            .find(|k| k.key() == s)
+    }
+}
+
+/// An exclusion row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exclusion {
+    /// Row id.
+    pub id: i64,
+    /// Kind.
+    pub kind: ExclusionKind,
+    /// Value (normalised path or lower-case hash).
+    pub value: String,
+    /// Creation time.
+    pub created_at: i64,
+}
+
+/// Scan kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanKind {
+    /// Common malware locations.
+    Quick,
+    /// All fixed drives.
+    Full,
+    /// User-chosen paths.
+    Custom,
+    /// Triggered by the scheduler.
+    Scheduled,
+}
+
+impl ScanKind {
+    /// Database key.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Quick => "quick",
+            Self::Full => "full",
+            Self::Custom => "custom",
+            Self::Scheduled => "scheduled",
+        }
+    }
+}
+
+/// Counters written when a scan ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScanStats {
+    /// Files fully or partially examined.
+    pub files_scanned: u64,
+    /// Bytes read.
+    pub bytes_scanned: u64,
+    /// Files that could not be opened.
+    pub files_skipped: u64,
+    /// Threat events recorded.
+    pub threats_found: u64,
+}
+
+/// A scan history row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanRecord {
+    /// Row id.
+    pub id: i64,
+    /// Kind key.
+    pub kind: String,
+    /// Start.
+    pub started_at: i64,
+    /// End.
+    pub finished_at: Option<i64>,
+    /// Counters.
+    pub stats: ScanStats,
+    /// Status key.
+    pub status: String,
+    /// Signature version used.
+    pub sig_version: Option<i64>,
+}
+
+/// What happened to a detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreatAction {
+    /// Moved to quarantine.
+    Quarantined,
+    /// Reported only (user decides).
+    Reported,
+    /// User allowed it.
+    Allowed,
+    /// User ignored it once.
+    Ignored,
+    /// Remediation failed (e.g. file locked).
+    Failed,
+}
+
+impl ThreatAction {
+    /// Database key.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Quarantined => "quarantined",
+            Self::Reported => "reported",
+            Self::Allowed => "allowed",
+            Self::Ignored => "ignored",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// A threat event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreatEvent {
+    /// Row id (0 when inserting).
+    pub id: i64,
+    /// Owning scan.
+    pub scan_id: Option<i64>,
+    /// Time.
+    pub ts: i64,
+    /// File path.
+    pub path: String,
+    /// Path inside archive.
+    pub inner_path: Option<String>,
+    /// Hex SHA-256 of the file.
+    pub sha256: String,
+    /// Detection name.
+    pub detection_name: String,
+    /// Layer key.
+    pub layer: String,
+    /// Level key.
+    pub level: String,
+    /// Confidence.
+    pub confidence: u8,
+    /// Action key.
+    pub action: String,
+}
+
+/// Quarantine state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuarantineState {
+    /// In the vault.
+    Quarantined,
+    /// Restored to disk.
+    Restored,
+    /// Permanently deleted.
+    Deleted,
+}
+
+impl QuarantineState {
+    /// Database key.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Quarantined => "quarantined",
+            Self::Restored => "restored",
+            Self::Deleted => "deleted",
+        }
+    }
+}
+
+/// A quarantine row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuarantineRow {
+    /// Random hex id (also the blob file name).
+    pub id: String,
+    /// Where the file was.
+    pub original_path: String,
+    /// Hex SHA-256 of the plaintext.
+    pub sha256: String,
+    /// Plaintext size.
+    pub size: u64,
+    /// Detection name.
+    pub detection_name: String,
+    /// Layer key.
+    pub layer: String,
+    /// Level key.
+    pub level: String,
+    /// Time quarantined.
+    pub quarantined_at: i64,
+    /// Encryption key id.
+    pub key_id: String,
+    /// State key.
+    pub state: String,
+}
+
+/// Cached verdict for an unchanged file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheEntry {
+    /// Canonical path.
+    pub path: String,
+    /// Size at scan time.
+    pub size: u64,
+    /// Modification time (ns since epoch) at scan time.
+    pub mtime_ns: i64,
+    /// Signature version used.
+    pub sig_version: u64,
+    /// Hex SHA-256.
+    pub sha256: String,
+    /// Level.
+    pub level: ThreatLevel,
+}
+
+/// The database handle.
+#[derive(Debug)]
+pub struct Store {
+    conn: Connection,
+    path: PathBuf,
+}
+
+fn to_i64(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+fn to_u64(v: i64) -> u64 {
+    u64::try_from(v).unwrap_or(0)
+}
+
+impl Store {
+    /// Open (or create, migrate, recover) the database at `path`.
+    ///
+    /// # Errors
+    /// SQLite or I/O errors that recovery cannot handle.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match Self::open_inner(&path) {
+            Ok(s) => Ok(s),
+            Err(StoreError::Sql(e)) if path.exists() => {
+                // Move the damaged file aside and start fresh.
+                let aside = path.with_extension(format!("corrupt-{}", now()));
+                std::fs::rename(&path, &aside)?;
+                for ext in ["db-wal", "db-shm"] {
+                    let _ = std::fs::remove_file(path.with_extension(ext));
+                }
+                let s = Self::open_inner(&path)?;
+                s.audit("store", "recovered", &format!("{} ({e})", aside.display()))?;
+                Ok(s)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// In-memory database (tests).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let s = Self {
+            conn,
+            path: PathBuf::from(":memory:"),
+        };
+        s.migrate()?;
+        Ok(s)
+    }
+
+    fn open_inner(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if check != "ok" {
+            return Err(StoreError::Sql(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some(check),
+            )));
+        }
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let s = Self {
+            conn,
+            path: path.to_path_buf(),
+        };
+        s.migrate()?;
+        Ok(s)
+    }
+
+    fn migrate(&self) -> Result<()> {
+        let current: usize = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", i + 1)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Schema version.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn schema_version(&self) -> Result<usize> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
+    }
+
+    /// Database file path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    // ---- audit -------------------------------------------------------------
+
+    /// Append an audit-log entry.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn audit(&self, actor: &str, action: &str, target: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO audit_log (ts, actor, action, target) VALUES (?1, ?2, ?3, ?4)",
+            params![now(), actor, action, target],
+        )?;
+        Ok(())
+    }
+
+    /// Most recent audit entries: (ts, actor, action, target).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn audit_tail(&self, limit: u32) -> Result<Vec<(i64, String, String, String)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT ts, actor, action, target FROM audit_log ORDER BY id DESC LIMIT ?1")?;
+        let rows = st.query_map([limit], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---- exclusions --------------------------------------------------------
+
+    /// Add an exclusion (idempotent). Returns the row id.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn add_exclusion(&self, kind: ExclusionKind, value: &str, by: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO exclusion (kind, value, created_at, created_by) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(kind, value) DO NOTHING",
+            params![kind.key(), value, now(), by],
+        )?;
+        let id = self.conn.query_row(
+            "SELECT id FROM exclusion WHERE kind = ?1 AND value = ?2",
+            params![kind.key(), value],
+            |r| r.get(0),
+        )?;
+        self.audit(by, "exclusion.add", &format!("{}:{value}", kind.key()))?;
+        Ok(id)
+    }
+
+    /// Remove an exclusion by id.
+    ///
+    /// # Errors
+    /// [`StoreError::NotFound`] or SQLite errors.
+    pub fn remove_exclusion(&self, id: i64, by: &str) -> Result<()> {
+        let n = self
+            .conn
+            .execute("DELETE FROM exclusion WHERE id = ?1", [id])?;
+        if n == 0 {
+            return Err(StoreError::NotFound(format!("exclusion {id}")));
+        }
+        self.audit(by, "exclusion.remove", &id.to_string())
+    }
+
+    /// All exclusions.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn exclusions(&self) -> Result<Vec<Exclusion>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, kind, value, created_at FROM exclusion ORDER BY id")?;
+        let rows = st.query_map([], |r| {
+            let kind: String = r.get(1)?;
+            Ok(Exclusion {
+                id: r.get(0)?,
+                kind: ExclusionKind::from_key(&kind).unwrap_or(ExclusionKind::Path),
+                value: r.get(2)?,
+                created_at: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---- scans -------------------------------------------------------------
+
+    /// Record the start of a scan; returns its id.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn begin_scan(
+        &self,
+        kind: ScanKind,
+        targets: &[String],
+        sig_version: Option<u64>,
+    ) -> Result<i64> {
+        let targets_json = format!(
+            "[{}]",
+            targets
+                .iter()
+                .map(|t| json_string(t))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        self.conn.execute(
+            "INSERT INTO scan_task (kind, targets, started_at, sig_version, status) VALUES (?1, ?2, ?3, ?4, 'running')",
+            params![kind.key(), targets_json, now(), sig_version.map(to_i64)],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Record the end of a scan.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn finish_scan(&self, id: i64, stats: ScanStats, outcome: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE scan_task SET finished_at = ?2, files_scanned = ?3, bytes_scanned = ?4, files_skipped = ?5,
+             threats_found = ?6, status = ?7 WHERE id = ?1",
+            params![
+                id,
+                now(),
+                to_i64(stats.files_scanned),
+                to_i64(stats.bytes_scanned),
+                to_i64(stats.files_skipped),
+                to_i64(stats.threats_found),
+                outcome
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Recent scans, newest first.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn scans(&self, limit: u32) -> Result<Vec<ScanRecord>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, kind, started_at, finished_at, files_scanned, bytes_scanned, files_skipped, threats_found,
+                    status, sig_version FROM scan_task ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit], |r| {
+            Ok(ScanRecord {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                started_at: r.get(2)?,
+                finished_at: r.get(3)?,
+                stats: ScanStats {
+                    files_scanned: to_u64(r.get(4)?),
+                    bytes_scanned: to_u64(r.get(5)?),
+                    files_skipped: to_u64(r.get(6)?),
+                    threats_found: to_u64(r.get(7)?),
+                },
+                status: r.get(8)?,
+                sig_version: r.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---- threat events -----------------------------------------------------
+
+    /// Record a threat event; returns its id.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn record_threat(&self, e: &ThreatEvent) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO threat_event (scan_id, ts, path, inner_path, sha256, detection_name, layer, level, confidence, action)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                e.scan_id, e.ts, e.path, e.inner_path, e.sha256, e.detection_name, e.layer, e.level, e.confidence, e.action
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Threat events, newest first; `since` filters by timestamp.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn threats(&self, since: i64, limit: u32) -> Result<Vec<ThreatEvent>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, scan_id, ts, path, inner_path, sha256, detection_name, layer, level, confidence, action
+             FROM threat_event WHERE ts >= ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![since, limit], |r| {
+            Ok(ThreatEvent {
+                id: r.get(0)?,
+                scan_id: r.get(1)?,
+                ts: r.get(2)?,
+                path: r.get(3)?,
+                inner_path: r.get(4)?,
+                sha256: r.get(5)?,
+                detection_name: r.get(6)?,
+                layer: r.get(7)?,
+                level: r.get(8)?,
+                confidence: r.get(9)?,
+                action: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Delete history older than the retention periods in `docs/data-model.md`
+    /// (scans 90 days, threat events 180 days, audit 1 year). Returns rows removed.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn apply_retention(&self, now_ts: i64) -> Result<usize> {
+        const DAY: i64 = 86_400;
+        let mut n = self.conn.execute(
+            "DELETE FROM threat_event WHERE ts < ?1",
+            [now_ts - 180 * DAY],
+        )?;
+        n += self.conn.execute(
+            "DELETE FROM scan_task WHERE started_at < ?1 AND status != 'running'",
+            [now_ts - 90 * DAY],
+        )?;
+        n += self
+            .conn
+            .execute("DELETE FROM audit_log WHERE ts < ?1", [now_ts - 365 * DAY])?;
+        Ok(n)
+    }
+
+    // ---- quarantine --------------------------------------------------------
+
+    /// Insert a quarantine row.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn insert_quarantine(&self, q: &QuarantineRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO quarantine_item (id, original_path, sha256, size, detection_name, layer, level, quarantined_at,
+             key_id, state, state_changed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'quarantined', ?8)",
+            params![
+                q.id, q.original_path, q.sha256, to_i64(q.size), q.detection_name, q.layer, q.level, q.quarantined_at, q.key_id
+            ],
+        )?;
+        self.audit(
+            "service",
+            "quarantine.add",
+            &format!("{} {}", q.id, q.original_path),
+        )
+    }
+
+    /// Look up a quarantine item by id or unique id prefix (≥ 6 chars).
+    ///
+    /// # Errors
+    /// [`StoreError::NotFound`] (also for ambiguous prefixes) or SQLite errors.
+    pub fn quarantine_item(&self, id_or_prefix: &str) -> Result<QuarantineRow> {
+        let mut rows = self.query_quarantine(
+            "WHERE id = ?1 OR (length(?1) >= 6 AND id LIKE ?1 || '%') LIMIT 2",
+            id_or_prefix,
+        )?;
+        match rows.len() {
+            1 => Ok(rows.remove(0)),
+            0 => Err(StoreError::NotFound(format!(
+                "quarantine item {id_or_prefix}"
+            ))),
+            _ => Err(StoreError::NotFound(format!(
+                "ambiguous id prefix {id_or_prefix}"
+            ))),
+        }
+    }
+
+    /// Items currently in quarantine (or all, with `include_history`).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn quarantine_list(&self, include_history: bool) -> Result<Vec<QuarantineRow>> {
+        if include_history {
+            self.query_quarantine("WHERE ?1 = ?1 ORDER BY quarantined_at DESC", "")
+        } else {
+            self.query_quarantine(
+                "WHERE state = ?1 ORDER BY quarantined_at DESC",
+                "quarantined",
+            )
+        }
+    }
+
+    fn query_quarantine(&self, where_clause: &str, arg: &str) -> Result<Vec<QuarantineRow>> {
+        let sql = format!(
+            "SELECT id, original_path, sha256, size, detection_name, layer, level, quarantined_at, key_id, state
+             FROM quarantine_item {where_clause}"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map([arg], |r| {
+            Ok(QuarantineRow {
+                id: r.get(0)?,
+                original_path: r.get(1)?,
+                sha256: r.get(2)?,
+                size: to_u64(r.get(3)?),
+                detection_name: r.get(4)?,
+                layer: r.get(5)?,
+                level: r.get(6)?,
+                quarantined_at: r.get(7)?,
+                key_id: r.get(8)?,
+                state: r.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Change the state of a quarantine item.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn set_quarantine_state(&self, id: &str, state: QuarantineState, by: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE quarantine_item SET state = ?2, state_changed_at = ?3 WHERE id = ?1",
+            params![id, state.key(), now()],
+        )?;
+        self.audit(by, &format!("quarantine.{}", state.key()), id)
+    }
+
+    // ---- signatures --------------------------------------------------------
+
+    /// Record a signature install/rollback.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn record_signature(
+        &self,
+        version: u64,
+        published_at: u64,
+        sha256: &str,
+        action: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO signature_version (version, published_at, sha256, applied_at, action) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(version) DO UPDATE SET applied_at = excluded.applied_at, action = excluded.action",
+            params![to_i64(version), to_i64(published_at), sha256, now(), action],
+        )?;
+        self.audit(
+            "updater",
+            &format!("signatures.{action}"),
+            &version.to_string(),
+        )
+    }
+
+    /// Signature history, newest application first: `(version, applied_at, action)`.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn signature_history(&self, limit: u32) -> Result<Vec<(u64, i64, String)>> {
+        let mut st = self.conn.prepare("SELECT version, applied_at, action FROM signature_version ORDER BY applied_at DESC, version DESC LIMIT ?1")?;
+        let rows = st.query_map([limit], |r| Ok((to_u64(r.get(0)?), r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---- verdict cache -----------------------------------------------------
+
+    /// Cached level for `path` if size, mtime and signature version still match.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn cache_get(
+        &self,
+        path: &str,
+        size: u64,
+        mtime_ns: i64,
+        sig_version: u64,
+    ) -> Result<Option<CacheEntry>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT sha256, level FROM verdict_cache WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3 AND sig_version = ?4",
+                params![path, to_i64(size), mtime_ns, to_i64(sig_version)],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(sha256, level)| {
+            ThreatLevel::from_key(&level).map(|level| CacheEntry {
+                path: path.to_owned(),
+                size,
+                mtime_ns,
+                sig_version,
+                sha256,
+                level,
+            })
+        }))
+    }
+
+    /// Store many cache entries in one transaction. Only non-threat levels
+    /// should be cached (threats are always re-evaluated).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn cache_put_many(&self, entries: &[CacheEntry]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut st = tx.prepare_cached(
+                "INSERT INTO verdict_cache (path, size, mtime_ns, sig_version, sha256, level) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime_ns = excluded.mtime_ns,
+                   sig_version = excluded.sig_version, sha256 = excluded.sha256, level = excluded.level",
+            )?;
+            for e in entries {
+                st.execute(params![
+                    e.path,
+                    to_i64(e.size),
+                    e.mtime_ns,
+                    to_i64(e.sig_version),
+                    e.sha256,
+                    e.level.key()
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Drop every cache entry (e.g. after rollback or exclusion changes).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn cache_clear(&self) -> Result<usize> {
+        Ok(self.conn.execute("DELETE FROM verdict_cache", [])?)
+    }
+}
+
+/// Minimal JSON string escaping for the targets column.
+fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Convert a layer to its database key (re-export convenience).
+pub fn layer_key(l: DetectionLayer) -> String {
+    l.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_to_latest() {
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len());
+    }
+
+    #[test]
+    fn exclusions_crud_and_audit() {
+        let s = Store::open_in_memory().unwrap();
+        let a = s
+            .add_exclusion(ExclusionKind::Path, "/home/u/dev", "user")
+            .unwrap();
+        let b = s
+            .add_exclusion(ExclusionKind::Path, "/home/u/dev", "user")
+            .unwrap();
+        assert_eq!(a, b, "idempotent");
+        s.add_exclusion(ExclusionKind::Hash, &"a".repeat(64), "user")
+            .unwrap();
+        assert_eq!(s.exclusions().unwrap().len(), 2);
+        s.remove_exclusion(a, "user").unwrap();
+        assert!(matches!(
+            s.remove_exclusion(a, "user"),
+            Err(StoreError::NotFound(_))
+        ));
+        assert_eq!(s.exclusions().unwrap().len(), 1);
+        assert!(s
+            .audit_tail(10)
+            .unwrap()
+            .iter()
+            .any(|(_, _, act, _)| act == "exclusion.remove"));
+    }
+
+    #[test]
+    fn scan_lifecycle_and_threats() {
+        let s = Store::open_in_memory().unwrap();
+        let id = s
+            .begin_scan(ScanKind::Custom, &["C:\\Users\\a \"b\"".into()], Some(3))
+            .unwrap();
+        let ev = ThreatEvent {
+            id: 0,
+            scan_id: Some(id),
+            ts: now(),
+            path: "/tmp/eicar.com".into(),
+            inner_path: None,
+            sha256: "00".repeat(32),
+            detection_name: "EICAR-Test-File".into(),
+            layer: "signature".into(),
+            level: "malicious".into(),
+            confidence: 100,
+            action: ThreatAction::Quarantined.key().into(),
+        };
+        s.record_threat(&ev).unwrap();
+        let stats = ScanStats {
+            files_scanned: 10,
+            bytes_scanned: 1000,
+            files_skipped: 1,
+            threats_found: 1,
+        };
+        s.finish_scan(id, stats, "completed").unwrap();
+        let scans = s.scans(5).unwrap();
+        assert_eq!(scans[0].stats, stats);
+        assert_eq!(scans[0].sig_version, Some(3));
+        assert_eq!(
+            s.threats(0, 10).unwrap()[0].detection_name,
+            "EICAR-Test-File"
+        );
+    }
+
+    #[test]
+    fn retention_removes_old_rows() {
+        let s = Store::open_in_memory().unwrap();
+        let old = ThreatEvent {
+            id: 0,
+            scan_id: None,
+            ts: 1000,
+            path: "p".into(),
+            inner_path: None,
+            sha256: "x".into(),
+            detection_name: "d".into(),
+            layer: "signature".into(),
+            level: "malicious".into(),
+            confidence: 1,
+            action: "reported".into(),
+        };
+        s.record_threat(&old).unwrap();
+        s.record_threat(&ThreatEvent { ts: now(), ..old }).unwrap();
+        assert!(s.apply_retention(now()).unwrap() >= 1);
+        assert_eq!(s.threats(0, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn quarantine_rows_and_prefix_lookup() {
+        let s = Store::open_in_memory().unwrap();
+        let mut q = QuarantineRow {
+            id: "abcdef0123456789".into(),
+            original_path: "/x".into(),
+            sha256: "s".into(),
+            size: 5,
+            detection_name: "d".into(),
+            layer: "signature".into(),
+            level: "malicious".into(),
+            quarantined_at: now(),
+            key_id: "k".into(),
+            state: "quarantined".into(),
+        };
+        s.insert_quarantine(&q).unwrap();
+        q.id = "abcdef9999999999".into();
+        s.insert_quarantine(&q).unwrap();
+        assert_eq!(
+            s.quarantine_item("abcdef0123456789").unwrap().id,
+            "abcdef0123456789"
+        );
+        assert!(s.quarantine_item("abcdef").is_err(), "ambiguous");
+        assert_eq!(s.quarantine_item("abcdef01").unwrap().size, 5);
+        assert!(s.quarantine_item("abc").is_err(), "prefix too short");
+        s.set_quarantine_state("abcdef9999999999", QuarantineState::Restored, "user")
+            .unwrap();
+        assert_eq!(s.quarantine_list(false).unwrap().len(), 1);
+        assert_eq!(s.quarantine_list(true).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn verdict_cache_invalidation() {
+        let s = Store::open_in_memory().unwrap();
+        let e = CacheEntry {
+            path: "/a".into(),
+            size: 1,
+            mtime_ns: 2,
+            sig_version: 3,
+            sha256: "h".into(),
+            level: ThreatLevel::Unknown,
+        };
+        s.cache_put_many(std::slice::from_ref(&e)).unwrap();
+        assert_eq!(s.cache_get("/a", 1, 2, 3).unwrap(), Some(e.clone()));
+        assert_eq!(s.cache_get("/a", 1, 2, 4).unwrap(), None, "new signatures");
+        assert_eq!(s.cache_get("/a", 1, 9, 3).unwrap(), None, "modified");
+        s.cache_put_many(&[CacheEntry { mtime_ns: 9, ..e }])
+            .unwrap();
+        assert!(s.cache_get("/a", 1, 9, 3).unwrap().is_some());
+        assert_eq!(s.cache_clear().unwrap(), 1);
+    }
+
+    #[test]
+    fn signature_history_and_file_db_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("ss.db");
+        {
+            let s = Store::open(&p).unwrap();
+            s.record_signature(1, 10, "aa", "install").unwrap();
+            s.record_signature(2, 20, "bb", "install").unwrap();
+            assert_eq!(s.signature_history(5).unwrap().len(), 2);
+        }
+        // Corrupt the file: recovery moves it aside and starts fresh.
+        std::fs::write(
+            &p,
+            b"this is not a sqlite database at all, just garbage bytes......",
+        )
+        .unwrap();
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len());
+        assert!(s
+            .audit_tail(5)
+            .unwrap()
+            .iter()
+            .any(|(_, _, a, _)| a == "recovered"));
+        assert!(std::fs::read_dir(dir.path()).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("corrupt")));
+    }
+
+    #[test]
+    fn json_escaping() {
+        assert_eq!(json_string("a\"b\\c\n"), "\"a\\\"b\\\\c\\u000a\"");
+    }
+}

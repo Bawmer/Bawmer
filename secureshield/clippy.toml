@@ -1,1 +1,1 @@
-doc-valid-idents = ["SecureShield", "WireGuard", "OpenVPN", "YARA-X", ".."]
+doc-valid-idents = ["SecureShield", "WireGuard", "OpenVPN", "YARA-X", "SQLite", "PostgreSQL", "XChaCha20-Poly1305", "ChaCha20-Poly1305", "STREAM-BE32", "EICAR", "OOXML", "DPAPI", "TOCTOU", ".."]

@@ -2,9 +2,9 @@
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Scaffold, ADRs, CI, design tokens/UI kit, risk register, data model | ✅ done — awaiting sign-off |
-| 1 | Engine core: `ss-store`, `ss-sigdb`, `ss-engine` (YARA-X + hash sets + heuristics), `ss-quarantine`, `ssctl scan/quarantine`, EICAR detection | next |
-| 2 | Minifilter driver + service real-time hooks, scheduler, signed delta updates + rollback, exclusions | |
+| 0 | Scaffold, ADRs, CI, design tokens/UI kit, risk register, data model | ✅ done |
+| 1 | Engine core: `ss-store`, `ss-sigdb`, `ss-engine` (YARA-X + hash sets + heuristics), `ss-quarantine`, `ssctl scan/quarantine`, EICAR detection | ✅ done — awaiting sign-off |
+| 2 | Minifilter driver + service real-time hooks, scheduler, signed delta updates + rollback, exclusions | next |
 | 3 | Tauri dashboard, tray, notifications, MSIX/WiX installer | |
 | 4 | Firewall (WFP), ransomware shield + rollback, behaviour rules, self-protection | |
 | 5 | WireGuard VPN, 3 local demo gateways, kill switch, split tunnel, leak tests | |

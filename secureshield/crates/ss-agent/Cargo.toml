@@ -1,0 +1,28 @@
+[package]
+name = "ss-agent"
+description = "SecureShield agent: orchestrates scans (walk, exclusions, cache, engine, quarantine, history) and signature lifecycle. Shared by ssctl and the Windows service."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ss-core.workspace = true
+ss-store.workspace = true
+ss-sigdb.workspace = true
+ss-engine.workspace = true
+ss-quarantine.workspace = true
+ed25519-dalek.workspace = true
+rayon.workspace = true
+walkdir.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+hex.workspace = true
+
+[lints]
+workspace = true

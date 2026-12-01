@@ -66,6 +66,31 @@ jobs:
           name: sbom
           path: secureshield/**/*.sbom.json
 
+  coverage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "llvm-tools-preview" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: secureshield }
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-llvm-cov }
+      # Gate: >= 80 % line coverage on the engine-core crates (spec section 9).
+      - run: >
+          cargo llvm-cov --workspace --exclude ss-cli --summary-only
+          --fail-under-lines 80
+
+  demo:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: secureshield }
+      - run: ./scripts/demo.sh
+      - run: python3 scripts/bench.py --files 5000 --mib 256
+
   design-tokens:
     runs-on: ubuntu-24.04
     steps:

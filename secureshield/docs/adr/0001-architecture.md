@@ -24,10 +24,11 @@ Planned crates:
 |---|---|---|
 | `ss-core` | 0 ✅ | Verdicts, detection-layer order, tiers, feature gates, VPN quota |
 | `ss-cli` (`ssctl`) | 0 ✅ | Service-level CLI |
-| `ss-store` | 1 | SQLite schema + migrations (`docs/data-model.md`) |
-| `ss-sigdb` | 1 | Signed, versioned signature bundles (Ed25519, zstd) |
-| `ss-engine` | 1 | Scan pipeline: exclusions → cache → YARA-X → heuristics → ML → cloud |
-| `ss-quarantine` | 1 | Encrypted quarantine store (XChaCha20-Poly1305), restore with hash re-check |
+| `ss-store` | 1 ✅ | SQLite schema + migrations (`docs/data-model.md`) |
+| `ss-sigdb` | 1 ✅ | Signed, versioned signature bundles (Ed25519, zstd) |
+| `ss-engine` | 1 ✅ | Scan pipeline: exclusions → cache → YARA-X → heuristics → ML → cloud |
+| `ss-quarantine` | 1 ✅ | Encrypted quarantine store (XChaCha20-Poly1305), restore with hash re-check |
+| `ss-agent` | 1 ✅ | Scan orchestration (walk, exclusions, cache, actions, history); hosted by the service in Phase 2 |
 | `ss-update` | 2 | Delta updates, atomic swap, rollback |
 | `ss-ipc` | 3 | Authenticated named-pipe protocol between service and UI |
 | `ss-vpn` | 5 | WireGuard (boringtun/wireguard-nt) management, kill switch, split tunnel |

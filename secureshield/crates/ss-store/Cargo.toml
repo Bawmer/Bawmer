@@ -1,0 +1,19 @@
+[package]
+name = "ss-store"
+description = "SecureShield local database: versioned SQLite schema for scans, threats, quarantine, exclusions, signature history and verdict cache."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ss-core.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

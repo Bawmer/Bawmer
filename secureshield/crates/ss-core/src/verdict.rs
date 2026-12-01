@@ -29,6 +29,30 @@ impl ThreatLevel {
         matches!(self, Self::Malicious)
     }
 
+    /// Stable machine key (database, JSON, logs).
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Unknown => "unknown",
+            Self::Pup => "pup",
+            Self::Suspicious => "suspicious",
+            Self::Malicious => "malicious",
+        }
+    }
+
+    /// Parse a [`ThreatLevel::key`].
+    pub fn from_key(s: &str) -> Option<Self> {
+        [
+            Self::Clean,
+            Self::Unknown,
+            Self::Pup,
+            Self::Suspicious,
+            Self::Malicious,
+        ]
+        .into_iter()
+        .find(|l| l.key() == s)
+    }
+
     /// Plain-language label for threat cards (English; i18n keys come in Phase 3).
     pub const fn label(self) -> &'static str {
         match self {
@@ -71,6 +95,13 @@ impl DetectionLayer {
         Self::CloudReputation,
         Self::Behavior,
     ];
+}
+
+impl DetectionLayer {
+    /// Parse the [`fmt::Display`] form.
+    pub fn from_key(s: &str) -> Option<Self> {
+        Self::PIPELINE.into_iter().find(|l| l.to_string() == s)
+    }
 }
 
 impl fmt::Display for DetectionLayer {
@@ -208,6 +239,17 @@ mod tests {
         assert!(!Verdict::new(T::Malicious, L::StaticMl, None, 80).is_conclusive());
         assert!(Verdict::new(T::Clean, L::Cache, None, 100).is_conclusive());
         assert!(!Verdict::unknown(L::Cache).is_conclusive());
+    }
+
+    #[test]
+    fn keys_roundtrip() {
+        for l in [T::Clean, T::Unknown, T::Pup, T::Suspicious, T::Malicious] {
+            assert_eq!(T::from_key(l.key()), Some(l));
+        }
+        for l in L::PIPELINE {
+            assert_eq!(L::from_key(&l.to_string()), Some(l));
+        }
+        assert_eq!(T::from_key("nope"), None);
     }
 
     #[test]

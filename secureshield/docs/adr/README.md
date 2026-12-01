@@ -6,3 +6,4 @@
 | [0003](0003-monetization-entitlements.md) | Free + Premium subscription and entitlements | Accepted |
 | [0004](0004-local-first-backend.md) | Local-only MVP backend | Accepted |
 | [0005](0005-yara-x.md) | YARA-X as the rule engine | Accepted |
+| [0006](0006-engine-core.md) | Engine core: bundles, pipeline, quarantine, store | Accepted |

@@ -1,2 +1,6 @@
 target/
 *.sbom.json
+# signing keys and built bundles never belong in git
+dev-keys/
+*.key
+*.ssdb

@@ -1,5 +1,7 @@
 # Data model (v1)
 
+Implemented locally in Phase 1: `crates/ss-store/migrations/0001_init.sql` (retention job: `Store::apply_retention`).
+
 Schemas become SQLite migrations in `ss-store` (Phase 1, local) and PostgreSQL migrations in
 `backend/` (Phase 9). Every field states **retention** and whether it **leaves the device**.
 
@@ -15,10 +17,10 @@ end-to-end encrypted; server cannot read) · **Opt-in** (only with telemetry con
 | **ScanTask** | id, kind (quick/full/custom/scheduled), targets, started_at, finished_at, files_scanned, threats_found, status | 90 days | No |
 | **Schedule** | id, kind, cron, idle_only, low_cpu_only, enabled | until removed | E2E (sync) |
 | **ThreatEvent** | id, ts, path, sha256, detection_name, layer, level, confidence, action (blocked/quarantined/allowed/ignored), process_path | 180 days | sha256 + detection_name: Opt-in |
-| **QuarantineItem** | id, original_path, sha256, size, detection_name, layer, quarantined_at, blob_ref, key_id | until restored/deleted; auto-purge after 30 days (configurable) | No (file sample upload: explicit per-file consent only) |
+| **QuarantineItem** | id, original_path, sha256, size, detection_name, layer, quarantined_at, blob_ref, key_id | until restored/deleted; auto-purge after 30 days (configurable, scheduler in Phase 2) | No (file sample upload: explicit per-file consent only) |
 | **SignatureVersion** | version (monotonic u64), published_at, sha256, applied_at, previous_version | last 2 kept for rollback | No |
 | **RuleVersion / ModelVersion** | id, kind, version, sha256, applied_at | last 2 kept | No |
-| **VerdictCache** | file_id, volume_serial, usn/mtime, sha256, level, sigdb_version | invalidated on sigdb update | No |
+| **VerdictCache** | path, size, mtime_ns, sig_version, sha256, level (non-threats only). Phase 2 switches the key to NTFS file ID + USN | invalidated on sigdb change, rollback, exclusion change | No |
 | **VpnSession** | id, location_id, protocol, started_at, ended_at, bytes_up, bytes_down | 30 days (local stats only) | bytes total only, for Free quota: Server (no timestamps/IPs) |
 | **VaultEntry** | id, ciphertext (XChaCha20-Poly1305), nonce, updated_at, revision | until deleted | E2E (sync) |
 | **AuditLog** | id, ts, actor (user/service/policy), action, target | 1 year | No |

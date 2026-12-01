@@ -1,0 +1,484 @@
+//! # ss-engine — static scan pipeline
+//!
+//! Evaluates one object (file or archive member) through the static layers:
+//!
+//! 1. **Hash signatures** — exact SHA-256 match from the signed bundle.
+//! 2. **YARA-X rules** — compiled from the verified bundle; rule metadata
+//!    `severity` (`malicious`|`suspicious`|`pup`), `name` and `confidence`
+//!    shape the verdict.
+//! 3. **Heuristics** — see [`heuristics`].
+//! 4. **Archives** — ZIP containers (incl. OOXML, JAR, APK) are unpacked in
+//!    memory and every member goes through the same layers, with depth,
+//!    entry-count, total-size and compression-ratio limits (zip-bomb guard).
+//!
+//! Exclusions and the verdict cache (layers 0/1) are applied by the caller
+//! (`ss-agent`) because they need the local database. Static-ML and cloud
+//! reputation layers arrive in later phases (roadmap: 9).
+//!
+//! [`Engine`] is immutable and `Sync`; create one [`EngineScanner`] per
+//! worker thread.
+
+pub mod heuristics;
+
+use sha2::{Digest, Sha256};
+use ss_core::verdict::{DetectionLayer, ThreatLevel, Verdict};
+use ss_sigdb::Bundle;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Cursor, Read};
+use std::path::Path;
+use std::time::Duration;
+
+/// Engine construction errors.
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    /// YARA-X rule compilation failed.
+    #[error("rule compilation failed: {0}")]
+    Compile(String),
+    /// A hash signature is not valid hex.
+    #[error("bad hash signature {0}")]
+    BadHash(String),
+}
+
+/// Resource limits for a single top-level scan object.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Files larger than this are hash-checked only (default 256 MiB).
+    pub max_file_size: u64,
+    /// Maximum archive nesting depth (default 3).
+    pub max_archive_depth: u8,
+    /// Maximum archive members examined per top-level object (default 10 000).
+    pub max_archive_entries: usize,
+    /// Maximum total bytes unpacked per top-level object (default 1 GiB).
+    pub max_unpacked_total: u64,
+    /// Compression ratio above which a member counts as a zip bomb (default 200).
+    pub max_compression_ratio: u64,
+    /// Per-object YARA timeout (default 10 s).
+    pub yara_timeout: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_file_size: 256 * 1024 * 1024,
+            max_archive_depth: 3,
+            max_archive_entries: 10_000,
+            max_unpacked_total: 1024 * 1024 * 1024,
+            max_compression_ratio: 200,
+            yara_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+/// One detection within a scanned object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    /// The verdict.
+    pub verdict: Verdict,
+    /// Path inside an archive (`dir/file.exe` or `a.zip>b.zip>c.exe`); `None` for the object itself.
+    pub inner_path: Option<String>,
+    /// Extra explanation (heuristic indicator ids).
+    pub details: Vec<String>,
+}
+
+/// Why (part of) an object was not fully examined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    /// Larger than `max_file_size`: only the hash was checked.
+    TooLarge,
+    /// Archive limits reached; remaining members not scanned.
+    ArchiveLimit,
+    /// Encrypted archive member.
+    Encrypted,
+    /// YARA timed out.
+    Timeout,
+}
+
+/// Result of scanning one top-level object.
+#[derive(Debug, Clone)]
+pub struct ScanOutcome {
+    /// SHA-256 of the whole object.
+    pub sha256: [u8; 32],
+    /// Size in bytes.
+    pub size: u64,
+    /// Combined verdict over all findings.
+    pub verdict: Verdict,
+    /// Individual findings.
+    pub findings: Vec<Finding>,
+    /// Partial-scan notes.
+    pub skipped: Vec<SkipReason>,
+}
+
+impl ScanOutcome {
+    /// Hex SHA-256.
+    pub fn sha256_hex(&self) -> String {
+        hex::encode(self.sha256)
+    }
+    /// Whether anything at or above `Pup` was found.
+    pub fn is_threat(&self) -> bool {
+        self.verdict.level >= ThreatLevel::Pup
+    }
+}
+
+/// Compiled, immutable detection content.
+pub struct Engine {
+    rules: yara_x::Rules,
+    hashes: HashMap<[u8; 32], (String, ThreatLevel)>,
+    sig_version: u64,
+    limits: Limits,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("sig_version", &self.sig_version)
+            .field("hash_sigs", &self.hashes.len())
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
+
+fn compile(src: &str) -> Result<yara_x::Rules, EngineError> {
+    let mut c = yara_x::Compiler::new();
+    c.add_source(src)
+        .map_err(|e| EngineError::Compile(e.to_string()))?;
+    Ok(c.build())
+}
+
+impl Engine {
+    /// Build from a verified bundle.
+    ///
+    /// # Errors
+    /// Rule compile errors or malformed hashes.
+    pub fn from_bundle(bundle: &Bundle, limits: Limits) -> Result<Self, EngineError> {
+        let rules = compile(&bundle.body.yara_rules)?;
+        let mut hashes = HashMap::with_capacity(bundle.body.hashes.len());
+        for h in &bundle.body.hashes {
+            let raw: [u8; 32] = hex::decode(&h.sha256)
+                .ok()
+                .and_then(|v| v.try_into().ok())
+                .ok_or_else(|| EngineError::BadHash(h.sha256.clone()))?;
+            hashes.insert(raw, (h.name.clone(), h.level.into()));
+        }
+        Ok(Self {
+            rules,
+            hashes,
+            sig_version: bundle.version,
+            limits,
+        })
+    }
+
+    /// Validator for `SigStore::install`: the bundle must fully load.
+    ///
+    /// # Errors
+    /// Human-readable reason.
+    pub fn validate(bundle: &Bundle) -> Result<(), String> {
+        Self::from_bundle(bundle, Limits::default())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Signature bundle version the engine was built from.
+    pub fn sig_version(&self) -> u64 {
+        self.sig_version
+    }
+
+    /// Number of YARA rules and hash signatures.
+    pub fn counts(&self) -> (usize, usize) {
+        (self.rules.iter().len(), self.hashes.len())
+    }
+
+    /// Limits in effect.
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// A per-thread scanner.
+    pub fn scanner(&self) -> EngineScanner<'_> {
+        let mut yara = yara_x::Scanner::new(&self.rules);
+        yara.set_timeout(self.limits.yara_timeout);
+        yara.max_matches_per_pattern(1);
+        EngineScanner { engine: self, yara }
+    }
+}
+
+/// Per-thread scanner (wraps a YARA-X scanner, which is not `Sync`).
+pub struct EngineScanner<'e> {
+    engine: &'e Engine,
+    yara: yara_x::Scanner<'e>,
+}
+
+struct Budget {
+    entries: usize,
+    unpacked: u64,
+}
+
+impl EngineScanner<'_> {
+    /// Scan a file from disk. Files above `max_file_size` are streamed for the
+    /// hash check only.
+    ///
+    /// # Errors
+    /// I/O errors (permission denied, file locked, vanished).
+    pub fn scan_file(&mut self, path: &Path) -> std::io::Result<ScanOutcome> {
+        let mut f = File::open(path)?;
+        let size = f.metadata()?.len();
+        let name = path.to_string_lossy();
+        if size > self.engine.limits.max_file_size {
+            let mut h = Sha256::new();
+            std::io::copy(&mut f, &mut h)?;
+            let sha256: [u8; 32] = h.finalize().into();
+            let mut out = Self::outcome_from(sha256, size, Vec::new());
+            out.skipped.push(SkipReason::TooLarge);
+            if let Some(v) = self.hash_verdict(&sha256) {
+                out.findings.push(Finding {
+                    verdict: v,
+                    inner_path: None,
+                    details: vec![],
+                });
+                out.verdict = combine(&out.findings);
+            }
+            return Ok(out);
+        }
+        let mut data = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        f.read_to_end(&mut data)?;
+        Ok(self.scan_bytes(&name, &data))
+    }
+
+    /// Scan an in-memory object.
+    pub fn scan_bytes(&mut self, name: &str, data: &[u8]) -> ScanOutcome {
+        let sha256: [u8; 32] = Sha256::digest(data).into();
+        let mut findings = Vec::new();
+        let mut skipped = Vec::new();
+        let mut budget = Budget {
+            entries: 0,
+            unpacked: 0,
+        };
+        self.scan_object(
+            name,
+            None,
+            data,
+            Some(sha256),
+            0,
+            &mut budget,
+            &mut findings,
+            &mut skipped,
+        );
+        skipped.dedup();
+        let mut out = Self::outcome_from(sha256, data.len() as u64, findings);
+        out.skipped = skipped;
+        out
+    }
+
+    fn outcome_from(sha256: [u8; 32], size: u64, findings: Vec<Finding>) -> ScanOutcome {
+        ScanOutcome {
+            sha256,
+            size,
+            verdict: combine(&findings),
+            findings,
+            skipped: Vec::new(),
+        }
+    }
+
+    fn hash_verdict(&self, sha: &[u8; 32]) -> Option<Verdict> {
+        self.engine
+            .hashes
+            .get(sha)
+            .map(|(name, level)| Verdict::new(*level, DetectionLayer::Signature, Some(name), 100))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_object(
+        &mut self,
+        name: &str,
+        inner: Option<&str>,
+        data: &[u8],
+        sha: Option<[u8; 32]>,
+        depth: u8,
+        budget: &mut Budget,
+        findings: &mut Vec<Finding>,
+        skipped: &mut Vec<SkipReason>,
+    ) {
+        let sha = sha.unwrap_or_else(|| Sha256::digest(data).into());
+        let push = |findings: &mut Vec<Finding>, verdict: Verdict, details: Vec<String>| {
+            findings.push(Finding {
+                verdict,
+                inner_path: inner.map(str::to_owned),
+                details,
+            });
+        };
+
+        // Layer: hash signatures (conclusive — skip the rest of this object).
+        if let Some(v) = self.hash_verdict(&sha) {
+            push(findings, v, vec![]);
+            return;
+        }
+
+        // Layer: YARA-X.
+        match self.yara.scan(data) {
+            Ok(results) => {
+                for rule in results.matching_rules() {
+                    push(
+                        findings,
+                        verdict_from_rule(&rule),
+                        vec![format!("rule {}", rule.identifier())],
+                    );
+                }
+            }
+            Err(yara_x::errors::ScanError::Timeout) => skipped.push(SkipReason::Timeout),
+            Err(_) => {}
+        }
+
+        // Layer: heuristics.
+        let display = inner.map_or_else(|| name.to_owned(), |i| format!("{name}>{i}"));
+        let report = heuristics::analyze(&display, data);
+        if let Some(v) = report.verdict() {
+            push(
+                findings,
+                v,
+                report.indicators.iter().map(|i| i.id.to_owned()).collect(),
+            );
+        }
+
+        // Containers.
+        if data.starts_with(b"PK\x03\x04") {
+            if depth >= self.engine.limits.max_archive_depth {
+                skipped.push(SkipReason::ArchiveLimit);
+            } else {
+                self.scan_zip(name, inner, data, depth, budget, findings, skipped);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_zip(
+        &mut self,
+        name: &str,
+        inner: Option<&str>,
+        data: &[u8],
+        depth: u8,
+        budget: &mut Budget,
+        findings: &mut Vec<Finding>,
+        skipped: &mut Vec<SkipReason>,
+    ) {
+        let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(data)) else {
+            return;
+        };
+        let limits = self.engine.limits;
+        for i in 0..zip.len() {
+            if budget.entries >= limits.max_archive_entries {
+                skipped.push(SkipReason::ArchiveLimit);
+                return;
+            }
+            budget.entries += 1;
+            let Ok(mut entry) = zip.by_index(i) else {
+                continue;
+            };
+            if entry.is_dir() {
+                continue;
+            }
+            if entry.encrypted() {
+                skipped.push(SkipReason::Encrypted);
+                continue;
+            }
+            let member = entry.name().to_owned();
+            let path = inner.map_or_else(|| member.clone(), |p| format!("{p}>{member}"));
+            let declared = entry.size();
+            let compressed = entry.compressed_size().max(1);
+            if declared > 1024 * 1024 && declared / compressed > limits.max_compression_ratio {
+                findings.push(Finding {
+                    verdict: Verdict::new(
+                        ThreatLevel::Suspicious,
+                        DetectionLayer::Heuristic,
+                        Some("Heur.ZipBomb"),
+                        80,
+                    ),
+                    inner_path: Some(path),
+                    details: vec![format!("ratio {}:1", declared / compressed)],
+                });
+                skipped.push(SkipReason::ArchiveLimit);
+                return;
+            }
+            let remaining = limits.max_unpacked_total.saturating_sub(budget.unpacked);
+            let cap = remaining.min(limits.max_file_size);
+            if declared > cap {
+                skipped.push(SkipReason::ArchiveLimit);
+                continue;
+            }
+            // Never trust the declared size: read at most cap + 1 bytes.
+            let mut buf = Vec::with_capacity(usize::try_from(declared.min(cap)).unwrap_or(0));
+            if (&mut entry).take(cap + 1).read_to_end(&mut buf).is_err() {
+                continue;
+            }
+            if buf.len() as u64 > cap {
+                skipped.push(SkipReason::ArchiveLimit);
+                continue;
+            }
+            budget.unpacked += buf.len() as u64;
+            drop(entry);
+            self.scan_object(
+                name,
+                Some(&path),
+                &buf,
+                None,
+                depth + 1,
+                budget,
+                findings,
+                skipped,
+            );
+        }
+    }
+}
+
+fn verdict_from_rule(rule: &yara_x::Rule<'_, '_>) -> Verdict {
+    let mut level = ThreatLevel::Malicious;
+    let mut name = rule.identifier().to_owned();
+    let mut confidence: Option<u8> = None;
+    for (key, value) in rule.metadata() {
+        match (key, value) {
+            ("severity", yara_x::MetaValue::String(s)) => {
+                level = match s {
+                    "suspicious" => ThreatLevel::Suspicious,
+                    "pup" => ThreatLevel::Pup,
+                    _ => ThreatLevel::Malicious,
+                };
+            }
+            ("name", yara_x::MetaValue::String(s)) => s.clone_into(&mut name),
+            ("confidence", yara_x::MetaValue::Integer(i)) => {
+                confidence = Some(u8::try_from(i.clamp(0, 100)).unwrap_or(100));
+            }
+            _ => {}
+        }
+    }
+    let default_conf = if level == ThreatLevel::Malicious {
+        100
+    } else {
+        75
+    };
+    Verdict::new(
+        level,
+        DetectionLayer::Signature,
+        Some(&name),
+        confidence.unwrap_or(default_conf),
+    )
+}
+
+fn combine(findings: &[Finding]) -> Verdict {
+    findings.iter().map(|f| f.verdict.clone()).fold(
+        Verdict::unknown(DetectionLayer::Signature),
+        Verdict::combine,
+    )
+}
+
+/// Build the EICAR anti-malware test string at runtime (never stored as a
+/// literal so this source file itself is not flagged by other scanners).
+pub fn eicar() -> Vec<u8> {
+    let parts = [
+        "X5O!P%@AP[4\\PZX54(P^)7CC)7}$",
+        "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$",
+        "H+H*",
+    ];
+    parts.concat().into_bytes()
+}
+
+#[cfg(test)]
+mod tests;

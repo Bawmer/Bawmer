@@ -1,0 +1,20 @@
+[package]
+name = "ss-engine"
+description = "SecureShield scan pipeline: exclusions, verdict cache, hash signatures, YARA-X rules, heuristics, archive recursion."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ss-core.workspace = true
+ss-sigdb.workspace = true
+yara-x.workspace = true
+sha2.workspace = true
+hex.workspace = true
+zip.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
