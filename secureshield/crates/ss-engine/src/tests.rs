@@ -99,7 +99,8 @@ fn clean_file_is_unknown() {
         .scanner()
         .scan_bytes("notes.txt", b"shopping list: milk, eggs");
     assert_eq!(out.verdict.level, ThreatLevel::Unknown);
-    assert!(out.findings.is_empty() && !out.is_threat());
+    assert_eq!(out.findings, vec![]);
+    assert!(!out.is_threat());
 }
 
 #[test]
@@ -261,6 +262,20 @@ fn growing_file_is_not_read_past_the_limit() {
     assert!(out.skipped.contains(&SkipReason::TooLarge));
     assert_eq!(out.size, 68);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn members_with_unsafe_names_are_still_scanned() {
+    // Traversal / absolute names are rejected by zip's name validation; the
+    // content must be scanned anyway (otherwise a bad name is an evasion trick).
+    let z = zip_of(&[("../../evil.com", &eicar()), ("/abs/evil2.com", &eicar())]);
+    let out = engine().scanner().scan_bytes("t.zip", &z);
+    let hits = out
+        .findings
+        .iter()
+        .filter(|f| f.verdict.level == ThreatLevel::Malicious)
+        .count();
+    assert_eq!(hits, 2, "{:?}", out.findings);
 }
 
 #[test]

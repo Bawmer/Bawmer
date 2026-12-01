@@ -93,7 +93,7 @@ mod tests {
             assert!(p.is_dir());
             assert!(!q.iter().any(|o| o != p && p.starts_with(o)));
         }
-        assert!(!full_scan().is_empty());
+        assert_ne!(full_scan(), Vec::<PathBuf>::new());
     }
 
     #[cfg(unix)]

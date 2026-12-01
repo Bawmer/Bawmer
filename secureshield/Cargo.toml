@@ -13,9 +13,8 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "LicenseRef-SecureShield-Proprietary"
-repository = "https://github.com/bawmer/bawmer"
 publish = false
 
 [workspace.dependencies]
@@ -26,8 +25,8 @@ ss-engine = { path = "crates/ss-engine" }
 ss-quarantine = { path = "crates/ss-quarantine" }
 ss-agent = { path = "crates/ss-agent", default-features = false }
 yara-x = { version = "=1.25.0", default-features = false, features = ["constant-folding", "exact-atoms", "fast-regexp", "pe-module", "elf-module", "macho-module", "hash-module", "math-module", "string-module", "time-module", "dotnet-module", "lnk-module", "zip-module"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
-ed25519-dalek = "2.2"
+rusqlite = { version = "0.43", features = ["bundled"] }
+ed25519-dalek = "3.0"
 chacha20poly1305 = { version = "0.10", features = ["stream"] }
 sha2 = "0.10"
 getrandom = "0.2"
@@ -35,7 +34,7 @@ hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zstd = { version = "0.13", default-features = false }
-zip = { version = "2.4", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 walkdir = "2.5"
 rayon = "1.10"
 thiserror = "2"

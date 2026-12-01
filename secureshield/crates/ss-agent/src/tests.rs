@@ -274,7 +274,7 @@ fn writable_trust_store_is_refused() {
 #[test]
 fn protected_roots_cover_the_os() {
     let roots = protected_roots();
-    assert!(!roots.is_empty());
+    assert_ne!(roots, Vec::<PathBuf>::new());
     #[cfg(unix)]
     assert!(roots.iter().any(|r| r == Path::new("/usr/bin")));
 }

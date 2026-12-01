@@ -478,7 +478,12 @@ impl EngineScanner<'_> {
                 skipped.push(SkipReason::Encrypted);
                 continue;
             }
-            let member = entry.name().to_owned();
+            // zip 9 validates names; an invalid name must not let a member skip
+            // scanning, so fall back to the raw bytes for display.
+            let member = entry.name().map_or_else(
+                |_| String::from_utf8_lossy(entry.name_raw()).into_owned(),
+                std::borrow::Cow::into_owned,
+            );
             let path = inner.map_or_else(|| member.clone(), |p| format!("{p}>{member}"));
             let declared = entry.size();
             let compressed = entry.compressed_size().max(1);

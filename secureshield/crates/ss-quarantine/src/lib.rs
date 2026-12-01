@@ -656,7 +656,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, QuarantineError::FileChanged { .. }));
         assert!(p.exists(), "untouched");
-        assert!(v.blob_ids().unwrap().is_empty());
+        assert_eq!(v.blob_ids().unwrap(), Vec::<String>::new());
     }
 
     #[test]

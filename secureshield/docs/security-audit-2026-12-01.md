@@ -1,7 +1,7 @@
 # Security audit — Phase 0 + 1 (2026-12-01)
 
 Scope: every crate under `secureshield/` (`ss-core`, `ss-sigdb`, `ss-engine`, `ss-store`,
-`ss-quarantine`, `ss-agent`, `ss-cli`), the scripts, and the CI workflow, at commit `8e0a23f`.
+`ss-quarantine`, `ss-agent`, `ss-cli`), the scripts, and the CI workflow, at commit `8e0a23f`, plus the dependency tree as resolved by CI.
 Method: manual review of trust boundaries (signature channel, files being scanned, local
 database, quarantine vault, terminal/CSV output, CI supply chain), then a reproduction for
 each finding against the release build. Every fix has a regression test.
@@ -28,6 +28,8 @@ rated for that deployment.
 | A-12 | Low | **Retention never enforced.** `apply_retention` existed but was never called, contradicting the data-model and GDPR documentation. | Yes (no caller) | Called on every `Agent::open`. | covered by store tests |
 | A-13 | Low | **Unpinned CI tools.** `install-action` fetched `latest`. | — | Versions pinned: cargo-deny 0.22.1, cargo-cyclonedx 0.5.10, cargo-llvm-cov 0.9.2. | — |
 | A-14 | Info | Vault key permissions could drift after creation. | — | Re-asserted to 0600 on every open. | — |
+| A-15 | **High** | **Vulnerable dependencies**, found by the cargo-deny advisory gate in CI: bundled C SQLite (RUSTSEC-2026-0459), six `zip` 2.x advisories (RUSTSEC-2026-0367/0368/0369/0429/0545/0548), and `curve25519-dalek` 4.1.3 AVX-512 miscomputation (RUSTSEC-2026-0620). Our code never called the affected `zip` APIs (`extract`, AES, stream reader), and the curve25519 bug needs a nightly build. The SQLite CVE does affect the bundled library. | Yes (`cargo deny check advisories`) | Upgraded rusqlite 0.37 → 0.43 (SQLite 3.54), zip 2.6 → 9.9, ed25519-dalek 2.2 → 3.0 (curve25519-dalek 5.1). MSRV raised to 1.89. ZIP members with names rejected by zip 9's validation are still scanned. | `members_with_unsafe_names_are_still_scanned`; CI advisory gate |
+| A-16 | Low | CI ran a newer clippy than local development and failed on new lints. The audit's own changes were checked against Rust 1.100.1, the current stable. | Yes (CI `lint` job) | Fixed all `assert!(x.is_empty())` cases. | CI |
 
 ## Open: must be fixed before the Phase 2 SYSTEM service ships
 

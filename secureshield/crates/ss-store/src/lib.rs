@@ -349,13 +349,15 @@ impl Store {
     }
 
     fn migrate(&self) -> Result<()> {
-        let current: usize = self
-            .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let current = self.schema_version()?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
             let tx = self.conn.unchecked_transaction()?;
             tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", i + 1)?;
+            tx.pragma_update(
+                None,
+                "user_version",
+                i64::try_from(i + 1).unwrap_or(i64::MAX),
+            )?;
             tx.commit()?;
         }
         Ok(())
@@ -366,9 +368,10 @@ impl Store {
     /// # Errors
     /// SQLite errors.
     pub fn schema_version(&self) -> Result<usize> {
-        Ok(self
+        let v: i64 = self
             .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        Ok(usize::try_from(v).unwrap_or(0))
     }
 
     /// Database file path.
