@@ -1,0 +1,17 @@
+# Roadmap
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Scaffold, ADRs, CI, design tokens/UI kit, risk register, data model | ✅ done — awaiting sign-off |
+| 1 | Engine core: `ss-store`, `ss-sigdb`, `ss-engine` (YARA-X + hash sets + heuristics), `ss-quarantine`, `ssctl scan/quarantine`, EICAR detection | next |
+| 2 | Minifilter driver + service real-time hooks, scheduler, signed delta updates + rollback, exclusions | |
+| 3 | Tauri dashboard, tray, notifications, MSIX/WiX installer | |
+| 4 | Firewall (WFP), ransomware shield + rollback, behaviour rules, self-protection | |
+| 5 | WireGuard VPN, 3 local demo gateways, kill switch, split tunnel, leak tests | |
+| 6 | Web/email shield, browser extension | |
+| 7 | Password vault, breach monitor, privacy dashboard | |
+| 8 | Cleanup tools, secure/bank browser mode | |
+| 9 | Account backend, licensing, Paddle/Stripe hooks, cloud reputation, telemetry | |
+| 10 | Android app core | |
+| 11 | macOS + iOS ports | |
+| 12 | Hardening, benchmarks, legal docs, release checklist | |

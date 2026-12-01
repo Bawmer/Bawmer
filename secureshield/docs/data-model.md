@@ -1,0 +1,45 @@
+# Data model (v1)
+
+Schemas become SQLite migrations in `ss-store` (Phase 1, local) and PostgreSQL migrations in
+`backend/` (Phase 9). Every field states **retention** and whether it **leaves the device**.
+
+Legend for *Leaves device*: **No** · **Server** (sent to our backend, TLS) · **E2E** (leaves only
+end-to-end encrypted; server cannot read) · **Opt-in** (only with telemetry consent).
+
+## Local (client, SQLite)
+
+| Entity | Key fields | Retention | Leaves device |
+|---|---|---|---|
+| **Setting** | key, value_json, updated_at | until changed | E2E (sync, Premium) |
+| **Exclusion** | id, kind (path/hash/process/publisher), value, created_at, created_by | until removed | E2E (sync) |
+| **ScanTask** | id, kind (quick/full/custom/scheduled), targets, started_at, finished_at, files_scanned, threats_found, status | 90 days | No |
+| **Schedule** | id, kind, cron, idle_only, low_cpu_only, enabled | until removed | E2E (sync) |
+| **ThreatEvent** | id, ts, path, sha256, detection_name, layer, level, confidence, action (blocked/quarantined/allowed/ignored), process_path | 180 days | sha256 + detection_name: Opt-in |
+| **QuarantineItem** | id, original_path, sha256, size, detection_name, layer, quarantined_at, blob_ref, key_id | until restored/deleted; auto-purge after 30 days (configurable) | No (file sample upload: explicit per-file consent only) |
+| **SignatureVersion** | version (monotonic u64), published_at, sha256, applied_at, previous_version | last 2 kept for rollback | No |
+| **RuleVersion / ModelVersion** | id, kind, version, sha256, applied_at | last 2 kept | No |
+| **VerdictCache** | file_id, volume_serial, usn/mtime, sha256, level, sigdb_version | invalidated on sigdb update | No |
+| **VpnSession** | id, location_id, protocol, started_at, ended_at, bytes_up, bytes_down | 30 days (local stats only) | bytes total only, for Free quota: Server (no timestamps/IPs) |
+| **VaultEntry** | id, ciphertext (XChaCha20-Poly1305), nonce, updated_at, revision | until deleted | E2E (sync) |
+| **AuditLog** | id, ts, actor (user/service/policy), action, target | 1 year | No |
+| **License (cache)** | status, paid_until / started_at, last_verified_at, signed_token | until replaced | — (comes from server) |
+
+## Server (backend, PostgreSQL)
+
+| Entity | Key fields | Retention |
+|---|---|---|
+| **User** | id, email (unique), password_hash (Argon2id), totp_secret_enc, created_at, locale | account lifetime; delete within 30 days of request |
+| **Device** | id, user_id, platform, name, public_key, last_seen_day (date, not timestamp) | until removed; 180 days inactivity → purge |
+| **Subscription** | id, user_id, provider (paddle/stripe), provider_ref, status, tier, paid_until, trial_started_at | account lifetime + 10 years for invoices (German HGB/AO) |
+| **VpnLocation** | id, country, city, flags (streaming/p2p), gateway_pool | static |
+| **VpnAccountKey** | device_id, wg_public_key, issued_at, expires_at (≤24 h) | deleted on expiry |
+| **VpnUsage** | device_id, month, bytes_total | 2 months (Free quota only) |
+| **BreachSubscription** | id, user_id, email_hash (SHA-256), verified_at | until removed |
+| **BreachRecord** | id, source_name, breach_date, exposed_fields[], email_hash_prefix | per source licence |
+| **ReputationHash** | sha256, level, first_seen, last_seen, source | indefinite (no personal data) |
+| **SignatureBundle** | version, url, sha256, signature, published_at | indefinite |
+| **TelemetryEvent** | random install_id (rotated monthly), event, props_json, day | 90 days, opt-in only |
+
+## Never collected
+Browsing history, DNS queries, VPN source IPs, VPN connection timestamps, traffic contents,
+vault plaintext, master password, file contents (except explicit per-file sample submission).

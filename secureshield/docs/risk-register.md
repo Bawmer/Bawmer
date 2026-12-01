@@ -1,0 +1,21 @@
+# Risk register
+
+Likelihood / impact: L(ow) · M(edium) · H(igh). Reviewed at the end of every phase.
+
+| ID | Risk | L | I | Mitigation | Phase | Status |
+|---|---|---|---|---|---|---|
+| R-01 | Minifilter/WFP drivers need **EV certificate + Microsoft attestation signing**; without them drivers do not load on retail Windows | H | H | Develop in test-signing VMs; budget EV cert (~€400/yr) + Partner Center account before Phase 12 | 2, 12 | Open |
+| R-02 | **Protected Process Light / ELAM** needs Microsoft Virus Initiative membership (requires independent AV-test results) | H | M | Ship self-protection via ACLs, service recovery and driver handle filtering (ObRegisterCallbacks) first; apply for MVI after AV-TEST results | 4, 12 | Open |
+| R-03 | Detection quality depends on a **malware intelligence feed**; open rules alone give low detection rates | H | H | Licensed commercial feed or sample-sharing partnerships; until then product must not claim detection rates | 1, 9 | Open |
+| R-04 | **False positives** on common software (quarantining system files) | M | H | Clean-file corpus in CI, never auto-quarantine Microsoft-signed system files, restore path always available | 1, 12 | Open |
+| R-05 | **Licensing**: ClamAV DB (GPL) and some YARA rule sets (GPL/CC-BY-NC) cannot be bundled in proprietary product | M | H | cargo-deny licence gate for code; manual licence review for every rule feed; prefer MIT/Apache rules | 1 | Open |
+| R-06 | HTTPS scanning via local root CA is a known **attack surface** (cert pinning breakage, key theft) | M | H | Per-install CA, private key DPAPI-protected and SYSTEM-only, opt-in, removed on uninstall, DNS-filter fallback | 6 | Open |
+| R-07 | **No-logs VPN** claim requires real infrastructure + third-party audit | M | H | RAM-only gateways, no access logs by config, publish config; no "audited" claim until audited | 5, 12 | Open |
+| R-08 | Kernel driver bug → **BSOD** on customer machines | M | H | Minimal driver logic, Driver Verifier + static analysis (SDV/CodeQL) in CI, staged rollout | 2 | Open |
+| R-09 | Cloud dev environment is Linux: Windows-only components cannot be tested here | H | M | Windows CI runner for build/unit tests; manual VM test plan per phase | all | Open |
+| R-10 | **Performance budgets** (idle CPU <1 %, RAM <180 MB, on-access <5 % I/O) | M | M | Verdict cache keyed by file ID + USN, benchmark suite gating CI from Phase 2 | 2, 12 | Open |
+| R-11 | **GDPR**: breach monitoring and telemetry process personal data | M | M | Hash-prefix (k-anonymity) breach lookups, opt-in telemetry, DPA & retention table in data model | 7, 9 | Open |
+| R-12 | **Trademark / unfair competition**: product must not imitate Avast branding or UI | L | H | Own name, own design tokens/iconography; "Avast-style" is an internal reference only | 0 | Mitigated |
+| R-13 | Conflicts with **other AV / VPN drivers** (WFP, filter altitudes) | M | M | Detect installed AV via Windows Security Center API; register with WSC (needs MVI, see R-02) | 4, 5 | Open |
+| R-14 | Signature/update channel compromise (**supply chain**) | L | H | Ed25519-signed bundles with key pinning, offline root key, rollback-protection (monotonic version), signed CI artifacts, SBOM | 1, 2 | Open |
+| R-15 | Mobile store policy: Google Play restricts VpnService / accessibility usage, Apple forbids AV scanning | M | M | Follow Play VPN policy declarations; iOS limited to VPN + web filter + breach (stated in-app) | 10, 11 | Open |

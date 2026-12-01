@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SecureShield UI Kit</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--ss-color-bg); color: var(--ss-color-text);
+         font: var(--ss-font-size-md)/1.5 var(--ss-font-family-sans); }
+  .app { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
+  nav { background: var(--ss-color-surface); border-right: 1px solid var(--ss-color-border);
+        padding: var(--ss-space-5) var(--ss-space-3); display: flex; flex-direction: column; gap: var(--ss-space-1); }
+  .logo { display: flex; align-items: center; gap: var(--ss-space-2); font-weight: var(--ss-font-weight-bold);
+          padding: 0 var(--ss-space-3) var(--ss-space-5); }
+  .logo svg { width: 26px; height: 26px; color: var(--ss-color-brand); }
+  .nav-item { padding: var(--ss-space-2) var(--ss-space-3); border-radius: var(--ss-radius-sm); color: var(--ss-color-text-muted);
+              text-decoration: none; font-weight: var(--ss-font-weight-medium); }
+  .nav-item[aria-current] { background: var(--ss-color-surface-2); color: var(--ss-color-text); }
+  .nav-item:focus-visible, button:focus-visible { outline: 2px solid var(--ss-color-focus); outline-offset: 2px; }
+  .spacer { flex: 1; }
+  main { padding: var(--ss-space-6); display: flex; flex-direction: column; gap: var(--ss-space-5); max-width: 1100px; }
+  .hero { background: var(--ss-color-surface); border: 1px solid var(--ss-color-border); border-radius: var(--ss-radius-lg);
+          padding: var(--ss-space-6); display: flex; align-items: center; gap: var(--ss-space-6); }
+  .score { width: 132px; height: 132px; flex: none; position: relative; }
+  .score svg { transform: rotate(-90deg); }
+  .score b { position: absolute; inset: 0; display: grid; place-items: center; font-size: var(--ss-font-size-xxl); }
+  .hero h1 { margin: 0 0 var(--ss-space-1); font-size: var(--ss-font-size-xl); }
+  .hero p { margin: 0 0 var(--ss-space-4); color: var(--ss-color-text-muted); }
+  .btn { font: inherit; font-weight: var(--ss-font-weight-semibold); border: 0; cursor: pointer;
+         border-radius: var(--ss-radius-pill); padding: var(--ss-space-3) var(--ss-space-5);
+         transition: background var(--ss-motion-fast) var(--ss-motion-ease); }
+  .btn-primary { background: var(--ss-color-brand); color: var(--ss-color-on-brand); }
+  .btn-primary:hover { background: var(--ss-color-brand-strong); }
+  .btn-ghost { background: var(--ss-color-surface-2); color: var(--ss-color-text); }
+  .row { display: flex; gap: var(--ss-space-3); flex-wrap: wrap; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--ss-space-4); }
+  .tile { background: var(--ss-color-surface); border: 1px solid var(--ss-color-border); border-radius: var(--ss-radius-md);
+          padding: var(--ss-space-4); display: flex; flex-direction: column; gap: var(--ss-space-2); }
+  .tile h3 { margin: 0; font-size: var(--ss-font-size-md); display: flex; justify-content: space-between; align-items: center; }
+  .tile p { margin: 0; color: var(--ss-color-text-muted); font-size: var(--ss-font-size-sm); }
+  .pill { font-size: var(--ss-font-size-xs); font-weight: var(--ss-font-weight-semibold); padding: 2px var(--ss-space-2);
+          border-radius: var(--ss-radius-pill); border: 1px solid currentColor; white-space: nowrap; }
+  .ok { color: var(--ss-color-protected); } .warn { color: var(--ss-color-warning); }
+  .bad { color: var(--ss-color-danger); } .vpn { color: var(--ss-color-vpn); }
+  .premium { color: var(--ss-color-brand); }
+  .card { background: var(--ss-color-surface); border: 1px solid var(--ss-color-border); border-radius: var(--ss-radius-md); padding: var(--ss-space-5); }
+  .card h2 { margin: 0 0 var(--ss-space-3); font-size: var(--ss-font-size-lg); }
+  .threat { display: grid; grid-template-columns: auto 1fr auto; gap: var(--ss-space-4); align-items: center; }
+  .threat .icon { width: 40px; height: 40px; border-radius: var(--ss-radius-md); display: grid; place-items: center;
+                  background: var(--ss-color-surface-2); color: var(--ss-color-danger); font-weight: var(--ss-font-weight-bold); }
+  .threat p { margin: 2px 0 0; color: var(--ss-color-text-muted); font-size: var(--ss-font-size-sm); }
+  code { font-family: var(--ss-font-family-mono); font-size: var(--ss-font-size-sm); }
+  .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--ss-space-2); }
+  .sw { border-radius: var(--ss-radius-sm); border: 1px solid var(--ss-color-border); overflow: hidden; font-size: var(--ss-font-size-xs); }
+  .sw i { display: block; height: 40px; }
+  .sw span { display: block; padding: var(--ss-space-1) var(--ss-space-2); color: var(--ss-color-text-muted); }
+  .toggle { position: fixed; bottom: var(--ss-space-4); right: var(--ss-space-4); }
+  @media (max-width: 760px) {
+    .app { grid-template-columns: 1fr; } nav { display: none; }
+    main { padding: var(--ss-space-4); } .hero { flex-direction: column; text-align: center; }
+    .row { justify-content: center; }
+  }
+</style>
+</head>
+<body>
+<button class="btn btn-ghost toggle" id="theme" aria-label="Toggle colour theme">Theme</button>
+<div class="app">
+  <nav aria-label="Main">
+    <div class="logo">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+      SecureShield
+    </div>
+    <a class="nav-item" href="#" aria-current="page">Dashboard</a>
+    <a class="nav-item" href="#">Protection</a>
+    <a class="nav-item" href="#">Privacy</a>
+    <a class="nav-item" href="#">Performance</a>
+    <div class="spacer"></div>
+    <a class="nav-item" href="#">Account &amp; Settings</a>
+  </nav>
+
+  <main>
+    <section class="hero" aria-labelledby="status">
+      <div class="score" role="img" aria-label="Protection score 92 of 100">
+        <svg viewBox="0 0 36 36" width="132" height="132">
+          <circle cx="18" cy="18" r="15.9" fill="none" stroke="var(--ss-color-surface-2)" stroke-width="3"/>
+          <circle cx="18" cy="18" r="15.9" fill="none" stroke="var(--ss-color-protected)" stroke-width="3"
+                  stroke-dasharray="92 100" stroke-linecap="round"/>
+        </svg>
+        <b>92</b>
+      </div>
+      <div>
+        <h1 id="status">You're protected</h1>
+        <p>Last scan 2 hours ago · 0 threats · signatures v2026.12.01.4</p>
+        <div class="row">
+          <button class="btn btn-primary">Run smart scan</button>
+          <button class="btn btn-ghost">Connect VPN</button>
+          <button class="btn btn-ghost">Run cleanup</button>
+          <button class="btn btn-ghost">Open vault</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="tiles" aria-label="Module status">
+      <div class="tile"><h3>Antivirus <span class="pill ok">On</span></h3><p>Real-time protection active</p></div>
+      <div class="tile"><h3>Ransomware Shield <span class="pill ok">On</span></h3><p>5 folders protected</p></div>
+      <div class="tile"><h3>Firewall <span class="pill warn">Public</span></h3><p>Café Wi-Fi · stealth mode on</p></div>
+      <div class="tile"><h3>VPN <span class="pill vpn">Connected</span></h3><p>Frankfurt · WireGuard · 18 ms</p></div>
+      <div class="tile"><h3>Web Shield <span class="pill ok">On</span></h3><p>124 trackers blocked today</p></div>
+      <div class="tile"><h3>Identity Monitor <span class="pill premium">Premium</span></h3><p>Watch your e-mails for leaks</p></div>
+    </section>
+
+    <section class="card" aria-labelledby="threat-h">
+      <h2 id="threat-h">Threat card</h2>
+      <div class="threat">
+        <div class="icon" aria-hidden="true">!</div>
+        <div>
+          <strong>Dangerous file moved to quarantine</strong>
+          <p><code>Downloads\invoice_8841.pdf.exe</code> pretended to be a PDF. It can't run any more — nothing else to do.</p>
+        </div>
+        <div class="row"><button class="btn btn-ghost">Details</button><button class="btn btn-ghost">Restore…</button></div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="sw-h">
+      <h2 id="sw-h">Colour tokens</h2>
+      <div class="swatches" id="swatches"></div>
+    </section>
+  </main>
+</div>
+<script>
+  const names = ['bg','surface','surface-2','border','text','text-muted','brand','protected','warning','danger','vpn'];
+  document.getElementById('swatches').innerHTML = names.map(n =>
+    `<div class="sw"><i style="background:var(--ss-color-${n})"></i><span>--ss-color-${n}</span></div>`).join('');
+  const root = document.documentElement;
+  document.getElementById('theme').onclick = () => {
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark'
+      : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+  };
+</script>
+</body>
+</html>

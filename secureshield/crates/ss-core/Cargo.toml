@@ -1,0 +1,11 @@
+[package]
+name = "ss-core"
+description = "SecureShield shared domain types: verdicts, detection layers, tiers and entitlements."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

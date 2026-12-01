@@ -1,0 +1,76 @@
+name: SecureShield
+
+on:
+  push:
+    paths: [ "secureshield/**", ".github/workflows/secureshield.yml" ]
+  pull_request:
+    paths: [ "secureshield/**", ".github/workflows/secureshield.yml" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+defaults:
+  run:
+    working-directory: secureshield
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: secureshield }
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, windows-2022 ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: secureshield }
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssctl-${{ matrix.os }}
+          path: |
+            secureshield/target/release/ssctl
+            secureshield/target/release/ssctl.exe
+          if-no-files-found: ignore
+
+  supply-chain:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with: { tool: "cargo-deny,cargo-cyclonedx" }
+      - run: cargo deny check
+      - name: SBOM (CycloneDX)
+        run: cargo cyclonedx --format json --override-filename secureshield.sbom
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: secureshield/**/*.sbom.json
+
+  design-tokens:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node design/build-tokens.mjs --check
+      - run: node design/check-contrast.mjs

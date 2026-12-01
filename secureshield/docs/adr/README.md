@@ -1,0 +1,8 @@
+# Architecture Decision Records
+| # | Title | Status |
+|---|---|---|
+| [0001](0001-architecture.md) | Overall architecture | Accepted |
+| [0002](0002-windows-first.md) | Windows first, Android second | Accepted |
+| [0003](0003-monetization-entitlements.md) | Free + Premium subscription and entitlements | Accepted |
+| [0004](0004-local-first-backend.md) | Local-only MVP backend | Accepted |
+| [0005](0005-yara-x.md) | YARA-X as the rule engine | Accepted |
