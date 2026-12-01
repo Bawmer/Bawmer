@@ -137,3 +137,7 @@ npm run test:e2e       # full flow in real browsers with simulated devices (need
 - Rotating the phone mid-take changes the frame size; lock orientation first.
 - If the phone is offline when recording stops, the desktop waits 20 s for the
   remaining footage before saving.
+
+## BUB LEON – AI Plugin Producer
+
+AI music production workstation for Cubase 16 (MCP server for Codex and Claude Code, composition engine, MIDI Remote bridge, VST3 metering/capture plugin, desktop UI): see [`bub-leon/`](bub-leon/README.md).

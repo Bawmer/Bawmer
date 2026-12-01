@@ -1,0 +1,10 @@
+desktop/node_modules/
+backend/bubleon/ui/
+backend/bubleon/data/
+backend/build/
+backend/*.egg-info/
+plugin/build*/
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/

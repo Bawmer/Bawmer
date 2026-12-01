@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "bubleon": {
+      "type": "http",
+      "url": "http://127.0.0.1:47800/mcp",
+      "headers": { "Authorization": "Bearer ${BUBLEON_TOKEN}" }
+    }
+  }
+}

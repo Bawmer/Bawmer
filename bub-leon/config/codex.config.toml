@@ -1,0 +1,12 @@
+# ~/.codex/config.toml — OpenAI Codex
+# Shared streamable-HTTP endpoint (recommended: Codex and Claude Code then see the same project).
+# Set BUBLEON_TOKEN to the contents of %APPDATA%\BubLeon\api_token (Windows) or ~/.bubleon/api_token.
+[mcp_servers.bubleon]
+url = "http://127.0.0.1:47800/mcp"
+bearer_token_env_var = "BUBLEON_TOKEN"
+tool_timeout_sec = 600
+
+# Alternative: stdio proxy (forwards to the running daemon; reads the token file itself)
+# [mcp_servers.bubleon]
+# command = "C:\\Program Files\\BUB LEON\\python\\python.exe"
+# args = ["-m", "bubleon", "mcp-stdio"]

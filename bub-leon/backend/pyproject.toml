@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bubleon"
+version = "1.0.0"
+description = "BUB LEON – AI Plugin Producer: MCP server, composition engine, sample library and mix analysis for Cubase"
+readme = "../README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+dependencies = [
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "soundfile>=0.12",
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
+  "websockets>=12",
+  "httpx>=0.27",
+  "pydantic>=2.6",
+  "mcp>=2.3,<3",
+  "anyio>=4",
+]
+
+[project.optional-dependencies]
+cubase = ["python-rtmidi>=1.5"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+bubleon = "bubleon.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["bubleon*"]
+
+[tool.setuptools.package-data]
+bubleon = ["ui/**/*", "data/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
