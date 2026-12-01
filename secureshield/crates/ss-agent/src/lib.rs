@@ -35,9 +35,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Release signing keys pinned into the binary (hex Ed25519 public keys).
-/// Empty until the production key ceremony (Phase 12); development keys come
-/// from `<data_dir>/trusted_keys.txt`.
-pub const PINNED_RELEASE_KEYS: &[&str] = &[];
+/// Only these are trusted by release builds (`--no-default-features`);
+/// development keys come from `<data_dir>/trusted_keys.txt`.
+///
+/// `preview-2026-12`: signs the baseline bundle shipped with the 0.1 preview
+/// installer. The secret key is held offline by the publisher, never in this
+/// repository. It is replaced at the production key ceremony (Phase 12).
+pub const PINNED_RELEASE_KEYS: &[&str] = &[
+    // preview-2026-12
+    "6f0decc02f8ed20735268bcb962a463a006f373276bf7c8ad7b11705e92e2d3e",
+];
 
 const BATCH: usize = 256;
 
@@ -205,6 +212,12 @@ fn trusted_keys(layout: &Layout) -> Result<Vec<VerifyingKey>> {
         .iter()
         .map(|k| ss_sigdb::parse_public_key(k))
         .collect::<std::result::Result<_, _>>()?;
+    // CI-only compile-time hook: the Windows installer smoke test signs a bundle
+    // with an ephemeral key and builds ssctl with this variable set. Release
+    // packaging (installer/windows/build.sh) refuses to run when it is set.
+    if let Some(k) = option_env!("SS_TEST_PINNED_KEY") {
+        keys.push(ss_sigdb::parse_public_key(k)?);
+    }
     // The development trust store lets anyone who can write it make the agent
     // accept their signatures (and thus quarantine arbitrary files). It is a
     // cargo feature so release packaging can compile it out, and on Unix it is

@@ -101,3 +101,107 @@ jobs:
         with: { node-version: 22 }
       - run: node design/build-tokens.mjs --check
       - run: node design/check-contrast.mjs
+
+  # Builds the Windows installer with an ephemeral signing key that is pinned
+  # into this CI build only (SS_TEST_PINNED_KEY). Release installers are built
+  # with the offline release key and refuse that variable.
+  installer-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: x86_64-pc-windows-gnu }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: secureshield }
+      - run: sudo apt-get update && sudo apt-get install -y nsis mingw-w64
+      - name: Build installer (CI key)
+        run: |
+          cargo build --release --locked -p ss-cli
+          KEYS="$RUNNER_TEMP/ci-keys"
+          ./target/release/ssctl sigdb keygen --out "$KEYS"
+          export SS_TEST_PINNED_KEY="$(cat "$KEYS/signing.pub")" SS_ALLOW_TEST_KEY=1
+          SS_SIGNING_KEY="$KEYS/signing.key" ./installer/windows/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-ci
+          path: secureshield/dist/SecureShield-Setup-*-x64.exe
+
+  installer-test:
+    needs: installer-build
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: installer-ci }
+      - name: Install silently
+        run: |
+          $setup = (Get-ChildItem SecureShield-Setup-*-x64.exe).FullName
+          $p = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup exit $($p.ExitCode)" }
+      - name: Verify files, ACL, PATH, shortcuts, registry
+        run: |
+          $exe = "$env:ProgramFiles\SecureShield\ssctl.exe"
+          if (!(Test-Path $exe)) { throw 'ssctl.exe missing' }
+          & $exe status
+          if ($LASTEXITCODE) { throw "status exit $LASTEXITCODE" }
+          if (-not ((& $exe status) -match 'signatures\s+v1')) { throw 'signatures not active' }
+          $acl = (icacls "$env:ProgramData\SecureShield") -join "`n"; $acl
+          if ($acl -match 'BUILTIN\\Users|Everyone|Authenticated Users|CREATOR OWNER') { throw 'data dir ACL too open' }
+          $mp = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          if ($mp -notlike '*\SecureShield*') { throw 'PATH not updated' }
+          $sm = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\SecureShield"
+          foreach ($l in 'Quick Scan', 'Protection Status', 'Quarantine', 'Uninstall SecureShield') {
+            if (!(Test-Path "$sm\$l.lnk")) { throw "shortcut $l missing" }
+          }
+          $b = [IO.File]::ReadAllBytes("$sm\Quick Scan.lnk")
+          if (($b[0x15] -band 0x20) -eq 0) { throw 'Quick Scan shortcut is not elevated' }
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SecureShield' | Format-List DisplayName, DisplayVersion, InstallLocation, EstimatedSize
+      - name: Scan, quarantine, restore
+        run: |
+          $exe = "$env:ProgramFiles\SecureShield\ssctl.exe"
+          $d = New-Item -ItemType Directory "$env:RUNNER_TEMP\scanme"
+          [IO.File]::WriteAllText("$d\pup.bin", 'SECURESHIELD-PUP-TEST-FILE padding')
+          [IO.File]::WriteAllText("$d\clean.txt", 'hello')
+          $json = & $exe scan $d.FullName --json
+          if ($LASTEXITCODE -ne 1) { throw "expected exit 1 (threat), got $LASTEXITCODE" }
+          $r = $json | Out-String | ConvertFrom-Json
+          if ($r.threats[0].name -ne 'SecureShield-PUP-Test') { throw 'PUP marker not detected' }
+          if ($r.threats[0].action -ne 'reported') { throw 'PUP must be reported, not auto-quarantined' }
+          & $exe quarantine add "$d\pup.bin"
+          if (Test-Path "$d\pup.bin") { throw 'file not quarantined' }
+          $id = ((& $exe quarantine list | Select-Object -First 1) -split '\s+')[0]
+          & $exe quarantine restore $id --exclude
+          if (!(Test-Path "$d\pup.bin")) { throw 'restore failed' }
+          & $exe scan $d.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'restored + excluded file detected again' }
+          & $exe history
+      - name: Uninstall (keeps data), reinstall reuses it, final uninstall
+        run: |
+          function Wait-Gone($key) { for ($i = 0; $i -lt 60 -and (Test-Path $key); $i++) { Start-Sleep 1 } }
+          $reg = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SecureShield'
+          Start-Process "$env:ProgramFiles\SecureShield\uninstall.exe" -ArgumentList '/S' -Wait
+          Wait-Gone $reg
+          if (Test-Path $reg) { throw 'uninstall registry key still present' }
+          if (Test-Path "$env:ProgramFiles\SecureShield\ssctl.exe") { throw 'ssctl.exe not removed' }
+          if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -like '*\SecureShield*') { throw 'PATH not cleaned' }
+          if (!(Test-Path "$env:ProgramData\SecureShield\secureshield.db")) { throw 'data should be kept by silent uninstall' }
+          $setup = (Get-ChildItem SecureShield-Setup-*-x64.exe).FullName
+          Start-Process $setup -ArgumentList '/S' -Wait
+          if (Get-ChildItem "$env:ProgramData" -Filter 'SecureShield.untrusted-*') { throw 'own data dir was moved aside' }
+          $h = & "$env:ProgramFiles\SecureShield\ssctl.exe" history
+          if (($h | Measure-Object).Count -lt 3) { throw 'history lost across reinstall' }
+          Start-Process "$env:ProgramFiles\SecureShield\uninstall.exe" -ArgumentList '/S' -Wait
+          Wait-Gone $reg
+      - name: Planted data directory is moved aside on first install
+        run: |
+          Remove-Item -Recurse -Force "$env:ProgramData\SecureShield"
+          Remove-Item -Recurse -Force 'HKLM:\SOFTWARE\SecureShield' -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory "$env:ProgramData\SecureShield" | Out-Null
+          Set-Content "$env:ProgramData\SecureShield\planted.txt" 'x'
+          $setup = (Get-ChildItem SecureShield-Setup-*-x64.exe).FullName
+          Start-Process $setup -ArgumentList '/S' -Wait
+          if (Test-Path "$env:ProgramData\SecureShield\planted.txt") { throw 'planted file still in data dir' }
+          if (-not (Get-ChildItem "$env:ProgramData" -Filter 'SecureShield.untrusted-*')) { throw 'planted dir not preserved aside' }

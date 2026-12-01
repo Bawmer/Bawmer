@@ -4,3 +4,4 @@ target/
 dev-keys/
 *.key
 *.ssdb
+dist/

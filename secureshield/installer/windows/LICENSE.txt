@@ -1,0 +1,19 @@
+SecureShield Premium - Preview Evaluation Terms (0.1)
+
+This is pre-release software provided for evaluation only.
+
+1. You may install and use this preview on devices you own or administer, for
+   testing and evaluation.
+2. The preview is provided "AS IS", without warranty of any kind. It is not a
+   replacement for an established antivirus product. Keep your existing
+   protection (for example Microsoft Defender) enabled.
+3. The detection rule set is a demonstration baseline. No detection rate is
+   claimed.
+4. The preview collects no telemetry and sends no data off the device.
+5. You may not redistribute, sell or reverse engineer the preview except as
+   permitted by applicable law.
+6. Third-party open-source components are licensed under their own terms; see
+   THIRD-PARTY-NOTICES.txt in the installation folder.
+
+The final End User License Agreement and Privacy Policy will replace these
+terms in the 1.0 release.

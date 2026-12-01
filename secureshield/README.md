@@ -10,6 +10,13 @@ See [`docs/roadmap.md`](docs/roadmap.md).
 Decisions taken: **Windows first** (Android second) · **Free + Premium subscription** with
 30-day trial · **local-only MVP backend** (docker compose, mock gateways).
 
+## Windows installer
+[`release/SecureShield-Setup-0.1.0-x64.exe`](release/SecureShield-Setup-0.1.0-x64.exe) (preview, ~6 MB, Windows 10/11 x64, unsigned):
+CLI engine + signed baseline signatures, data locked to Administrators, PATH, Start-menu
+shortcuts and an uninstaller. Silent: `/S`; silent uninstall keeps data.
+Build: `SS_SIGNING_KEY=<release key> installer/windows/build.sh` (needs `mingw-w64`, `nsis`,
+and the rustup target `x86_64-pc-windows-gnu`). Design: [ADR-0007](docs/adr/0007-windows-installer.md).
+
 ## Layout
 ```
 crates/ss-core        shared domain types: verdicts, detection pipeline order, tiers, feature gates, VPN quota
@@ -21,6 +28,7 @@ crates/ss-agent       orchestration shared by ssctl and the Phase 2 Windows serv
 crates/ss-cli         `ssctl` CLI
 signatures/           baseline YARA rules + hash list (demo content, not a production feed)
 scripts/              demo.sh (end-to-end walkthrough), bench.py (throughput benchmark)
+installer/windows/    NSIS installer, build script, icon, shipped README/licence
 design/            design tokens (tokens.json → tokens.css), contrast gate, UI-kit preview
 docs/adr/          architecture decision records
 docs/              risk register, data model (retention + egress per field), roadmap
