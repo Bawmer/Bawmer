@@ -197,25 +197,86 @@ fn report_only_policy_never_touches_files() {
 fn verdict_cache_skips_unchanged_files_and_respects_new_signatures() {
     let f = fixture();
     let mut a = agent(&f);
+    let cached = ScanOptions {
+        use_cache: true,
+        ..ScanOptions::default()
+    };
     for i in 0..20 {
         fs::write(f.files.join(format!("f{i}.txt")), format!("file {i}")).unwrap();
     }
-    let r1 = scan(&mut a, &f.files, &ScanOptions::default());
+    let r1 = scan(&mut a, &f.files, &cached);
     assert_eq!((r1.stats.files_scanned, r1.cache_hits), (20, 0));
-    let r2 = scan(&mut a, &f.files, &ScanOptions::default());
+    let r2 = scan(&mut a, &f.files, &cached);
     assert_eq!(r2.cache_hits, 20);
 
     // A new bundle that detects one of the files must invalidate the cache.
     let rules = format!("{BASELINE}\nrule NewSig {{ meta: severity = \"pup\" strings: $a = \"file 7\" condition: $a }}");
     a.install_signatures(&bundle(&f, 2, &rules)).unwrap();
-    let r3 = scan(&mut a, &f.files, &ScanOptions::default());
+    let r3 = scan(&mut a, &f.files, &cached);
     assert_eq!(r3.cache_hits, 0);
     assert_eq!(r3.threats.len(), 1);
     assert_eq!(r3.threats[0].verdict.level, ThreatLevel::Pup);
 
-    // Modified file is rescanned even with the cache on.
-    let r4 = scan(&mut a, &f.files, &ScanOptions::default());
+    // Files with threat verdicts are never cached.
+    let r4 = scan(&mut a, &f.files, &cached);
     assert_eq!(r4.cache_hits, 19, "the PUP file is never cached");
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_is_not_fooled_by_restored_mtime() {
+    // Regression for the audit finding: swap content, keep size, restore mtime.
+    let f = fixture();
+    let mut a = agent(&f);
+    let opts = ScanOptions {
+        use_cache: true,
+        ..ScanOptions::default()
+    };
+    let p = f.files.join("x.com");
+    fs::write(&p, vec![b'A'; 68]).unwrap();
+    assert!(scan(&mut a, &f.files, &opts).threats.is_empty());
+    let mtime = fs::metadata(&p).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&p, ss_engine::eicar()).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&p)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    assert_eq!(fs::metadata(&p).unwrap().len(), 68);
+    let r = scan(&mut a, &f.files, &opts);
+    assert_eq!(r.cache_hits, 0);
+    assert_eq!(r.threats.len(), 1, "swapped file must be rescanned");
+}
+
+#[cfg(unix)]
+#[test]
+fn writable_trust_store_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture();
+    let tk = f.data.join("trusted_keys.txt");
+    fs::set_permissions(&tk, fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(matches!(
+        Agent::open(&f.data, Limits::default()),
+        Err(AgentError::Insecure(_))
+    ));
+    fs::set_permissions(&tk, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&f.data, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(matches!(
+        Agent::open(&f.data, Limits::default()),
+        Err(AgentError::Insecure(_))
+    ));
+    fs::set_permissions(&f.data, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(Agent::open(&f.data, Limits::default()).is_ok());
+}
+
+#[test]
+fn protected_roots_cover_the_os() {
+    let roots = protected_roots();
+    assert!(!roots.is_empty());
+    #[cfg(unix)]
+    assert!(roots.iter().any(|r| r == Path::new("/usr/bin")));
 }
 
 #[test]

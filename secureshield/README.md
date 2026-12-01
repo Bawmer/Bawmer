@@ -31,7 +31,7 @@ in [ADR-0001](docs/adr/0001-architecture.md) and are created in the phase that f
 ## Build & run
 Requires Rust stable (≥ 1.88) and Node 22 (design tooling only).
 ```bash
-cargo test --workspace                  # 71 unit + integration tests
+cargo test --workspace                  # 82 unit + integration tests
 cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/demo.sh                       # keygen → sign → install → scan EICAR → quarantine → restore
 python3 scripts/bench.py                # 20k-file / ~1 GB throughput benchmark
@@ -64,6 +64,10 @@ open design/ui-kit.html                 # dashboard / component preview
 fmt · clippy `-D warnings` · tests on Ubuntu + Windows · release build artifacts ·
 cargo-deny (licences, advisories, sources) · CycloneDX SBOM · line coverage (cargo-llvm-cov) ·
 design-token drift + contrast.
+
+## Security
+Latest audit: [`docs/security-audit-2026-12-01.md`](docs/security-audit-2026-12-01.md) — 14 findings fixed, 8 Phase 2 design requirements open.
+Release builds: `cargo build --release --no-default-features` (compiles out the development trust store).
 
 ## Principles
 - Protection never drops below Free — an expired license degrades, it never disables AV.

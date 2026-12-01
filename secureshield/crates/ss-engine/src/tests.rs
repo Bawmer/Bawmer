@@ -203,6 +203,67 @@ fn garbage_zip_does_not_panic() {
 }
 
 #[test]
+fn memory_budget_bounds_concurrent_reservations() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let budget = MemoryBudget::new(100);
+    let peak = AtomicU64::new(0);
+    let live = AtomicU64::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| {
+                for _ in 0..50 {
+                    let _r = budget.reserve(40);
+                    let now = live.fetch_add(40, Ordering::SeqCst) + 40;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::yield_now();
+                    live.fetch_sub(40, Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    assert!(
+        peak.load(Ordering::SeqCst) <= 100,
+        "peak {}",
+        peak.load(Ordering::SeqCst)
+    );
+    // An oversize request is clamped and still succeeds.
+    drop(budget.reserve(10_000));
+}
+
+#[test]
+fn archive_time_budget() {
+    let limits = Limits {
+        max_object_time: Duration::ZERO,
+        ..Limits::default()
+    };
+    let e = Engine::from_bundle(&bundle(BASELINE), limits).unwrap();
+    let z = zip_of(&[("a.txt", b"a"), ("eicar.com", &eicar())]);
+    std::thread::sleep(Duration::from_millis(2));
+    let out = e.scanner().scan_bytes("t.zip", &z);
+    assert!(out.skipped.contains(&SkipReason::Timeout));
+}
+
+#[test]
+fn growing_file_is_not_read_past_the_limit() {
+    // The read is capped at max_file_size + 1 regardless of the size reported
+    // by metadata, so a file that grows after stat cannot force an unbounded
+    // read; over-limit content falls back to the streamed hash check.
+    let dir = std::env::temp_dir().join(format!("ss-engine-grow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("g.bin");
+    std::fs::write(&p, eicar()).unwrap();
+    let limits = Limits {
+        max_file_size: 16,
+        ..Limits::default()
+    };
+    let e = Engine::from_bundle(&bundle(BASELINE), limits).unwrap();
+    let out = e.scanner().scan_file(&p).unwrap();
+    assert!(out.skipped.contains(&SkipReason::TooLarge));
+    assert_eq!(out.size, 68);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn engine_is_send_and_sync() {
     fn assert_sync<T: Send + Sync>() {}
     assert_sync::<Engine>();

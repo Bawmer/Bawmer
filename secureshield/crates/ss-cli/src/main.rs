@@ -354,7 +354,8 @@ fn scan(a: &mut Agent, args: &ScanArgs) -> CmdResult {
         } else {
             ActionPolicy::Auto
         },
-        use_cache: !args.no_cache,
+        // The cache stays off where it cannot be trusted (Windows until Phase 2).
+        use_cache: !args.no_cache && ss_agent::CACHE_TRUSTED_BY_DEFAULT,
         threads: args.threads,
     };
     let cancel = Arc::new(AtomicBool::new(false));
@@ -367,7 +368,7 @@ fn scan(a: &mut Agent, args: &ScanArgs) -> CmdResult {
     let mut progress = |p: ss_agent::Progress<'_>| {
         if tty && last.elapsed().as_millis() >= 150 {
             last = Instant::now();
-            let path = p.current.to_string_lossy();
+            let path = safe(&p.current.to_string_lossy());
             let tail: String = path
                 .chars()
                 .rev()
@@ -457,18 +458,18 @@ fn print_report(r: &ScanReport, targets: &[PathBuf]) {
     println!("\n{} threat(s):", r.threats.len());
     for t in &r.threats {
         let what = t.inner_path.as_ref().map_or_else(
-            || t.path.display().to_string(),
-            |i| format!("{} > {i}", t.path.display()),
+            || safe(&t.path.to_string_lossy()),
+            |i| format!("{} > {}", safe(&t.path.to_string_lossy()), safe(i)),
         );
         println!(
             "  [{}] {} — {}",
             t.verdict.level.label(),
-            t.verdict.name.as_deref().unwrap_or("?"),
+            safe(t.verdict.name.as_deref().unwrap_or("?")),
             what
         );
         let action = match (&t.quarantine_id, &t.error) {
             (Some(id), _) => format!("moved to quarantine (id {})", &id[..12]),
-            (None, Some(e)) => format!("could NOT be quarantined: {e}"),
+            (None, Some(e)) => format!("could NOT be quarantined: {}", safe(e)),
             (None, None) => "reported — run `ssctl quarantine add <path>` to quarantine".into(),
         };
         println!(
@@ -491,8 +492,8 @@ fn quarantine(a: &Agent, cmd: QuarantineCmd) -> CmdResult {
                     &r.id[..12],
                     fmt_ts(r.quarantined_at),
                     r.level,
-                    r.detection_name,
-                    r.original_path,
+                    safe(&r.detection_name),
+                    safe(&r.original_path),
                     r.size,
                     if r.state == "quarantined" {
                         String::new()
@@ -562,7 +563,7 @@ fn exclude(a: &Agent, cmd: ExcludeCmd) -> CmdResult {
                     "{:>4}  {:<5} {}  (added {})",
                     e.id,
                     e.kind.key(),
-                    e.value,
+                    safe(&e.value),
                     fmt_ts(e.created_at)
                 );
             }
@@ -709,12 +710,37 @@ fn history(a: &Agent, limit: u32) -> CmdResult {
     Ok(ExitCode::SUCCESS)
 }
 
+/// CSV field quoting plus spreadsheet formula neutralisation (CWE-1236):
+/// archive member names are attacker-controlled, and a cell starting with
+/// `=`, `+`, `-`, `@`, tab or CR is executed as a formula by Excel/Calc.
 fn csv_field(s: &str) -> String {
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{s}")
+    } else {
+        s.to_owned()
+    };
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
-        s.to_owned()
+        s
     }
+}
+
+/// Make an untrusted string (file names, archive member names, detection
+/// names) safe for a terminal: control characters (ANSI escape sequences,
+/// carriage returns) and Unicode bidi overrides are shown as `\u{..}` escapes
+/// so a crafted file name cannot rewrite or hide scan output.
+fn safe(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let bidi = matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}');
+        if c.is_control() || bidi {
+            out.push_str(&c.escape_unicode().to_string());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn threats(a: &Agent, limit: u32, csv: bool) -> CmdResult {
@@ -741,9 +767,9 @@ fn threats(a: &Agent, limit: u32, csv: bool) -> CmdResult {
                 "{}  {:<11} {:<24} {:<12} {}",
                 fmt_ts(t.ts),
                 t.level,
-                t.detection_name,
+                safe(&t.detection_name),
                 t.action,
-                t.path
+                safe(&t.path)
             );
         }
     }
@@ -766,6 +792,22 @@ mod tests {
         assert_eq!(csv_field("a,b"), "\"a,b\"");
         assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(csv_field("plain"), "plain");
+    }
+
+    #[test]
+    fn csv_formulas_are_neutralised() {
+        assert_eq!(csv_field("=HYPERLINK(\"x\")"), "\"'=HYPERLINK(\"\"x\"\")\"");
+        assert_eq!(csv_field("@SUM(1)"), "'@SUM(1)");
+        assert_eq!(csv_field("-2+3"), "'-2+3");
+        assert_eq!(csv_field("/tmp/a"), "/tmp/a");
+    }
+
+    #[test]
+    fn terminal_output_is_sanitised() {
+        let s = safe("a\u{1b}[2K\rNo threats\u{202E}exe.pdf");
+        assert!(!s.contains('\u{1b}') && !s.contains('\r') && !s.contains('\u{202E}'));
+        assert!(s.contains("\\u{1b}") && s.contains("\\u{202e}"));
+        assert_eq!(safe("plain/path ü.txt"), "plain/path ü.txt");
     }
 
     #[test]

@@ -59,6 +59,9 @@ pub enum AgentError {
     /// I/O.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    /// Insecure permissions on a security-relevant file.
+    #[error("refusing insecure configuration: {0}")]
+    Insecure(String),
     /// Thread pool.
     #[error("thread pool: {0}")]
     Pool(String),
@@ -94,7 +97,7 @@ impl Default for ScanOptions {
         Self {
             kind: ScanKind::Custom,
             policy: ActionPolicy::Auto,
-            use_cache: true,
+            use_cache: CACHE_TRUSTED_BY_DEFAULT,
             threads: None,
         }
     }
@@ -196,22 +199,122 @@ impl std::fmt::Debug for Agent {
     }
 }
 
+#[cfg_attr(not(feature = "dev-trust-store"), allow(unused_mut, unused_variables))]
 fn trusted_keys(layout: &Layout) -> Result<Vec<VerifyingKey>> {
     let mut keys: Vec<VerifyingKey> = PINNED_RELEASE_KEYS
         .iter()
         .map(|k| ss_sigdb::parse_public_key(k))
         .collect::<std::result::Result<_, _>>()?;
+    // The development trust store lets anyone who can write it make the agent
+    // accept their signatures (and thus quarantine arbitrary files). It is a
+    // cargo feature so release packaging can compile it out, and on Unix it is
+    // refused unless the file and its directory are not writable by others
+    // (audit 2026-12-01).
+    #[cfg(feature = "dev-trust-store")]
     if layout.trusted_keys().exists() {
+        check_not_writable_by_others(&layout.data_dir)?;
+        check_not_writable_by_others(&layout.trusted_keys())?;
         keys.extend(ss_sigdb::load_trusted_keys(&layout.trusted_keys())?);
     }
     Ok(keys)
 }
 
-fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
-    meta.modified()
+/// Unix "StrictModes": refuse security-relevant files that group/other can
+/// modify, or that belong to a different owner than the data directory.
+#[cfg(all(unix, feature = "dev-trust-store"))]
+fn check_not_writable_by_others(p: &Path) -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let meta = std::fs::metadata(p)?;
+    if meta.permissions().mode() & 0o022 != 0 {
+        return Err(AgentError::Insecure(format!(
+            "{} is writable by group/other; fix with chmod go-w",
+            p.display()
+        )));
+    }
+    if let Some(parent) = p.parent().filter(|d| d.is_dir()) {
+        let owner = std::fs::metadata(parent)?.uid();
+        if meta.uid() != owner && meta.uid() != 0 {
+            return Err(AgentError::Insecure(format!(
+                "{} is owned by uid {} but its directory by uid {owner}",
+                p.display(),
+                meta.uid()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Windows: ACLs are enforced by the Phase 2 service (SYSTEM/Administrators-only
+/// DACL on the data directory); nothing portable to check from std here.
+#[cfg(all(not(unix), feature = "dev-trust-store"))]
+#[allow(clippy::unnecessary_wraps)]
+fn check_not_writable_by_others(_p: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Opaque change stamp for the verdict cache.
+///
+/// mtime alone is user-settable (`touch -r`), which let a file be swapped for
+/// malware with the same size and timestamp and still hit the cache (audit
+/// 2026-12-01). On Unix the stamp adds ctime, which only the kernel sets, plus
+/// device and inode (detects replacement by rename). Windows has no such field
+/// in std, so the cache is off by default there until the Phase 2 service keys
+/// it on NTFS file ID + USN.
+fn change_stamp(meta: &std::fs::Metadata) -> String {
+    let mtime = meta
+        .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+        .map_or(0, |d| d.as_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{mtime}:{}.{}:{}:{}",
+            meta.ctime(),
+            meta.ctime_nsec(),
+            meta.dev(),
+            meta.ino()
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        format!("{mtime}")
+    }
+}
+
+/// Whether the verdict cache is trustworthy on this platform (see [`change_stamp`]).
+pub const CACHE_TRUSTED_BY_DEFAULT: bool = cfg!(unix);
+
+/// Roots where files are never quarantined automatically: a bad or malicious
+/// signature must not be able to delete operating-system files. Detections
+/// there are reported for the user to review (audit 2026-12-01, risk R-04).
+pub fn protected_roots() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let win = std::env::var_os("SystemRoot")
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        vec![normalize(&win)]
+    }
+    #[cfg(not(windows))]
+    {
+        [
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib32",
+            "/lib64",
+            "/usr/bin",
+            "/usr/sbin",
+            "/usr/lib",
+            "/usr/libexec",
+            "/boot",
+            "/etc",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect()
+    }
 }
 
 /// Normalise a path for exclusion matching and the cache key.
@@ -245,7 +348,7 @@ struct Job {
     path: PathBuf,
     key: String,
     size: u64,
-    mtime_ns: i64,
+    stamp: String,
 }
 
 impl Agent {
@@ -260,6 +363,8 @@ impl Agent {
         };
         std::fs::create_dir_all(&layout.data_dir)?;
         let store = Store::open(layout.db())?;
+        // Enforce the retention periods from docs/data-model.md on every start.
+        store.apply_retention(now())?;
         let sigs = SigStore::open(layout.sigdb(), trusted_keys(&layout)?)?;
         let vault = Vault::open(layout.vault())?;
         let engine = match sigs.load_current() {
@@ -421,7 +526,7 @@ impl Agent {
                     path: entry.into_path(),
                     key,
                     size: meta.len(),
-                    mtime_ns: mtime_ns(&meta),
+                    stamp: change_stamp(&meta),
                 });
                 if batch.len() >= BATCH {
                     self.run_batch(&pool, &mut batch, opts, &excl, &mut report, progress)?;
@@ -461,7 +566,7 @@ impl Agent {
             if opts.use_cache {
                 if let Some(hit) =
                     self.store
-                        .cache_get(&job.key, job.size, job.mtime_ns, sig_version)?
+                        .cache_get(&job.key, job.size, &job.stamp, sig_version)?
                 {
                     if !excl.hashes.contains(&hit.sha256) && hit.level < ThreatLevel::Pup {
                         report.cache_hits += 1;
@@ -520,7 +625,7 @@ impl Agent {
                 cache_rows.push(CacheEntry {
                     path: job.key.clone(),
                     size: job.size,
-                    mtime_ns: job.mtime_ns,
+                    stamp: job.stamp.clone(),
                     sig_version,
                     sha256: sha,
                     level,
@@ -561,7 +666,15 @@ impl Agent {
             quarantine_id: None,
             error: None,
         };
-        if opts.policy == ActionPolicy::Auto && v.level.auto_quarantine() {
+        let protected = {
+            let p = normalize(&job.path);
+            protected_roots().iter().any(|r| p.starts_with(r))
+        };
+        if opts.policy == ActionPolicy::Auto && v.level.auto_quarantine() && protected {
+            record.error = Some(
+                "protected system location — not quarantined automatically; review manually".into(),
+            );
+        } else if opts.policy == ActionPolicy::Auto && v.level.auto_quarantine() {
             match self.quarantine_file(&job.path, Some(&sha), &name, v) {
                 Ok(id) => {
                     record.action = ThreatAction::Quarantined;

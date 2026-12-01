@@ -22,3 +22,6 @@ Likelihood / impact: L(ow) · M(edium) · H(igh). Reviewed at the end of every p
 | R-16 | YARA-X depends on wasmtime: large binary (~20 MB) and long builds; wasmtime CVEs become ours | M | M | Pin exact version, cargo-deny advisories gate, rules compiled only from signed bundles | 1 | Open |
 | R-17 | Quarantine key stored as a plain 0600 file in Phase 1 | M | M | DPAPI (machine scope) wrapping + SYSTEM-only ACL on the vault directory in the Phase 2 service | 2 | Open |
 | R-18 | Throughput measured on page-cache-warm synthetic corpus with a 6-rule baseline; real disks and large rule sets will be slower | H | M | Benchmark again on NVMe/HDD with a production-size rule set in Phase 2/12; keep the verdict cache | 2, 12 | Open |
+| R-19 | Privileged file operations by path are open to junction/symlink TOCTOU (AV privilege-escalation class) — audit P2-1 | H | H | Handle-based quarantine/delete/restore with reparse-point checks before the SYSTEM service ships | 2 | Open |
+| R-20 | `%ProgramData%` default ACL lets Users plant files in the data directory — audit P2-2 | H | H | Protected DACL created by the service; refuse to start if weaker; release builds compile out the dev trust store (done) | 2 | Partly mitigated |
+| R-21 | Signature freeze attack (no expiry) — audit P2-3 | M | M | Signed expiry + timestamp metadata, stale-signature UI warning | 2 | Open |

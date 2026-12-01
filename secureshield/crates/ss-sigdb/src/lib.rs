@@ -64,6 +64,9 @@ pub enum SigDbError {
     /// The validator (rule compilation) rejected the bundle.
     #[error("bundle failed validation: {0}")]
     Invalid(String),
+    /// This version was rolled back as bad and may not be installed again.
+    #[error("bundle version {0} was rolled back as bad and cannot be reinstalled")]
+    Revoked(u64),
     /// No previous bundle to roll back to.
     #[error("no previous bundle available for rollback")]
     NoPrevious,
@@ -325,6 +328,21 @@ impl SigStore {
     fn previous_path(&self) -> PathBuf {
         self.dir.join("previous.ssdb")
     }
+    fn revoked_path(&self) -> PathBuf {
+        self.dir.join("revoked_versions.txt")
+    }
+
+    /// Versions rolled back as bad.
+    ///
+    /// # Errors
+    /// I/O errors other than "not found".
+    pub fn revoked(&self) -> Result<Vec<u64>> {
+        match fs::read_to_string(self.revoked_path()) {
+            Ok(s) => Ok(s.lines().filter_map(|l| l.trim().parse().ok()).collect()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
 
     /// Load and verify the active bundle.
     ///
@@ -362,11 +380,23 @@ impl SigStore {
                 });
             }
         }
+        if self.revoked()?.contains(&bundle.version) {
+            return Err(SigDbError::Revoked(bundle.version));
+        }
         validate(&bundle).map_err(SigDbError::Invalid)?;
 
+        // create_new: never follow a pre-planted symlink at the temp path.
         let tmp = self.dir.join("incoming.ssdb.tmp");
+        match fs::remove_file(&tmp) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
         {
-            let mut f = fs::File::create(&tmp)?;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
             f.write_all(bytes)?;
             f.sync_all()?;
         }
@@ -396,6 +426,15 @@ impl SigStore {
         let bundle = decode_verified(&prev, &self.trusted)?;
         validate(&bundle).map_err(SigDbError::Invalid)?;
         let bad = self.dir.join("rolled-back.ssdb");
+        if let Some(bad_version) = self.current_version() {
+            // Remember the bad version so a replay of it is refused later.
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.revoked_path())?;
+            writeln!(f, "{bad_version}")?;
+            f.sync_all()?;
+        }
         if self.current_path().exists() {
             fs::rename(self.current_path(), &bad)?;
         }
@@ -507,6 +546,23 @@ mod tests {
         let rb = store.rollback(|_| Ok(())).unwrap();
         assert_eq!(rb.version, 1);
         assert_eq!(store.current_version(), Some(1));
+        // The rolled-back bundle cannot be replayed.
+        assert!(matches!(
+            store.install(&v2, |_| Ok(())),
+            Err(SigDbError::Revoked(2))
+        ));
+        assert_eq!(store.revoked().unwrap(), vec![2]);
+
+        // A symlink planted at the temp path is replaced, not followed.
+        #[cfg(unix)]
+        {
+            let victim = dir.path().join("victim");
+            fs::write(&victim, b"keep").unwrap();
+            std::os::unix::fs::symlink(&victim, dir.path().join("incoming.ssdb.tmp")).unwrap();
+            store.install(&v3_bad, |_| Ok(())).unwrap();
+            assert_eq!(fs::read(&victim).unwrap(), b"keep");
+            store.rollback(|_| Ok(())).unwrap();
+        }
         assert!(matches!(
             store.rollback(|_| Ok(())),
             Err(SigDbError::NoPrevious)

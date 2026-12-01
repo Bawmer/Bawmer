@@ -212,9 +212,12 @@ impl Vault {
         restrict(&dir, 0o700)?;
         let key_path = dir.join("vault.key");
         let key: [u8; 32] = match fs::read(&key_path) {
-            Ok(k) if k.len() == 32 => k
-                .try_into()
-                .map_err(|_| QuarantineError::Malformed("vault.key".into(), "length"))?,
+            Ok(k) if k.len() == 32 => {
+                // Re-assert owner-only permissions on every open in case they were loosened.
+                restrict(&key_path, 0o600)?;
+                k.try_into()
+                    .map_err(|_| QuarantineError::Malformed("vault.key".into(), "length"))?
+            }
             Ok(_) => {
                 return Err(QuarantineError::Malformed(
                     "vault.key".into(),
@@ -246,6 +249,21 @@ impl Vault {
     /// Path of the blob for `id`.
     pub fn blob_path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.ssq"))
+    }
+
+    /// Validated blob path. Ids are always 32 lower-case hex characters; anything
+    /// else (e.g. `../../x` from a tampered database) is rejected so no operation
+    /// can reach outside the vault directory (audit 2026-12-01).
+    fn checked_blob(&self, id: &str) -> Result<PathBuf> {
+        let ok = id.len() == 32
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+        if ok {
+            Ok(self.blob_path(id))
+        } else {
+            Err(QuarantineError::Malformed(id.into(), "invalid item id"))
+        }
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
@@ -376,7 +394,7 @@ impl Vault {
     /// Decrypt blob `id`, streaming content to `sink`. Returns the metadata
     /// and the SHA-256 of the content written.
     fn decrypt_into(&self, id: &str, sink: &mut dyn Write) -> Result<(BlobMeta, String)> {
-        let path = self.blob_path(id);
+        let path = self.checked_blob(id)?;
         let mut f = match File::open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -537,7 +555,7 @@ impl Vault {
     /// # Errors
     /// [`QuarantineError::NotFound`] or I/O errors.
     pub fn delete(&self, id: &str) -> Result<()> {
-        match fs::remove_file(self.blob_path(id)) {
+        match fs::remove_file(self.checked_blob(id)?) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 Err(QuarantineError::NotFound(id.into()))
@@ -714,6 +732,26 @@ mod tests {
             v.delete(&meta.id),
             Err(QuarantineError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn ids_cannot_escape_the_vault() {
+        let (d, v) = setup();
+        fs::write(d.path().join("victim.ssq"), b"x").unwrap();
+        for bad in [
+            "../victim",
+            "..",
+            "",
+            "ABCDEF0123456789ABCDEF0123456789",
+            "a/b",
+        ] {
+            assert!(
+                matches!(v.delete(bad), Err(QuarantineError::Malformed(..))),
+                "{bad}"
+            );
+            assert!(v.verify(bad).is_err());
+        }
+        assert!(d.path().join("victim.ssq").exists());
     }
 
     #[test]

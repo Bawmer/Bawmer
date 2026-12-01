@@ -11,6 +11,11 @@ publish.workspace = true
 name = "ssctl"
 path = "src/main.rs"
 
+[features]
+default = ["dev-trust-store"]
+# Forwarded to ss-agent; release packaging builds with --no-default-features.
+dev-trust-store = ["ss-agent/dev-trust-store"]
+
 [dependencies]
 ss-core.workspace = true
 ss-store.workspace = true

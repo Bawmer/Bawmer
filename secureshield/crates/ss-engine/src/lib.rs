@@ -25,9 +25,10 @@ use ss_core::verdict::{DetectionLayer, ThreatLevel, Verdict};
 use ss_sigdb::Bundle;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// Engine construction errors.
 #[derive(Debug, thiserror::Error)]
@@ -49,12 +50,19 @@ pub struct Limits {
     pub max_archive_depth: u8,
     /// Maximum archive members examined per top-level object (default 10 000).
     pub max_archive_entries: usize,
-    /// Maximum total bytes unpacked per top-level object (default 1 GiB).
+    /// Maximum total bytes unpacked per top-level object (default 512 MiB).
     pub max_unpacked_total: u64,
     /// Compression ratio above which a member counts as a zip bomb (default 200).
     pub max_compression_ratio: u64,
     /// Per-object YARA timeout (default 10 s).
     pub yara_timeout: Duration,
+    /// Wall-time budget for one top-level object including all archive
+    /// members (default 60 s); stops many-member archives from stalling a scan.
+    pub max_object_time: Duration,
+    /// Bytes all workers together may hold in memory for file contents and
+    /// unpacked archive members (default 1 GiB). Workers block until budget is
+    /// free, so peak memory no longer scales with core count.
+    pub max_inflight_bytes: u64,
 }
 
 impl Default for Limits {
@@ -63,9 +71,11 @@ impl Default for Limits {
             max_file_size: 256 * 1024 * 1024,
             max_archive_depth: 3,
             max_archive_entries: 10_000,
-            max_unpacked_total: 1024 * 1024 * 1024,
+            max_unpacked_total: 512 * 1024 * 1024,
             max_compression_ratio: 200,
             yara_timeout: Duration::from_secs(10),
+            max_object_time: Duration::from_secs(60),
+            max_inflight_bytes: 1024 * 1024 * 1024,
         }
     }
 }
@@ -126,6 +136,64 @@ pub struct Engine {
     hashes: HashMap<[u8; 32], (String, ThreatLevel)>,
     sig_version: u64,
     limits: Limits,
+    memory: MemoryBudget,
+}
+
+/// Counting semaphore over bytes, shared by all scanners of one engine.
+#[derive(Debug)]
+struct MemoryBudget {
+    total: u64,
+    used: Mutex<u64>,
+    freed: Condvar,
+}
+
+struct Reservation<'a> {
+    budget: &'a MemoryBudget,
+    bytes: u64,
+}
+
+impl MemoryBudget {
+    fn new(total: u64) -> Self {
+        Self {
+            total: total.max(1),
+            used: Mutex::new(0),
+            freed: Condvar::new(),
+        }
+    }
+
+    /// Block until `bytes` (clamped to the total, so a single request always
+    /// fits eventually) are available. Each scan reserves once, up front, and
+    /// never nests reservations, so this cannot deadlock.
+    fn reserve(&self, bytes: u64) -> Reservation<'_> {
+        let bytes = bytes.min(self.total);
+        let mut used = self
+            .used
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *used + bytes > self.total {
+            used = self
+                .freed
+                .wait(used)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *used += bytes;
+        Reservation {
+            budget: self,
+            bytes,
+        }
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut used = self
+            .budget
+            .used
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *used -= self.bytes;
+        self.budget.freed.notify_all();
+    }
 }
 
 impl std::fmt::Debug for Engine {
@@ -165,6 +233,7 @@ impl Engine {
             hashes,
             sig_version: bundle.version,
             limits,
+            memory: MemoryBudget::new(limits.max_inflight_bytes),
         })
     }
 
@@ -211,6 +280,7 @@ pub struct EngineScanner<'e> {
 struct Budget {
     entries: usize,
     unpacked: u64,
+    started: Instant,
 }
 
 impl EngineScanner<'_> {
@@ -223,25 +293,48 @@ impl EngineScanner<'_> {
         let mut f = File::open(path)?;
         let size = f.metadata()?.len();
         let name = path.to_string_lossy();
-        if size > self.engine.limits.max_file_size {
-            let mut h = Sha256::new();
-            std::io::copy(&mut f, &mut h)?;
-            let sha256: [u8; 32] = h.finalize().into();
-            let mut out = Self::outcome_from(sha256, size, Vec::new());
-            out.skipped.push(SkipReason::TooLarge);
-            if let Some(v) = self.hash_verdict(&sha256) {
-                out.findings.push(Finding {
-                    verdict: v,
-                    inner_path: None,
-                    details: vec![],
-                });
-                out.verdict = combine(&out.findings);
+        let limits = self.engine.limits;
+        if size <= limits.max_file_size {
+            // Reserve memory before reading: the file itself, plus the unpack
+            // budget if it is an archive (sniffed from the first bytes).
+            let mut magic = [0u8; 4];
+            let n = read_full(&mut f, &mut magic)?;
+            let archive = n == 4 && &magic == b"PK\x03\x04";
+            let reserve = size
+                + if archive {
+                    limits.max_unpacked_total
+                } else {
+                    0
+                };
+            let _held = self.engine.memory.reserve(reserve);
+            let mut data = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+            data.extend_from_slice(&magic[..n]);
+            // Never trust the size from metadata: a growing file must not be
+            // able to make us read unbounded data (audit 2026-12-01).
+            (&mut f)
+                .take(limits.max_file_size + 1 - n as u64)
+                .read_to_end(&mut data)?;
+            if data.len() as u64 <= limits.max_file_size {
+                return Ok(self.scan_bytes(&name, &data));
             }
-            return Ok(out);
+            drop(data);
+            f.seek(SeekFrom::Start(0))?;
         }
-        let mut data = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-        f.read_to_end(&mut data)?;
-        Ok(self.scan_bytes(&name, &data))
+        // Too large: stream the hash only.
+        let mut h = Sha256::new();
+        let total = std::io::copy(&mut f, &mut h)?;
+        let sha256: [u8; 32] = h.finalize().into();
+        let mut out = Self::outcome_from(sha256, total, Vec::new());
+        out.skipped.push(SkipReason::TooLarge);
+        if let Some(v) = self.hash_verdict(&sha256) {
+            out.findings.push(Finding {
+                verdict: v,
+                inner_path: None,
+                details: vec![],
+            });
+            out.verdict = combine(&out.findings);
+        }
+        Ok(out)
     }
 
     /// Scan an in-memory object.
@@ -252,6 +345,7 @@ impl EngineScanner<'_> {
         let mut budget = Budget {
             entries: 0,
             unpacked: 0,
+            started: Instant::now(),
         };
         self.scan_object(
             name,
@@ -369,6 +463,10 @@ impl EngineScanner<'_> {
                 skipped.push(SkipReason::ArchiveLimit);
                 return;
             }
+            if budget.started.elapsed() > limits.max_object_time {
+                skipped.push(SkipReason::Timeout);
+                return;
+            }
             budget.entries += 1;
             let Ok(mut entry) = zip.by_index(i) else {
                 continue;
@@ -427,6 +525,20 @@ impl EngineScanner<'_> {
             );
         }
     }
+}
+
+/// Read until `buf` is full or EOF.
+fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
 }
 
 fn verdict_from_rule(rule: &yara_x::Rule<'_, '_>) -> Verdict {

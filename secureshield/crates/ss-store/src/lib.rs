@@ -13,7 +13,10 @@ use ss_core::verdict::{DetectionLayer, ThreatLevel};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_cache_stamp.sql"),
+];
 
 /// Store errors.
 #[derive(Debug, thiserror::Error)]
@@ -249,8 +252,9 @@ pub struct CacheEntry {
     pub path: String,
     /// Size at scan time.
     pub size: u64,
-    /// Modification time (ns since epoch) at scan time.
-    pub mtime_ns: i64,
+    /// Opaque change stamp built by the caller from file metadata that an
+    /// unprivileged user cannot set (see `ss-agent`); any difference is a miss.
+    pub stamp: String,
     /// Signature version used.
     pub sig_version: u64,
     /// Hex SHA-256.
@@ -285,7 +289,11 @@ impl Store {
         }
         match Self::open_inner(&path) {
             Ok(s) => Ok(s),
-            Err(StoreError::Sql(e)) if path.exists() => {
+            // Security fix (audit 2026-12-01): only genuine corruption may trigger
+            // the move-aside. Previously *any* SQLite error (e.g. SQLITE_BUSY because
+            // another process holds a lock, or SQLITE_READONLY) discarded the live
+            // database, wiping exclusions and the quarantine index.
+            Err(StoreError::Sql(e)) if path.exists() && is_corruption(&e) => {
                 // Move the damaged file aside and start fresh.
                 let aside = path.with_extension(format!("corrupt-{}", now()));
                 std::fs::rename(&path, &aside)?;
@@ -618,6 +626,18 @@ impl Store {
     /// # Errors
     /// [`StoreError::NotFound`] (also for ambiguous prefixes) or SQLite errors.
     pub fn quarantine_item(&self, id_or_prefix: &str) -> Result<QuarantineRow> {
+        // Ids are lower-case hex. Rejecting anything else also stops LIKE wildcards
+        // (`%`, `_`) from matching arbitrary items (audit 2026-12-01).
+        if id_or_prefix.is_empty()
+            || id_or_prefix.len() > 32
+            || !id_or_prefix
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            return Err(StoreError::NotFound(format!(
+                "invalid quarantine id {id_or_prefix:?} (expected hex)"
+            )));
+        }
         let mut rows = self.query_quarantine(
             "WHERE id = ?1 OR (length(?1) >= 6 AND id LIKE ?1 || '%') LIMIT 2",
             id_or_prefix,
@@ -720,7 +740,7 @@ impl Store {
 
     // ---- verdict cache -----------------------------------------------------
 
-    /// Cached level for `path` if size, mtime and signature version still match.
+    /// Cached level for `path` if size, change stamp and signature version still match.
     ///
     /// # Errors
     /// SQLite errors.
@@ -728,14 +748,14 @@ impl Store {
         &self,
         path: &str,
         size: u64,
-        mtime_ns: i64,
+        stamp: &str,
         sig_version: u64,
     ) -> Result<Option<CacheEntry>> {
         let row = self
             .conn
             .query_row(
-                "SELECT sha256, level FROM verdict_cache WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3 AND sig_version = ?4",
-                params![path, to_i64(size), mtime_ns, to_i64(sig_version)],
+                "SELECT sha256, level FROM verdict_cache WHERE path = ?1 AND size = ?2 AND stamp = ?3 AND sig_version = ?4",
+                params![path, to_i64(size), stamp, to_i64(sig_version)],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?;
@@ -743,7 +763,7 @@ impl Store {
             ThreatLevel::from_key(&level).map(|level| CacheEntry {
                 path: path.to_owned(),
                 size,
-                mtime_ns,
+                stamp: stamp.to_owned(),
                 sig_version,
                 sha256,
                 level,
@@ -760,15 +780,15 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut st = tx.prepare_cached(
-                "INSERT INTO verdict_cache (path, size, mtime_ns, sig_version, sha256, level) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime_ns = excluded.mtime_ns,
+                "INSERT INTO verdict_cache (path, size, stamp, sig_version, sha256, level) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(path) DO UPDATE SET size = excluded.size, stamp = excluded.stamp,
                    sig_version = excluded.sig_version, sha256 = excluded.sha256, level = excluded.level",
             )?;
             for e in entries {
                 st.execute(params![
                     e.path,
                     to_i64(e.size),
-                    e.mtime_ns,
+                    e.stamp,
                     to_i64(e.sig_version),
                     e.sha256,
                     e.level.key()
@@ -786,6 +806,15 @@ impl Store {
     pub fn cache_clear(&self) -> Result<usize> {
         Ok(self.conn.execute("DELETE FROM verdict_cache", [])?)
     }
+}
+
+/// Whether an error means the file is damaged (as opposed to busy, locked,
+/// read-only or out of space, which must never cause data to be discarded).
+fn is_corruption(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
 }
 
 /// Minimal JSON string escaping for the targets column.
@@ -943,18 +972,25 @@ mod tests {
         let e = CacheEntry {
             path: "/a".into(),
             size: 1,
-            mtime_ns: 2,
+            stamp: "2".into(),
             sig_version: 3,
             sha256: "h".into(),
             level: ThreatLevel::Unknown,
         };
         s.cache_put_many(std::slice::from_ref(&e)).unwrap();
-        assert_eq!(s.cache_get("/a", 1, 2, 3).unwrap(), Some(e.clone()));
-        assert_eq!(s.cache_get("/a", 1, 2, 4).unwrap(), None, "new signatures");
-        assert_eq!(s.cache_get("/a", 1, 9, 3).unwrap(), None, "modified");
-        s.cache_put_many(&[CacheEntry { mtime_ns: 9, ..e }])
-            .unwrap();
-        assert!(s.cache_get("/a", 1, 9, 3).unwrap().is_some());
+        assert_eq!(s.cache_get("/a", 1, "2", 3).unwrap(), Some(e.clone()));
+        assert_eq!(
+            s.cache_get("/a", 1, "2", 4).unwrap(),
+            None,
+            "new signatures"
+        );
+        assert_eq!(s.cache_get("/a", 1, "9", 3).unwrap(), None, "modified");
+        s.cache_put_many(&[CacheEntry {
+            stamp: "9".into(),
+            ..e
+        }])
+        .unwrap();
+        assert!(s.cache_get("/a", 1, "9", 3).unwrap().is_some());
         assert_eq!(s.cache_clear().unwrap(), 1);
     }
 
@@ -986,6 +1022,61 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .contains("corrupt")));
+    }
+
+    #[test]
+    fn locked_database_is_not_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("ss.db");
+        Store::open(&p)
+            .unwrap()
+            .add_exclusion(ExclusionKind::Path, "/keep", "user")
+            .unwrap();
+        let locker = Connection::open(&p).unwrap();
+        locker
+            .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; SELECT 1;")
+            .unwrap();
+        // Opening while another process holds an exclusive lock must fail, not "recover".
+        let conn = Connection::open(&p).unwrap();
+        conn.busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
+        drop(conn);
+        let res = Store::open_inner(&p);
+        assert!(res.is_err());
+        assert!(!is_corruption(match &res {
+            Err(StoreError::Sql(e)) => e,
+            _ => panic!("expected sql error"),
+        }));
+        drop(locker);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.exclusions().unwrap().len(), 1, "data survived");
+        assert!(!std::fs::read_dir(dir.path()).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("corrupt")));
+    }
+
+    #[test]
+    fn quarantine_lookup_rejects_wildcards() {
+        let s = Store::open_in_memory().unwrap();
+        let q = QuarantineRow {
+            id: "abcdef0123456789".into(),
+            original_path: "/x".into(),
+            sha256: "s".into(),
+            size: 5,
+            detection_name: "d".into(),
+            layer: "signature".into(),
+            level: "malicious".into(),
+            quarantined_at: now(),
+            key_id: "k".into(),
+            state: "quarantined".into(),
+        };
+        s.insert_quarantine(&q).unwrap();
+        for bad in ["______", "%%%%%%", "abcdef%", "ABCDEF", "../../x"] {
+            assert!(s.quarantine_item(bad).is_err(), "{bad} matched");
+        }
+        assert!(s.quarantine_item("abcdef").is_ok());
     }
 
     #[test]

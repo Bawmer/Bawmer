@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["dev-trust-store"]
+# Honour <data_dir>/trusted_keys.txt. Development only: release packaging must
+# build with --no-default-features so only PINNED_RELEASE_KEYS are trusted.
+dev-trust-store = []
+
 [dependencies]
 ss-core.workspace = true
 ss-store.workspace = true
