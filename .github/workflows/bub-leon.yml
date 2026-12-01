@@ -1,0 +1,111 @@
+name: BUB LEON (AI Plugin Producer)
+
+on:
+  push:
+    paths: [ "bub-leon/**", ".github/workflows/bub-leon.yml" ]
+  pull_request:
+    paths: [ "bub-leon/**", ".github/workflows/bub-leon.yml" ]
+  workflow_dispatch:
+
+env:
+  PLUGINVAL_VERSION: v1.0.4
+
+jobs:
+  backend:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, windows-2022 ]
+        python: [ "3.12", "3.13" ]
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { working-directory: bub-leon/backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Tests (engine, analysis standards, samples, security, bridge, service, REST, MCP)
+        run: python -m pytest -q
+      - name: Capability matrix is in sync with CAPABILITIES.md
+        shell: bash
+        run: python -m pytest -q tests/test_docs.py
+
+  midi-remote-script:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node bub-leon/cubase/midi-remote/tests/script.test.js
+
+  desktop-ui:
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: bub-leon/desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run build
+
+  plugin:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, windows-2022 ]
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { working-directory: bub-leon/plugin } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+            libxext-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libxcomposite-dev xvfb
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+      - name: Meter DSP tests (BS.1770 / EBU reference cases)
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: pluginval (VST3, strictness 10)
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)   ASSET=pluginval_Linux.zip;   BIN=pv/pluginval ;;
+            Windows) ASSET=pluginval_Windows.zip; BIN=pv/pluginval.exe ;;
+          esac
+          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/${PLUGINVAL_VERSION}/${ASSET}"
+          unzip -q -o pluginval.zip -d pv
+          chmod +x "$BIN" || true
+          PLUGIN="build/BubLeonLink_artefacts/Release/VST3/BUB LEON Link.vst3"
+          ARGS=(--strictness-level 10 --validate-in-process --timeout-ms 600000 --output-dir pluginval-logs --validate "$PLUGIN")
+          if [ "$RUNNER_OS" == "Linux" ]; then xvfb-run -a "$BIN" "${ARGS[@]}"; else "$BIN" "${ARGS[@]}"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BubLeonLink-${{ runner.os }}
+          path: |
+            bub-leon/plugin/build/BubLeonLink_artefacts/Release/VST3
+            bub-leon/plugin/pluginval-logs
+          if-no-files-found: warn
+
+  windows-installer:
+    needs: [ backend, desktop-ui, plugin ]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build everything + installer
+        shell: pwsh
+        run: ./bub-leon/scripts/build.ps1 -Installer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BubLeon-Setup
+          path: bub-leon/dist/*.exe
+          if-no-files-found: error
