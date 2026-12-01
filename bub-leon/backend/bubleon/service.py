@@ -87,8 +87,9 @@ class BubLeonService:
         self.bridge_error: str | None = None
         if enable_bridge:
             try:
-                bridge = MidiRemoteBridge(RtMidiTransport(self.config.get("midi_out_port"),
-                                                          self.config.get("midi_in_port")))
+                # RtMidiTransport(in_name, out_name): backend reads midi_in_port, writes midi_out_port
+                bridge = MidiRemoteBridge(RtMidiTransport(self.config.get("midi_in_port"),
+                                                          self.config.get("midi_out_port")))
                 bridge.on_event = lambda m: self.emit({"type": "host", "msg": m})
                 bridge.start()
             except Exception as e:  # noqa: BLE001 - backend must run without Cubase
