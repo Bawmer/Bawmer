@@ -13,6 +13,21 @@ enum PadType { Kick = 0, Snare, Clap, Hat, OpenHat, Tom, Perc, Cymbal, numPadTyp
 
 const char* padTypeName (int type);
 
+/** Non-destructive edit of a pad's one-shot. */
+struct SampleEdit
+{
+    float start = 0.0f, end = 1.0f;   // trim, as fractions of the original (before reversing)
+    float fadeIn = 0.0f, fadeOut = 0.0f;  // seconds, applied to what is played
+    bool reverse = false;
+
+    bool isDefault() const   { return start <= 0.0f && end >= 1.0f && fadeIn <= 0.0f && fadeOut <= 0.0f && ! reverse; }
+    bool operator== (const SampleEdit& o) const
+    {
+        return start == o.start && end == o.end && fadeIn == o.fadeIn && fadeOut == o.fadeOut && reverse == o.reverse;
+    }
+    bool operator!= (const SampleEdit& o) const   { return ! operator== (o); }
+};
+
 /** One isolated one-shot, ready to play. */
 struct PadSample
 {
@@ -20,9 +35,13 @@ struct PadSample
     int type = Perc;
     int hitCount = 0;                 // how many hits in the source were grouped into this pad
     double sampleRate = 44100.0;
-    juce::AudioBuffer<float> audio;
+    juce::AudioBuffer<float> original;    // as found (or loaded); never changed by edits
+    SampleEdit edit;
+    juce::AudioBuffer<float> audio;       // original with the edit applied: what plays and exports
     std::vector<float> thumb;         // peak envelope for drawing
 
+    /** Rebuilds audio (and the thumbnail) from original + edit. */
+    void applyEdit();
     void rebuildThumb (int points = 96);
 };
 
@@ -65,6 +84,9 @@ public:
         Returns nullptr if cancelled. */
     static Kit::Ptr analyse (const juce::AudioBuffer<float>& source, double sampleRate,
                              const AnalysisSettings& settings, const ProgressFn& progress);
+
+    /** A rough guess at what kind of drum a one-shot is (a PadType). */
+    static int guessType (const juce::AudioBuffer<float>&, double sampleRate);
 
     /** Estimates the tempo from onset times (seconds) and strengths. */
     static double estimateTempo (const std::vector<std::pair<double, float>>& onsets, double totalSeconds);

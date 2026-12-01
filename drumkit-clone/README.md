@@ -27,6 +27,28 @@ ready to play from MIDI.
 | **Drag MIDI to DAW** | Drops the loop's pattern as MIDI, one track per drum (see below). |
 | MIDI tag on a pad | Drags just that drum's MIDI part. |
 
+## Editing a pad's sample
+
+Double-click a pad (or select it and press **Edit sample**) to open the editor.
+
+![Sample editor](docs/sample-editor.png)
+
+| Control | What it does |
+| --- | --- |
+| Start / End bars | Drag to trim the sample (or type exact values in ms below). |
+| Fade squares | Drag the top squares to set the fade-in and fade-out (equal-power curves). |
+| Reverse | Plays the trimmed region backwards; the waveform flips so left is always what plays first. |
+| Play / click the waveform | Auditions the pad. Each change also plays it once when you let go. |
+| Replace... | Puts your own one-shot on the pad. Its hits and MIDI stay, so the pattern now plays your sound. |
+| Reset | Back to the sample as it was found. |
+
+Edits are non-destructive: the original is kept and saved with the project, and
+Reset always brings it back. Exports and drag-outs use the edited sound.
+
+You can also drop an audio file straight onto a pad to replace that pad's sound,
+or onto an empty pad to add it - a kit can be built from your own one-shots
+without analysing anything.
+
 ## Loop to MIDI tracks
 
 After a loop is analysed, hold **DRAG MIDI TO DAW** and drop it on your DAW's track

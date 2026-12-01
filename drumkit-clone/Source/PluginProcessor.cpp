@@ -234,7 +234,7 @@ Kit::Ptr DrumkitCloneProcessor::getKit() const
     return kit;
 }
 
-void DrumkitCloneProcessor::setKit (Kit::Ptr newKit)
+void DrumkitCloneProcessor::setKit (Kit::Ptr newKit, bool keepVoices)
 {
     Kit::Ptr old;
     {
@@ -243,11 +243,98 @@ void DrumkitCloneProcessor::setKit (Kit::Ptr newKit)
         kit = newKit;
         {
             const juce::SpinLock::ScopedLockType al (audioLock);
+            const bool samePads = old != nullptr && newKit != nullptr && old->pads.size() == newKit->pads.size();
             activeKit = newKit.get();
-            for (auto& v : voices) v.active = false;
+            for (auto& v : voices)
+                if (! (keepVoices && samePads))
+                    v.active = false;
+                else if (v.active && v.position >= newKit->pads[(size_t) v.pad].audio.getNumSamples() - 1)
+                    v.active = false;     // the edit made this pad shorter than where it is playing
         }
     }
     // 'old' is released here, off the audio thread and after the audio thread let go of it
+}
+
+void DrumkitCloneProcessor::applyPadEdit (int pad, const SampleEdit& e)
+{
+    const auto current = getKit();
+    if (current == nullptr || ! juce::isPositiveAndBelow (pad, (int) current->pads.size()))
+        return;
+    if (current->pads[(size_t) pad].edit == e)
+        return;
+
+    // copy-on-write: the audio thread keeps playing the old kit until the swap
+    Kit::Ptr copy = new Kit (*current);
+    copy->pads[(size_t) pad].edit = e;
+    copy->pads[(size_t) pad].applyEdit();
+    setKit (copy, true);
+    sendChangeMessage();
+}
+
+bool DrumkitCloneProcessor::replacePadSample (int pad, const juce::File& file, juce::String& error)
+{
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+    {
+        error = "Couldn't read \"" + file.getFileName() + "\" as audio";
+        return false;
+    }
+
+    const int length = (int) juce::jmin (reader->lengthInSamples, (juce::int64) (10.0 * reader->sampleRate));
+    const int channels = (int) juce::jlimit (1u, 2u, reader->numChannels);
+    juce::AudioBuffer<float> buffer (channels, length);
+    reader->read (&buffer, 0, length, 0, true, channels > 1);
+
+    const float peak = buffer.getMagnitude (0, length);
+    if (peak < 1.0e-5f)
+    {
+        error = "\"" + file.getFileName() + "\" is silent";
+        return false;
+    }
+
+    // trim silence at both ends (-60 dB), keep a hair before the attack, normalise like the analyser
+    auto loud = [&] (int i) { for (int ch = 0; ch < channels; ++ch) if (std::abs (buffer.getSample (ch, i)) > peak * 0.001f) return true; return false; };
+    int first = 0, last = length - 1;
+    while (first < last && ! loud (first)) ++first;
+    while (last > first && ! loud (last)) --last;
+    first = juce::jmax (0, first - (int) (0.001 * reader->sampleRate));
+    last = juce::jmin (length, last + 1 + (int) (0.005 * reader->sampleRate));
+
+    juce::AudioBuffer<float> trimmed (channels, last - first);
+    for (int ch = 0; ch < channels; ++ch)
+        trimmed.copyFrom (ch, 0, buffer, ch, first, last - first);
+    trimmed.applyGain (0.89f / peak);
+
+    const auto current = getKit();
+    Kit::Ptr copy = current != nullptr ? new Kit (*current) : new Kit();
+    if (current == nullptr)
+        copy->sourceName = "Custom Kit";
+
+    if (pad < 0 || pad >= (int) copy->pads.size())
+    {
+        if ((int) copy->pads.size() >= kMaxPads)
+        {
+            error = "All 16 pads are in use - drop it on a pad to replace that one";
+            return false;
+        }
+        pad = (int) copy->pads.size();
+        copy->pads.emplace_back();
+    }
+
+    auto& p = copy->pads[(size_t) pad];
+    p.name = file.getFileNameWithoutExtension().substring (0, 24);
+    p.sampleRate = reader->sampleRate;
+    p.original = std::move (trimmed);
+    p.audio.setSize (0, 0);
+    p.edit = {};
+    p.type = KitAnalyzer::guessType (p.original, p.sampleRate);
+    p.applyEdit();      // keeps its hit count, so the pattern/MIDI of the pad it replaces stays
+
+    setKit (copy, false);
+    sendChangeMessage();
+    return true;
 }
 
 juce::String DrumkitCloneProcessor::getStatusMessage() const
@@ -476,16 +563,25 @@ void DrumkitCloneProcessor::getStateInformation (juce::MemoryBlock& dest)
             juce::MemoryBlock encoded;
             {
                 auto* ms = new juce::MemoryOutputStream (encoded, false);
+                const auto& source = pad.original.getNumSamples() > 0 ? pad.original : pad.audio;
                 std::unique_ptr<juce::AudioFormatWriter> writer (flac.createWriterFor (ms, pad.sampleRate,
-                                                                                       (unsigned int) pad.audio.getNumChannels(), 24, {}, 5));
+                                                                                       (unsigned int) source.getNumChannels(), 24, {}, 5));
                 if (writer == nullptr) { delete ms; continue; }
-                writer->writeFromAudioSampleBuffer (pad.audio, 0, pad.audio.getNumSamples());
+                writer->writeFromAudioSampleBuffer (source, 0, source.getNumSamples());
             }
             juce::ValueTree p ("Pad");
             p.setProperty ("name", pad.name, nullptr);
             p.setProperty ("type", pad.type, nullptr);
             p.setProperty ("hits", pad.hitCount, nullptr);
             p.setProperty ("audio", encoded, nullptr);
+            if (! pad.edit.isDefault())
+            {
+                p.setProperty ("editStart", pad.edit.start, nullptr);
+                p.setProperty ("editEnd", pad.edit.end, nullptr);
+                p.setProperty ("editFadeIn", pad.edit.fadeIn, nullptr);
+                p.setProperty ("editFadeOut", pad.edit.fadeOut, nullptr);
+                p.setProperty ("editReverse", pad.edit.reverse, nullptr);
+            }
             k.appendChild (p, nullptr);
         }
         root.appendChild (k, nullptr);
@@ -568,9 +664,14 @@ void DrumkitCloneProcessor::setStateInformation (const void* data, int size)
             pad.type = p["type"];
             pad.hitCount = p["hits"];
             pad.sampleRate = reader->sampleRate;
-            pad.audio.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
-            reader->read (&pad.audio, 0, (int) reader->lengthInSamples, 0, true, true);
-            pad.rebuildThumb();
+            pad.original.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
+            reader->read (&pad.original, 0, (int) reader->lengthInSamples, 0, true, true);
+            pad.edit.start = p.getProperty ("editStart", 0.0f);
+            pad.edit.end = p.getProperty ("editEnd", 1.0f);
+            pad.edit.fadeIn = p.getProperty ("editFadeIn", 0.0f);
+            pad.edit.fadeOut = p.getProperty ("editFadeOut", 0.0f);
+            pad.edit.reverse = p.getProperty ("editReverse", false);
+            pad.applyEdit();
             restored->pads.push_back (std::move (pad));
         }
     }

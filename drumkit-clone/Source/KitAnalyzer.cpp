@@ -696,6 +696,55 @@ const char* padTypeName (int type)
     return names[juce::jlimit (0, (int) numPadTypes - 1, type)];
 }
 
+void PadSample::applyEdit()
+{
+    if (original.getNumSamples() == 0)
+        original = audio;
+
+    const int n = original.getNumSamples(), numCh = original.getNumChannels();
+    if (n < 2 || numCh < 1)
+    {
+        audio = original;
+        rebuildThumb();
+        return;
+    }
+
+    const int minLength = juce::jmin (n, juce::jmax (32, (int) (0.002 * sampleRate)));
+    const int s = juce::jlimit (0, n - minLength, (int) std::lround (juce::jlimit (0.0f, 1.0f, edit.start) * (float) n));
+    const int e = juce::jlimit (s + minLength, n, (int) std::lround (juce::jlimit (0.0f, 1.0f, edit.end) * (float) n));
+    const int len = e - s;
+
+    audio.setSize (numCh, len, false, false, true);
+    for (int ch = 0; ch < numCh; ++ch)
+        audio.copyFrom (ch, 0, original, ch, s, len);
+    if (edit.reverse)
+        audio.reverse (0, len);
+
+    int fadeIn = juce::jmax (0, (int) std::lround (edit.fadeIn * sampleRate));
+    int fadeOut = juce::jmax (0, (int) std::lround (edit.fadeOut * sampleRate));
+    if (fadeIn + fadeOut > len)
+    {
+        const double scale = (double) len / (fadeIn + fadeOut);
+        fadeIn = (int) (fadeIn * scale);
+        fadeOut = juce::jmin (len - fadeIn, (int) (fadeOut * scale));
+    }
+    // equal-power curves sound smoother on drums than straight lines
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        float* x = audio.getWritePointer (ch);
+        for (int i = 0; i < fadeIn; ++i)
+            x[i] *= std::sin (juce::MathConstants<float>::halfPi * (float) i / (float) fadeIn);
+        for (int i = 0; i < fadeOut; ++i)
+            x[len - 1 - i] *= std::sin (juce::MathConstants<float>::halfPi * (float) i / (float) fadeOut);
+    }
+    rebuildThumb();
+}
+
+int KitAnalyzer::guessType (const juce::AudioBuffer<float>& audio, double sampleRate)
+{
+    return classify (audio, sampleRate);
+}
+
 void PadSample::rebuildThumb (int points)
 {
     thumb.assign ((size_t) points, 0.0f);
@@ -793,6 +842,7 @@ Kit::Ptr KitAnalyzer::analyse (const juce::AudioBuffer<float>& source, double sr
         Built b;
         b.cluster = groups[g].id;
         b.pad.audio = isolateOneShot (source, mono, sr, members);
+        b.pad.original = b.pad.audio;
         b.pad.sampleRate = sr;
         b.pad.hitCount = groups[g].count;
         b.pad.type = classify (b.pad.audio, sr);

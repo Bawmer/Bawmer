@@ -94,7 +94,7 @@ public:
             g.setFont (uiFont (13.0f));
             g.setColour (kDim);
             const auto msg = p.getStatusMessage();
-            g.drawText (msg.isNotEmpty() ? msg : juce::String ("WAV, AIFF, FLAC, OGG, MP3 - every hit becomes a pad"),
+            g.drawText (msg.isNotEmpty() ? msg : juce::String ("WAV, AIFF, FLAC, OGG, MP3 - every hit becomes a pad. Or drop one-shots on the pads"),
                         inner, juce::Justification::centredTop);
         }
         else
@@ -232,6 +232,12 @@ public:
         }
     }
 
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (hasPad() && ! midiTagBounds().expanded (2).contains (e.getPosition()))
+            editor.editPad (index);
+    }
+
     void mouseMove (const juce::MouseEvent& e) override
     {
         const bool over = hasPad() && midiTagBounds().expanded (2).contains (e.getPosition());
@@ -310,6 +316,353 @@ private:
 };
 
 //==============================================================================
+/** Trim, fade and reverse one pad's sample. Shown over the pad grid. */
+class DrumkitCloneEditor::SamplePanel : public juce::Component
+{
+public:
+    explicit SamplePanel (DrumkitCloneEditor& e) : editor (e)
+    {
+        for (auto* b : { &playButton, &reverseButton, &replaceButton, &resetButton, &doneButton })
+            addAndMakeVisible (*b);
+        reverseButton.setClickingTogglesState (true);
+        reverseButton.setColour (juce::TextButton::buttonOnColourId, kAccent);
+        reverseButton.setColour (juce::TextButton::textColourOnId, kBackground);
+
+        playButton.onClick = [this] { editor.processor.triggerPad (pad); };
+        reverseButton.onClick = [this] { edit.reverse = reverseButton.getToggleState(); commit (true); };
+        resetButton.onClick = [this] { edit = {}; commit (true); };
+        doneButton.onClick = [this] { editor.editPad (-1); };
+        replaceButton.onClick = [this] { editor.replacePadFromChooser (pad); };
+        replaceButton.setTooltip ("Put your own one-shot on this pad (its hits and MIDI stay)");
+        resetButton.setTooltip ("Back to the sample as it was found");
+
+        auto setup = [this] (juce::Slider& s, juce::Label& l, const juce::String& text)
+        {
+            s.setSliderStyle (juce::Slider::LinearHorizontal);
+            s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 18);
+            s.setTextValueSuffix (" ms");
+            s.setNumDecimalPlacesToDisplay (1);
+            s.onValueChange = [this, &s] { sliderMoved (s); };
+            s.onDragEnd = [this] { commit (true); };
+            l.setText (text, juce::dontSendNotification);
+            l.setFont (uiFont (11.0f, true));
+            l.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (s);
+            addAndMakeVisible (l);
+        };
+        setup (startSlider, startLabel, "START");
+        setup (endSlider, endLabel, "END");
+        setup (fadeInSlider, fadeInLabel, "FADE IN");
+        setup (fadeOutSlider, fadeOutLabel, "FADE OUT");
+    }
+
+    int getPad() const     { return pad; }
+
+    /** (Re)loads the pad from the kit; returns false if it no longer exists. */
+    bool load (int newPad)
+    {
+        const auto kit = editor.kit;
+        if (kit == nullptr || ! juce::isPositiveAndBelow (newPad, (int) kit->pads.size()))
+            return false;
+
+        const auto& p = kit->pads[(size_t) newPad];
+        if (dragging != none && newPad == pad)
+            return true;        // keep what is being dragged
+
+        pad = newPad;
+        edit = p.edit;
+        sampleRate = p.sampleRate;
+        lengthSeconds = p.original.getNumSamples() / p.sampleRate;
+
+        // min/max envelope of the original, for drawing
+        constexpr int points = 900;
+        envMin.assign (points, 0.0f);
+        envMax.assign (points, 0.0f);
+        const int n = p.original.getNumSamples();
+        for (int ch = 0; ch < p.original.getNumChannels(); ++ch)
+        {
+            const float* x = p.original.getReadPointer (ch);
+            for (int i = 0; i < points; ++i)
+            {
+                const int a = (int) ((juce::int64) i * n / points), b = juce::jmax (a + 1, (int) ((juce::int64) (i + 1) * n / points));
+                for (int k = a; k < juce::jmin (b, n); ++k)
+                {
+                    envMin[(size_t) i] = juce::jmin (envMin[(size_t) i], x[k]);
+                    envMax[(size_t) i] = juce::jmax (envMax[(size_t) i], x[k]);
+                }
+            }
+        }
+        name = p.name;
+        updateControls();
+        repaint();
+        return true;
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto colour = padColour (pad);
+        g.setColour (kPanel);
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.0f);
+        g.setColour (colour.withAlpha (0.6f));
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f, 1.5f);
+
+        g.setColour (colour);
+        g.setFont (uiFont (15.0f, true));
+        g.drawText ("PAD " + juce::String (pad + 1) + "  -  " + name.toUpperCase(), titleArea, juce::Justification::centredLeft);
+
+        // waveform: drawn in playback order, so with Reverse on it is mirrored
+        const auto w = waveArea.toFloat();
+        g.setColour (kBackground);
+        g.fillRoundedRectangle (w, 5.0f);
+
+        const float x0 = xFor (dispStart()), x1 = xFor (dispEnd());
+        const float midY = w.getCentreY(), half = w.getHeight() * 0.5f - 4.0f;
+        const int points = (int) envMax.size();
+        for (int px = 0; px < (int) w.getWidth(); ++px)
+        {
+            const float u = (float) px / w.getWidth();
+            const int i = juce::jlimit (0, points - 1, (int) ((edit.reverse ? 1.0f - u : u) * (float) points));
+            const float x = w.getX() + (float) px;
+            const bool inside = x >= x0 && x <= x1;
+            const float gainHere = inside ? fadeGainAt (x) : 1.0f;
+            g.setColour (inside ? colour.withAlpha (0.35f + 0.65f * gainHere) : kDim.withAlpha (0.25f));
+            const float top = midY - envMax[(size_t) i] * half * (inside ? gainHere : 1.0f);
+            const float bottom = midY - envMin[(size_t) i] * half * (inside ? gainHere : 1.0f);
+            g.fillRect (x, top, 1.0f, juce::jmax (1.0f, bottom - top));
+        }
+
+        // trimmed-off parts
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.fillRect (juce::Rectangle<float> (w.getX(), w.getY(), x0 - w.getX(), w.getHeight()));
+        g.fillRect (juce::Rectangle<float> (x1, w.getY(), w.getRight() - x1, w.getHeight()));
+
+        // fade curves
+        const float fi = xFor (dispStart() + edit.fadeIn / (float) lengthSeconds);
+        const float fo = xFor (dispEnd() - edit.fadeOut / (float) lengthSeconds);
+        juce::Path fades;
+        fades.startNewSubPath (x0, w.getBottom() - 2.0f);
+        for (int k = 1; k <= 24; ++k)
+            fades.lineTo (x0 + (fi - x0) * (float) k / 24.0f, w.getBottom() - 2.0f - (w.getHeight() - 4.0f) * std::sin (juce::MathConstants<float>::halfPi * (float) k / 24.0f));
+        fades.lineTo (fo, w.getY() + 2.0f);
+        for (int k = 1; k <= 24; ++k)
+            fades.lineTo (fo + (x1 - fo) * (float) k / 24.0f, w.getY() + 2.0f + (w.getHeight() - 4.0f) * (1.0f - std::cos (juce::MathConstants<float>::halfPi * (float) k / 24.0f)));
+        g.setColour (kText.withAlpha (0.7f));
+        g.strokePath (fades, juce::PathStrokeType (1.2f));
+
+        // handles
+        auto drawLine = [&] (float x, Handle h)
+        {
+            g.setColour (dragging == h || hover == h ? kText : kAccent);
+            g.fillRect (x - 1.0f, w.getY(), 2.0f, w.getHeight());
+            g.fillRoundedRectangle (x - 5.0f, w.getBottom() - 14.0f, 10.0f, 14.0f, 2.0f);
+        };
+        drawLine (x0, startHandle);
+        drawLine (x1, endHandle);
+        auto drawSquare = [&] (float x, Handle h)
+        {
+            g.setColour (dragging == h || hover == h ? kText : kAccent);
+            g.fillRect (x - 5.0f, w.getY() + 1.0f, 10.0f, 10.0f);
+        };
+        drawSquare (fi, fadeInHandle);
+        drawSquare (fo, fadeOutHandle);
+
+        g.setFont (uiFont (11.0f));
+        g.setColour (kDim);
+        const double playedMs = juce::jmax (0.0f, edit.end - edit.start) * lengthSeconds * 1000.0;
+        g.drawText ("Plays " + juce::String (playedMs, 1) + " ms of " + juce::String (lengthSeconds * 1000.0, 1)
+                        + " ms   -   drag the bars to trim, the squares to fade, click the waveform to play",
+                    hintArea, juce::Justification::centredLeft);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (12, 10);
+        auto top = r.removeFromTop (28);
+        doneButton.setBounds (top.removeFromRight (70).reduced (0, 2));
+        top.removeFromRight (6);
+        resetButton.setBounds (top.removeFromRight (70).reduced (0, 2));
+        top.removeFromRight (6);
+        replaceButton.setBounds (top.removeFromRight (92).reduced (0, 2));
+        top.removeFromRight (6);
+        reverseButton.setBounds (top.removeFromRight (84).reduced (0, 2));
+        top.removeFromRight (6);
+        playButton.setBounds (top.removeFromRight (64).reduced (0, 2));
+        titleArea = top;
+
+        auto controls = r.removeFromBottom (52);
+        hintArea = r.removeFromBottom (20);
+        r.removeFromTop (6);
+        waveArea = r.reduced (6, 0);
+
+        auto row1 = controls.removeFromTop (24), row2 = controls.withTrimmedTop (4);
+        auto place = [] (juce::Rectangle<int> area, juce::Label& l, juce::Slider& s)
+        {
+            l.setBounds (area.removeFromLeft (70));
+            s.setBounds (area.withTrimmedRight (12));
+        };
+        place (row1.removeFromLeft (row1.getWidth() / 2), startLabel, startSlider);
+        place (row1, endLabel, endSlider);
+        place (row2.removeFromLeft (row2.getWidth() / 2), fadeInLabel, fadeInSlider);
+        place (row2, fadeOutLabel, fadeOutSlider);
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const auto h = handleAt (e.position);
+        if (h != hover) { hover = h; repaint(); }
+        setMouseCursor (h == none ? (waveArea.contains (e.getPosition()) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor)
+                                  : juce::MouseCursor::LeftRightResizeCursor);
+    }
+
+    void mouseExit (const juce::MouseEvent&) override   { if (hover != none) { hover = none; repaint(); } }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        dragging = handleAt (e.position);
+        if (dragging == none && waveArea.contains (e.getPosition()))
+            editor.processor.triggerPad (pad);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragging == none)
+            return;
+        const float u = juce::jlimit (0.0f, 1.0f, (e.position.x - (float) waveArea.getX()) / (float) waveArea.getWidth());
+        const float minSpan = (float) juce::jmin (1.0, 0.005 / lengthSeconds);
+        const float len = (float) lengthSeconds;
+        float ds = dispStart(), de = dispEnd();
+        switch (dragging)
+        {
+            case startHandle:   ds = juce::jlimit (0.0f, de - minSpan, u); break;
+            case endHandle:     de = juce::jlimit (ds + minSpan, 1.0f, u); break;
+            case fadeInHandle:  edit.fadeIn = juce::jlimit (0.0f, (de - ds) * len - edit.fadeOut, (u - ds) * len); break;
+            case fadeOutHandle: edit.fadeOut = juce::jlimit (0.0f, (de - ds) * len - edit.fadeIn, (de - u) * len); break;
+            case none: break;
+        }
+        setDisplayRange (ds, de);
+        clampFades();
+        updateControls();
+        repaint();
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (dragging != none)
+        {
+            dragging = none;
+            commit (true);
+        }
+    }
+
+private:
+    enum Handle { none, startHandle, endHandle, fadeInHandle, fadeOutHandle };
+
+    // display range: the trimmed region in playback order
+    float dispStart() const  { return edit.reverse ? 1.0f - edit.end : edit.start; }
+    float dispEnd() const    { return edit.reverse ? 1.0f - edit.start : edit.end; }
+    void setDisplayRange (float ds, float de)
+    {
+        if (edit.reverse) { edit.start = 1.0f - de; edit.end = 1.0f - ds; }
+        else              { edit.start = ds; edit.end = de; }
+    }
+
+    float xFor (float u) const   { return (float) waveArea.getX() + juce::jlimit (0.0f, 1.0f, u) * (float) waveArea.getWidth(); }
+
+    float fadeGainAt (float x) const
+    {
+        const float t = (x - (float) waveArea.getX()) / (float) waveArea.getWidth();
+        const float intoFade = (t - dispStart()) * (float) lengthSeconds, outOfFade = (dispEnd() - t) * (float) lengthSeconds;
+        float gain = 1.0f;
+        if (edit.fadeIn > 0.0f && intoFade < edit.fadeIn)
+            gain *= std::sin (juce::MathConstants<float>::halfPi * juce::jlimit (0.0f, 1.0f, intoFade / edit.fadeIn));
+        if (edit.fadeOut > 0.0f && outOfFade < edit.fadeOut)
+            gain *= std::sin (juce::MathConstants<float>::halfPi * juce::jlimit (0.0f, 1.0f, outOfFade / edit.fadeOut));
+        return gain;
+    }
+
+    Handle handleAt (juce::Point<float> p) const
+    {
+        const auto w = waveArea.toFloat().expanded (0.0f, 4.0f);
+        if (! w.contains (p))
+            return none;
+        const float fi = xFor (dispStart() + edit.fadeIn / (float) lengthSeconds);
+        const float fo = xFor (dispEnd() - edit.fadeOut / (float) lengthSeconds);
+        if (p.y < w.getY() + 18.0f)
+        {
+            if (std::abs (p.x - fo) < 7.0f) return fadeOutHandle;
+            if (std::abs (p.x - fi) < 7.0f) return fadeInHandle;
+        }
+        if (std::abs (p.x - xFor (dispEnd())) < 7.0f) return endHandle;
+        if (std::abs (p.x - xFor (dispStart())) < 7.0f) return startHandle;
+        return none;
+    }
+
+    void clampFades()
+    {
+        const float span = juce::jmax (0.0f, edit.end - edit.start) * (float) lengthSeconds;
+        edit.fadeIn = juce::jlimit (0.0f, span, edit.fadeIn);
+        edit.fadeOut = juce::jlimit (0.0f, span - edit.fadeIn, edit.fadeOut);
+    }
+
+    void updateControls()
+    {
+        const double ms = lengthSeconds * 1000.0;
+        const float span = juce::jmax (0.0f, edit.end - edit.start) * (float) ms;
+        startSlider.setRange (0.0, juce::jmax (1.0, ms), 0.1);
+        endSlider.setRange (0.0, juce::jmax (1.0, ms), 0.1);
+        fadeInSlider.setRange (0.0, juce::jmax (1.0, ms), 0.1);
+        fadeOutSlider.setRange (0.0, juce::jmax (1.0, ms), 0.1);
+        // the sliders show the played region in playback order
+        startSlider.setValue (dispStart() * ms, juce::dontSendNotification);
+        endSlider.setValue (dispEnd() * ms, juce::dontSendNotification);
+        fadeInSlider.setValue (juce::jmin (span, edit.fadeIn * 1000.0f), juce::dontSendNotification);
+        fadeOutSlider.setValue (juce::jmin (span, edit.fadeOut * 1000.0f), juce::dontSendNotification);
+        reverseButton.setToggleState (edit.reverse, juce::dontSendNotification);
+        resetButton.setEnabled (! edit.isDefault());
+    }
+
+    void sliderMoved (juce::Slider& s)
+    {
+        const float ms = (float) (lengthSeconds * 1000.0);
+        const float minSpan = juce::jmin (1.0f, 5.0f / ms);
+        float ds = dispStart(), de = dispEnd();
+        if (&s == &startSlider)        ds = juce::jlimit (0.0f, de - minSpan, (float) s.getValue() / ms);
+        else if (&s == &endSlider)     de = juce::jlimit (ds + minSpan, 1.0f, (float) s.getValue() / ms);
+        else if (&s == &fadeInSlider)  edit.fadeIn = (float) s.getValue() / 1000.0f;
+        else if (&s == &fadeOutSlider) edit.fadeOut = (float) s.getValue() / 1000.0f;
+        setDisplayRange (ds, de);
+        clampFades();
+        repaint();
+        if (! s.isMouseButtonDown())
+            commit (false);     // typed values apply straight away; drags apply on release
+    }
+
+    void commit (bool play)
+    {
+        updateControls();
+        editor.processor.applyPadEdit (pad, edit);
+        if (play)
+            editor.processor.triggerPad (pad);
+        repaint();
+    }
+
+    DrumkitCloneEditor& editor;
+    int pad = 0;
+    juce::String name;
+    dkc::SampleEdit edit;
+    double sampleRate = 44100.0, lengthSeconds = 1.0;
+    std::vector<float> envMin, envMax;
+    Handle dragging = none, hover = none;
+    juce::Rectangle<int> titleArea, waveArea, hintArea;
+
+    juce::TextButton playButton { "Play" }, reverseButton { "Reverse" }, replaceButton { "Replace..." },
+                     resetButton { "Reset" }, doneButton { "Done" };
+    juce::Slider startSlider, endSlider, fadeInSlider, fadeOutSlider;
+    juce::Label startLabel, endLabel, fadeInLabel, fadeOutLabel;
+};
+
+
+//==============================================================================
 juce::Colour DrumkitCloneEditor::padColour (int pad)
 {
     static const juce::uint32 palette[] = { 0xffff6b5e, 0xffffb347, 0xffffe066, 0xff8fe07a, 0xff4fd6c4, 0xff5ab8ff, 0xff8c8cff, 0xffd08cff,
@@ -330,6 +683,12 @@ DrumkitCloneEditor::DrumkitCloneEditor (DrumkitCloneProcessor& p)
 
     midiHandle = std::make_unique<MidiDragHandle> (*this);
     addAndMakeVisible (*midiHandle);
+
+    samplePanel = std::make_unique<SamplePanel> (*this);
+    addChildComponent (*samplePanel);
+    addAndMakeVisible (editButton);
+    editButton.onClick = [this] { editPad (samplePanel->isVisible() ? -1 : selectedPad); };
+    editButton.setTooltip ("Trim, fade, reverse or replace this pad's sample (or double-click the pad)");
 
     for (auto* b : { &loadButton, &exportButton, &reanalyseButton })
         addAndMakeVisible (*b);
@@ -485,7 +844,9 @@ void DrumkitCloneEditor::resized()
     area.removeFromTop (8);
 
     auto padRow = area.removeFromBottom (58);
-    selectedLabel.setBounds (padRow.removeFromTop (24));
+    auto labelRow = padRow.removeFromTop (24);
+    editButton.setBounds (labelRow.removeFromRight (110).reduced (0, 1));
+    selectedLabel.setBounds (labelRow);
     padRow.removeFromTop (4);
     const int w = padRow.getWidth() / 4;
     auto cell = [] (juce::Rectangle<int> r, juce::Label& label, juce::Slider& slider)
@@ -503,6 +864,8 @@ void DrumkitCloneEditor::resized()
     const int cw = area.getWidth() / 4, ch = area.getHeight() / 4;
     for (int i = 0; i < kMaxPads; ++i)
         pads[i]->setBounds (area.getX() + (i % 4) * cw, area.getY() + (3 - i / 4) * ch, cw, ch);
+    padArea = area;
+    samplePanel->setBounds (area.reduced (3));
 }
 
 //==============================================================================
@@ -518,6 +881,8 @@ void DrumkitCloneEditor::refresh()
         infoLabel.setText ({}, juce::dontSendNotification);
 
     exportButton.setEnabled (hasKit);
+    if (samplePanel->isVisible() && ! samplePanel->load (samplePanel->getPad()))
+        editPad (-1);
     midiHandle->setEnabled (hasKit);
     for (auto* c : std::initializer_list<juce::Component*> { &bpm, &quantizeBox, &noteMapBox, &layoutBox })
         c->setEnabled (hasKit);
@@ -552,10 +917,11 @@ void DrumkitCloneEditor::selectPad (int pad)
 
     for (auto* s : { &gain, &tune, &pan })
         s->setEnabled (filled);
+    editButton.setEnabled (filled || samplePanel->isVisible());
 
     const auto note = juce::MidiMessage::getMidiNoteName (DrumkitCloneProcessor::firstNote + selectedPad, true, true, 3);
     selectedLabel.setText (filled ? "PAD " + juce::String (selectedPad + 1) + "  -  " + kit->pads[(size_t) selectedPad].name.toUpperCase()
-                                        + "  -  " + note + "   (drag the pad for its WAV, its MIDI tag for its notes)"
+                                        + "  -  " + note + "   (double-click to edit, drag for WAV, MIDI tag for notes)"
                                   : juce::String ("PAD " + juce::String (selectedPad + 1) + "  -  empty"),
                            juce::dontSendNotification);
     selectedLabel.setColour (juce::Label::textColourId, filled ? padColour (selectedPad) : kDim);
@@ -650,16 +1016,71 @@ bool DrumkitCloneEditor::isInterestedInFileDrag (const juce::StringArray& files)
 void DrumkitCloneEditor::fileDragEnter (const juce::StringArray&, int, int)    { fileHover = true; repaint(); }
 void DrumkitCloneEditor::fileDragExit (const juce::StringArray&)               { fileHover = false; repaint(); }
 
-void DrumkitCloneEditor::filesDropped (const juce::StringArray& files, int, int)
+void DrumkitCloneEditor::filesDropped (const juce::StringArray& files, int x, int y)
 {
     fileHover = false;
+    juce::File file;
     for (auto& f : files)
-        if (juce::File (f).existsAsFile())
+        if (juce::File (f).existsAsFile()) { file = juce::File (f); break; }
+
+    if (file.existsAsFile())
+    {
+        // dropped on a pad: that pad's sound is replaced, the rest of the kit stays
+        int target = -1;
+        if (! samplePanel->isVisible())
+            for (int i = 0; i < pads.size(); ++i)
+                if (pads[i]->getBounds().contains (x, y))
+                    target = i;
+
+        if (target >= 0)
         {
-            processor.loadFile (juce::File (f));
-            break;
+            juce::String error;
+            if (processor.replacePadSample (target, file, error))
+            {
+                const auto k = processor.getKit();
+                selectPad (k != nullptr ? juce::jmin (target, (int) k->pads.size() - 1) : 0);
+            }
+            else
+            {
+                infoLabel.setText (error, juce::dontSendNotification);
+            }
         }
+        else
+        {
+            processor.loadFile (file);
+        }
+    }
     repaint();
+}
+
+void DrumkitCloneEditor::editPad (int pad)
+{
+    if (pad >= 0 && samplePanel->load (pad))
+    {
+        selectPad (pad);
+        samplePanel->setVisible (true);
+        samplePanel->toFront (false);
+        editButton.setButtonText ("Close editor");
+    }
+    else
+    {
+        samplePanel->setVisible (false);
+        editButton.setButtonText ("Edit sample");
+    }
+}
+
+void DrumkitCloneEditor::replacePadFromChooser (int pad)
+{
+    chooser = std::make_unique<juce::FileChooser> ("Choose a one-shot for pad " + juce::String (pad + 1), juce::File(), kAudioWildcard);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this, pad] (const juce::FileChooser& fc)
+                          {
+                              if (! fc.getResult().existsAsFile())
+                                  return;
+                              juce::String error;
+                              if (! processor.replacePadSample (pad, fc.getResult(), error))
+                                  infoLabel.setText (error, juce::dontSendNotification);
+                          });
 }
 
 void DrumkitCloneEditor::changeListenerCallback (juce::ChangeBroadcaster*)     { refresh(); }

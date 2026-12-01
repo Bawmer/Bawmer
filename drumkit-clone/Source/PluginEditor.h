@@ -25,6 +25,9 @@ public:
     void padDraggedOut (int pad);
     /** Drags MIDI out to the DAW: every drum (pad = -1) or one pad. */
     void dragMidiOut (int pad);
+    /** Opens the sample editor over the pads (pad < 0 closes it). */
+    void editPad (int pad);
+    void replacePadFromChooser (int pad);
 
     static juce::Colour padColour (int pad);
 
@@ -32,6 +35,7 @@ private:
     class Overview;
     class PadButton;
     class MidiDragHandle;
+    class SamplePanel;
     struct Look;
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -48,6 +52,9 @@ private:
     juce::OwnedArray<PadButton> pads;
 
     std::unique_ptr<MidiDragHandle> midiHandle;
+    std::unique_ptr<SamplePanel> samplePanel;
+    juce::TextButton editButton { "Edit sample" };
+    juce::Rectangle<int> padArea;
 
     juce::TextButton loadButton { "Load audio..." }, exportButton { "Export kit..." }, reanalyseButton { "Re-analyze" };
     juce::Slider bpm;

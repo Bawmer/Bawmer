@@ -399,8 +399,100 @@ int main (int argc, char** argv)
                 juce::FileOutputStream os (png);
                 juce::PNGImageFormat().writeImageToStream (image, os);
                 std::cout << "  editor snapshot: " << png.getFullPathName() << "\n";
+
+                // the sample editor, with a trim, fades and reverse applied
+                SampleEdit e;
+                e.start = 0.04f; e.end = 0.7f; e.fadeIn = 0.003f; e.fadeOut = 0.04f;
+                proc.applyPadEdit (0, e);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+                static_cast<DrumkitCloneEditor*> (editor.get())->editPad (0);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+                auto editImage = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+                auto editPng = png.getSiblingFile (png.getFileNameWithoutExtension() + "-edit.png");
+                editPng.deleteFile();
+                juce::FileOutputStream eos (editPng);
+                juce::PNGImageFormat().writeImageToStream (editImage, eos);
+                std::cout << "  sample editor snapshot: " << editPng.getFullPathName() << "\n";
             }
         }
+        wavFile.deleteFile();
+    }
+
+    std::cout << "8. sample editing: trim, reverse, fades, save/restore, replace a pad\n";
+    {
+        auto loop = makeLoop (4, false);
+        DrumkitCloneProcessor proc;
+        proc.setPlayConfigDetails (0, 2, 44100.0, 256);
+        proc.prepareToPlay (44100.0, 256);
+        proc.setKit (KitAnalyzer::analyse (loop.buffer, loop.sr, settings, noProgress));
+        auto kit = proc.getKit();
+        const auto& orig = kit->pads[0].original;
+        const int n = orig.getNumSamples();
+        CHECK (n > 0 && kit->pads[0].audio.getNumSamples() == n, "analysis should keep the original");
+
+        SampleEdit e;
+        e.start = 0.1f; e.end = 0.6f; e.reverse = true; e.fadeOut = 0.002f;
+        proc.applyPadEdit (0, e);
+        auto edited = proc.getKit();
+        CHECK (edited != kit, "an edit should swap in a new kit");
+        const auto& pad = edited->pads[0];
+        const int s0 = (int) std::lround (0.1f * n), s1 = (int) std::lround (0.6f * n);
+        CHECK (pad.audio.getNumSamples() == s1 - s0, "trimmed length wrong: " << pad.audio.getNumSamples() << " vs " << s1 - s0);
+        bool reversedOk = true;
+        for (int i = 0; i < pad.audio.getNumSamples() / 2; ++i)
+            reversedOk &= pad.audio.getSample (0, i) == orig.getSample (0, s1 - 1 - i);
+        CHECK (reversedOk, "reverse should play the trimmed region backwards");
+        CHECK (pad.audio.getSample (0, pad.audio.getNumSamples() - 1) == 0.0f, "fade out should end at silence");
+        CHECK (kit->pads[0].audio.getNumSamples() == n, "the old kit must stay untouched (audio thread may still use it)");
+        CHECK (edited->pads[1].audio.getNumSamples() == kit->pads[1].audio.getNumSamples(), "other pads unchanged");
+
+        SampleEdit fi;
+        fi.fadeIn = 0.01f;
+        proc.applyPadEdit (1, fi);
+        const auto& p1 = proc.getKit()->pads[1];
+        CHECK (p1.audio.getSample (0, 0) == 0.0f && std::abs (p1.audio.getSample (0, 1000) - p1.original.getSample (0, 1000)) < 1.0e-6f, "fade-in shape wrong");
+
+        juce::MemoryBlock state;
+        proc.getStateInformation (state);
+        DrumkitCloneProcessor other;
+        other.setStateInformation (state.getData(), (int) state.getSize());
+        auto restored = other.getKit();
+        CHECK (restored != nullptr && restored->pads[0].edit == e, "edit settings should be saved");
+        if (restored != nullptr)
+        {
+            CHECK (restored->pads[0].original.getNumSamples() == n, "original should be saved, not the edited audio");
+            float diff = 0.0f;
+            const auto& a = restored->pads[0].audio; const auto& b = proc.getKit()->pads[0].audio;
+            CHECK (a.getNumSamples() == b.getNumSamples(), "restored edited length differs");
+            for (int i = 0; i < juce::jmin (a.getNumSamples(), b.getNumSamples()); ++i) diff = juce::jmax (diff, std::abs (a.getSample (0, i) - b.getSample (0, i)));
+            CHECK (diff < 1.0e-5f, "restored edited audio differs by " << diff);
+        }
+
+        proc.applyPadEdit (0, SampleEdit {});
+        CHECK (proc.getKit()->pads[0].audio.getNumSamples() == n, "reset should bring the full sample back");
+
+        // replace a pad with a file, and add one onto the next empty pad
+        Synth clap (0.5);
+        clap.add (2205, 4000, [&] (int i) { return (clap.rng.nextFloat() * 2.0f - 1.0f) * std::exp (-(float) i / 600.0f); }, 0.3f);
+        auto wavFile = juce::File::createTempFile (".wav").getSiblingFile ("My Clap.wav");
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (wavFile), clap.sr, 2, 24, {}, 0));
+            w->writeFromAudioSampleBuffer (clap.buffer, 0, clap.buffer.getNumSamples());
+        }
+        const int padsBefore = (int) proc.getKit()->pads.size();
+        const int hitsBefore = proc.getKit()->pads[1].hitCount;
+        juce::String error;
+        CHECK (proc.replacePadSample (1, wavFile, error), "replace failed: " << error);
+        auto replaced = proc.getKit();
+        CHECK (replaced->pads[1].name == "My Clap" && (int) replaced->pads.size() == padsBefore, "replace should rename the pad and keep the pad count");
+        CHECK (replaced->pads[1].hitCount == hitsBefore, "replace should keep the pad's hits/MIDI");
+        CHECK (replaced->pads[1].audio.getNumSamples() < 3000 + 2205, "leading silence should be trimmed, got " << replaced->pads[1].audio.getNumSamples());
+        CHECK (std::abs (replaced->pads[1].audio.getMagnitude (0, replaced->pads[1].audio.getNumSamples()) - 0.89f) < 0.01f, "replaced sample should be normalised");
+        CHECK (proc.replacePadSample (12, wavFile, error) && (int) proc.getKit()->pads.size() == padsBefore + 1, "drop on an empty pad should add a pad");
+
+        DrumkitCloneProcessor empty;
+        CHECK (empty.replacePadSample (0, wavFile, error) && empty.getKit() != nullptr && empty.getKit()->pads.size() == 1, "a kit can be built from one-shots alone");
         wavFile.deleteFile();
     }
 

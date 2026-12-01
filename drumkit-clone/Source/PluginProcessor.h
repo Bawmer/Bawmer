@@ -54,7 +54,13 @@ public:
     juce::String getStatusMessage() const;
 
     dkc::Kit::Ptr getKit() const;
-    void setKit (dkc::Kit::Ptr);
+    /** keepVoices: let pads that are already sounding carry on (for edits of the same kit). */
+    void setKit (dkc::Kit::Ptr, bool keepVoices = false);
+
+    /** Applies a non-destructive edit to one pad. Message thread. */
+    void applyPadEdit (int pad, const dkc::SampleEdit&);
+    /** Puts an audio file on a pad (a filled pad, or the next empty one). Message thread. */
+    bool replacePadSample (int pad, const juce::File&, juce::String& error);
 
     /** Plays a pad from the UI. */
     void triggerPad (int pad)                           { if (juce::isPositiveAndBelow (pad, dkc::kMaxPads)) uiTriggers.fetch_or (1u << pad); }
