@@ -14,7 +14,8 @@ It works in Cubase, Nuendo, FL Studio, Ableton Live, Studio One and Reaper at 44
   it to your real timbre. Every voice is saved as a named preset.
 - **MIDI → singing.** Capture the MIDI part from the DAW, import a `.mid` file, or draw notes.
   Type lyrics: syllables are aligned to notes automatically, with melisma (`-`), syllable splits
-  (`hap-py`) and explicit phonemes (`[hh ax l ow]`). Controls for vibrato depth, rate and delay,
+  (`hap-py`) and explicit phonemes (`[hh ax l ow]`). **Auto-align** maps pasted lyrics to the notes for you,
+  adding holds on word and line endings, and anchors them to the original singing in vocal replacement. Controls for vibrato depth, rate and delay,
   breathiness, pitch-bend range, portamento, expression, tension, formant and humanize. Captured
   pitch bend, CC1, CC2 and CC11 are used too.
 - **Vocal replacement.** Load a vocal stem. Built-in **Vocal-to-MIDI** and offline **lyrics

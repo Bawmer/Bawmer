@@ -4,6 +4,7 @@
 
 #include <JuceHeader.h>
 #include "../Source/Core/Lyrics.h"
+#include "../Source/Core/AutoAlign.h"
 #include "../Source/Core/Timeline.h"
 #include "../Source/DSP/FormantSynth.h"
 #include "../Source/DSP/AudioUtils.h"
@@ -302,6 +303,50 @@ int main (int argc, char** argv)
         for (auto& n : lp.notes) lyricNotes += (n.lyric != juce::String::charToString ((juce::juce_wchar) 0x2022)) ? 1 : 0;
         std::cout << "  " << lp.notes.size() << " notes, " << lyricNotes << " with recognised syllables; lyrics: " << lp.lyricsText << "\n";
         CHECK (lyricNotes > 0 && lp.lyricsText.isNotEmpty(), "recognised words were placed on notes");
+    }
+
+    // [13] Auto-Alignment Mode: lyrics -> syllables -> notes
+    {
+        std::cout << "[13] Auto-alignment of lyrics to notes\n";
+        auto mk = [] (std::initializer_list<std::pair<double, int>> beatsPitch, double len)
+        {
+            VocalProject p; p.bpm = 120.0;
+            for (auto& [b, pitch] : beatsPitch) { Note n; n.startBeat = b; n.lengthBeats = len; n.pitch = pitch; p.notes.push_back (n); }
+            return p;
+        };
+        auto lyr = [] (const VocalProject& p) { juce::StringArray a; for (auto& n : p.notes) a.add (n.lyric); return a.joinIntoString (" "); };
+
+        // two phrases (rest of 2 beats between them), two lyric lines, more notes than syllables
+        auto a = mk ({ { 0, 60 }, { 1, 62 }, { 2, 64 }, { 3, 65 }, { 6, 67 }, { 7, 67 }, { 8, 65 }, { 9, 64 } }, 1.0);
+        auto ra = autoAlignLyrics (a, "hel-lo\nsing a-long");
+        std::cout << "  " << lyr (a) << "   (" << ra.summary() << ")\n";
+        CHECK (a.notes[0].lyric == "hel" && a.notes[4].lyric == "sing", "each lyric line starts on its phrase");
+        bool holdAcrossRest = a.notes[4].lyric == "-";
+        CHECK (! holdAcrossRest && ra.holds == 3, "holds stay inside phrases (3 holds for 5 syllables on 8 notes)");
+        CHECK (a.notes[5].lyric != "-", "a repeated pitch starts a new syllable");
+        CHECK (! a.notes[2].wordStart && a.notes[4].wordStart, "word starts set for the Voicebox guide");
+
+        // more syllables than notes: the long note is split
+        VocalProject b; b.bpm = 120.0;
+        for (auto [s, l] : { std::pair<double, double> { 0, 1 }, { 1, 3 }, { 4, 1 } }) { Note n; n.startBeat = s; n.lengthBeats = l; b.notes.push_back (n); }
+        auto rb = autoAlignLyrics (b, "won-der-ful day");
+        std::cout << "  " << lyr (b) << "   (" << rb.summary() << ")\n";
+        CHECK (rb.splits == 1 && b.notes.size() == 4 && lyr (b) == "won der ful day", "long note split for the extra syllable");
+
+        // vocal replacement: recognised syllables anchor the typed lyrics
+        VocalProject c; c.bpm = 120.0; c.stemPath = "stem.wav";
+        const char* sung[] = { "twin", "kle", "-", "lit", "tle", "star" };
+        for (int i = 0; i < 6; ++i)
+        {
+            Note n; n.startBeat = i; n.lengthBeats = 0.95; n.pitch = 60 + (i % 3); n.fromSource = true;
+            n.srcStartSec = i * 0.5; n.srcEndSec = i * 0.5 + 0.45; n.srcLyric = n.lyric = sung[i];
+            c.notes.push_back (n);
+        }
+        auto rc = autoAlignLyrics (c, "twin-kle lit-tle moon");
+        int changed = 0; for (auto& n : c.notes) changed += n.lyricChangedFromSource() ? 1 : 0;
+        std::cout << "  " << lyr (c) << "   (" << rc.summary() << ")\n";
+        CHECK (lyr (c) == "twin kle - lit tle moon", "typed lyrics land where the singer sang them");
+        CHECK (rc.anchored == 4 && changed == 1, "only the changed word is re-sung (" + juce::String (changed) + " note)");
     }
 
     // [11] Voicebox: pronunciation guide (word text, alignment) and the REST client

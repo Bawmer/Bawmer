@@ -104,6 +104,7 @@ public:
     void analyseStem (const vf::VocalToMidiOptions& opts, bool transcribe);
     vf::StemAnalyzer& stemAnalyzer() { return analyzer; }
     bool applyStemAnalysis();                          // moves analysis result into the project
+    juce::String lastRecognisedLyrics;   // transcript of the last stem analysis (not user lyrics)
     juce::String lastAnalysisNote;
     const juce::AudioBuffer<float>* stemPreview() const { return stemEngine.getNumSamples() > 0 ? &stemEngine : nullptr; }
 

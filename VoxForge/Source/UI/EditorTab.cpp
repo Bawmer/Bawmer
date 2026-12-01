@@ -1,4 +1,5 @@
 #include "EditorTab.h"
+#include "../Core/AutoAlign.h"
 #include "../PluginProcessor.h"
 #include "../Core/Lyrics.h"
 
@@ -66,20 +67,22 @@ EditorTab::EditorTab (VoxForgeProcessor& p) : proc (p), roll (p)
     addAndMakeVisible (applyLyricsBtn);
     addAndMakeVisible (applyFromSelBtn);
     applyLyricsBtn.setColour (juce::TextButton::buttonColourId, Colours::accent);
-    applyLyricsBtn.onClick = [this]
+    applyLyricsBtn.onClick = [this] { applyLyrics (0); };
+    applyFromSelBtn.onClick = [this] { applyLyrics (juce::jmax (0, selected)); };
+    autoAlignToggle.setToggleState (Settings::get().props().getBoolValue ("autoAlignLyrics", true), juce::dontSendNotification);
+    autoAlignToggle.setTooltip ("Auto-Alignment Mode: paste whole lyrics (one line per phrase helps). VoxForge splits them into "
+                                "syllables and maps each to a note: holds (-) go on word and line endings, lines start after "
+                                "rests, long notes are split when there are more syllables than notes. With a vocal stem, "
+                                "syllables land where the singer sang them, so only changed words are re-sung. "
+                                "Off: strictly one syllable per note in order.");
+    autoAlignToggle.onClick = [this]
     {
-        proc.project().lyricsText = lyricsEditor.getText();
-        applyLyricsToNotes (proc.project().notes, lyricsEditor.getText(), 0);
-        onNotesEdited();
+        Settings::get().props().setValue ("autoAlignLyrics", autoAlignToggle.getToggleState());
+        Settings::get().props().saveIfNeeded();
     };
-    applyFromSelBtn.onClick = [this]
-    {
-        proc.project().lyricsText = lyricsEditor.getText();
-        applyLyricsToNotes (proc.project().notes, lyricsEditor.getText(), juce::jmax (0, selected));
-        onNotesEdited();
-    };
-    lyricsHelp.setText ("One syllable per note.  hap-py = split syllables   -  = hold vowel (melisma)   [hh ax l ow] = phonemes.  "
-                        "Double-click a note to type its syllable, Return jumps to the next note.", juce::dontSendNotification);
+    addAndMakeVisible (autoAlignToggle);
+    lyricsHelp.setText ("Auto-align: paste lyrics, one line per phrase.  hap-py = split syllables   -  = hold (melisma)   "
+                        "[hh ax l ow] = phonemes.  Double-click a note to type its syllable.", juce::dontSendNotification);
     styleDim (lyricsHelp, 12.0f);
     addAndMakeVisible (lyricsHelp);
 
@@ -171,7 +174,28 @@ void EditorTab::resized()
     auto btns = lc.removeFromRight (170);
     applyLyricsBtn.setBounds (btns.removeFromTop (34).reduced (2));
     applyFromSelBtn.setBounds (btns.removeFromTop (34).reduced (2));
+    // header row of the Lyrics section, right side
+    autoAlignToggle.setBounds (lyricsSection.getBounds().reduced (12, 6).removeFromTop (24).removeFromRight (170));
     lyricsEditor.setBounds (lc.reduced (0, 2).withTrimmedRight (8));
+}
+
+void EditorTab::applyLyrics (int fromNote)
+{
+    auto& prj = proc.project();
+    const auto text = lyricsEditor.getText();
+    prj.lyricsText = text;
+    if (autoAlignToggle.getToggleState())
+    {
+        const auto r = autoAlignLyrics (prj, text, fromNote);
+        proc.lastMessage = "Auto-aligned: " + r.summary();
+    }
+    else
+    {
+        applyLyricsToNotes (prj.notes, text, fromNote);
+        proc.lastMessage = "Lyrics applied, one syllable per note";
+    }
+    roll.repaint();
+    onNotesEdited();
 }
 
 void EditorTab::onNotesEdited()

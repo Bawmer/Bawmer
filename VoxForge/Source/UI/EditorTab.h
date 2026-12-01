@@ -22,6 +22,7 @@ public:
 
 private:
     void onNotesEdited();
+    void applyLyrics (int fromNote);
     void showSelection (int index);
     void importMidi();
     void exportWav();
@@ -34,7 +35,8 @@ private:
                      deleteBtn { "Delete" }, previewBtn { "Play" }, stopBtn { "Stop" }, renderBtn { "Render" },
                      exportBtn { "Export WAV" }, applyLyricsBtn { "Apply lyrics to notes" },
                      applyFromSelBtn { "Apply from selected" }, phonemeApplyBtn { "Set" }, bpmBtn { "Use host tempo" };
-    juce::ToggleButton autoRenderToggle { "Auto-render" }, liveToggle { "Live MIDI voice" };
+    juce::ToggleButton autoRenderToggle { "Auto-render" }, liveToggle { "Live MIDI voice" },
+                       autoAlignToggle { "Auto-align" };
     juce::ComboBox gridBox;
     juce::Slider zoomSlider;
     juce::TextEditor lyricsEditor, phonemeEditor;

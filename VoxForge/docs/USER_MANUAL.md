@@ -219,8 +219,23 @@ VoxForge sings one note at a time. Overlapping notes are trimmed when they are c
 
 ### Lyrics
 
-Type or paste lyrics in the **Lyrics** box and click **Apply lyrics to notes**. Each
-syllable goes onto the next note. **Apply from selected** starts at the selected note.
+Type or paste lyrics in the **Lyrics** box and click **Apply lyrics to notes**.
+**Apply from selected** starts at the selected note.
+
+**Auto-align** (on by default, top right of the Lyrics box) handles the mapping for you. Paste
+whole lyrics, ideally one line per sung phrase, and VoxForge does the rest:
+
+- It splits the words into syllables (`wonderful` → `won der ful`) and gives each syllable a note.
+- When there are more notes than syllables, it adds holds (`-`). These go where singers put them:
+  on word endings and line endings, across legato runs, never across a rest. A repeated note
+  on the same pitch gets a new syllable rather than a hold.
+- Each lyric line starts on the first note after a rest.
+- When there are more syllables than notes, it splits the longest notes. Only if that isn't
+  enough do two syllables share a note; the status line tells you, so you can add notes there.
+- The status line summarises the result, for example *13 syllables on 16 notes, 3 held (-)*.
+  You can still fix any single note by double-clicking it.
+
+Turn **Auto-align** off to place exactly one syllable per note, in order.
 To edit a single note, double-click it, type its syllable and press Return; the editor
 jumps to the next note so you can type a whole line quickly. See
 [Lyrics syntax](#9-lyrics-syntax) for holds, syllable splits and phonemes.
@@ -287,8 +302,14 @@ During playback, the render takes over.
      - Choose the model in *Presets → Settings → Lyrics model*. *small* is the default; *medium* or
        *large-v3* are clearly better on sung vowels (slower, downloaded once).
      - Set *Lyrics language* if auto-detection picks the wrong language.
-     - If you already know the lyrics, paste them in the editor's Lyrics box **before** analysing:
-       they are given to the recogniser as a hint, which fixes most misheard words.
+     - If you already know the lyrics, paste them in the editor's Lyrics box **before** analysing.
+       They are given to the recogniser as a hint, which fixes most misheard words. With
+       **Auto-align** on, your lyrics then replace the recognised text: each syllable lands on the
+       note where the singer sang it. Matching syllables stay teal (original sound), and only words
+       that really differ are re-sung.
+     - You can also paste or correct the lyrics after analysing and click **Apply lyrics to
+       notes**. The recognised syllables still anchor the alignment, so a corrected word changes
+       only its own notes.
      - Without the engine, notes show `•` ("keep the original sound") and you type the words yourself.
 3. **Edit.** Click **Open MIDI-Lyrics Editor**. The teal line is the original pitch. Notes are:
    - **teal**: unchanged words. These keep the original articulation and phrasing.

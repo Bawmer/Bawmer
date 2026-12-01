@@ -64,6 +64,7 @@ set(VOXFORGE_ENGINE_SOURCES
     Source/Core/VocalTypes.cpp
     Source/Core/Phonemes.cpp
     Source/Core/Lyrics.cpp
+    Source/Core/AutoAlign.cpp
     Source/Core/Timeline.cpp
     Source/DSP/AudioUtils.cpp
     Source/DSP/FormantSynth.cpp

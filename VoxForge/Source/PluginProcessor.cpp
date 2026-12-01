@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Core/Lyrics.h"
+#include "Core/AutoAlign.h"
 #include "DSP/AudioUtils.h"
 
 using namespace vf;
@@ -635,10 +636,20 @@ bool VoxForgeProcessor::applyStemAnalysis()
     auto r = analyzer.takeResult();
     if (! r.ok) { lastMessage = "Analysis failed: " + r.error; return false; }
     proj.bpm = lastBpm.load();
+    // lyrics the user typed before the analysis (not the "•" placeholders of an earlier one)
+    auto typed = proj.lyricsText.containsChar ((juce::juce_wchar) 0x2022) ? juce::String() : proj.lyricsText.trim();
+    if (typed == lastRecognisedLyrics.trim()) typed.clear();     // the previous analysis' own transcript
     notesFromAnalysis (r, proj);
+    lastRecognisedLyrics = proj.lyricsText;
     lastAnalysisNote = r.transcriptionNote;
     lastMessage = "Vocal-to-MIDI: " + juce::String ((int) proj.notes.size()) + " notes"
                   + (r.words.empty() ? juce::String() : ", " + juce::String ((int) r.words.size()) + " words recognised");
+    if (typed.isNotEmpty() && ! proj.notes.empty() && Settings::get().props().getBoolValue ("autoAlignLyrics", true))
+    {
+        // Auto-Alignment Mode: the user's lyrics replace the recognised text, anchored to where it was sung
+        const auto res = autoAlignLyrics (proj, typed, 0);
+        lastMessage << "; your lyrics auto-aligned: " << res.summary();
+    }
     projectChanged();
     return true;
 }
