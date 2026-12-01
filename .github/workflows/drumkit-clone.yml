@@ -59,6 +59,29 @@ jobs:
             ./build/DrumkitCloneTests_artefacts/Release/DrumkitCloneTests
           fi
 
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          $version = (Select-String -Path CMakeLists.txt -Pattern 'project\(DrumkitClone VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          & $iscc "/DBuildDir=$PWD\build" "/DAppVersion=$version" installer\DrumkitClone.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem installer\Output
+
+      - name: Upload Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Drumkit Clone Installer (Windows x64)
+          path: drumkit-clone/installer/Output/*.exe
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v4
         with:
           name: Drumkit Clone VST3 (${{ matrix.name }})

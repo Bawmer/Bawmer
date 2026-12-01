@@ -7,6 +7,17 @@ ready to play from MIDI.
 
 ![Drumkit Clone](docs/screenshot.png)
 
+## Installing on Windows
+
+Run `DrumkitClone-<version>-Windows-x64-Setup.exe` (from the **Drumkit Clone
+Installer (Windows x64)** artifact of the GitHub Actions build). It installs the
+VST3 plug-in, AI drum model included, into `C:\Program Files\Common Files\VST3`,
+plus an optional standalone app, and adds an uninstaller to *Apps & features*.
+Then rescan plug-ins in your DAW.
+
+The installer isn't code-signed yet, so Windows SmartScreen may say it "protected
+your PC": click **More info -> Run anyway**.
+
 ## Using it
 
 1. Add **Drumkit Clone** to an instrument track.
