@@ -31,6 +31,18 @@ var surface = deviceDriver.mSurface
 var page = deviceDriver.mMapping.makePage('BUB LEON')
 var host = page.mHostAccess
 
+// Attach the bridge handlers first, so the backend link works even if a later host binding fails.
+// handle() and dump() are function declarations (hoisted); they only run after the script has loaded.
+midiInput.mOnSysex = function (activeDevice, message) {
+    var msg = decodeJson(message)
+    if (msg) handle(activeDevice, msg)
+}
+
+page.mOnActivate = function (activeDevice) {
+    lastDevice = activeDevice
+    dump(activeDevice)
+}
+
 // -------------------------------------------------------------------------------- utilities
 function encodeJson(obj) {
     var s = JSON.stringify(obj)
@@ -86,11 +98,19 @@ function makeVar(name) {
     return sv
 }
 
+function logSkip(what, e) {
+    if (typeof console !== 'undefined' && console.log) console.log('BUB LEON: skipped ' + what + ': ' + e)
+}
+
 function bindValue(name, hostValue, kind) {
     if (!hostValue) return
-    var sv = makeVar(name)
-    page.makeValueBinding(sv, hostValue)
-    if (hostValue.mOnDisplayValueChange !== undefined) {
+    var sv
+    try {
+        sv = makeVar(name)
+        page.makeValueBinding(sv, hostValue)
+    } catch (e) { logSkip('value ' + name, e); return }
+    // Assign without reading first: reading an unset native callback throws "DukValue is uninitialized" in Cubase.
+    try {
         hostValue.mOnDisplayValueChange = function (activeDevice, activeMapping, value, units) {
             lastDevice = activeDevice
             var lv = lastValues[name] || {}
@@ -99,15 +119,17 @@ function bindValue(name, hostValue, kind) {
             lastValues[name] = lv
             send(activeDevice, { ev: 'val', t: name, d: value, u: units, n: lv.n })
         }
-    }
+    } catch (e) { logSkip('display value ' + name, e) }
     targets[name] = { sv: sv, kind: kind || 'value' }
 }
 
 function bindCommand(category, command) {
     var key = category + '|' + command
-    var sv = surface.makeCustomValueVariable('cmd:' + key)
-    page.makeCommandBinding(sv, category, command)
-    commands[key] = sv
+    try {
+        var sv = surface.makeCustomValueVariable('cmd:' + key)
+        page.makeCommandBinding(sv, category, command)
+        commands[key] = sv
+    } catch (e) { logSkip('command ' + key, e) }
 }
 
 function reportTitle(name, title, activeDevice) {
@@ -254,16 +276,6 @@ function handle(activeDevice, msg) {
         return
     }
     ack(activeDevice, msg.id, false, 'unknown op ' + op)
-}
-
-midiInput.mOnSysex = function (activeDevice, message) {
-    var msg = decodeJson(message)
-    if (msg) handle(activeDevice, msg)
-}
-
-page.mOnActivate = function (activeDevice) {
-    lastDevice = activeDevice
-    dump(activeDevice)
 }
 
 // Exports for the Node test harness (ignored by Cubase).
