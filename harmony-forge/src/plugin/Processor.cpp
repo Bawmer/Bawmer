@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <thread>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -25,6 +26,8 @@ Processor::Processor () : engine (std::make_unique<HarmonyEngine> ())
     (void) findParam (0);
     (void) factoryPresets ();
     (void) factorySnapshot (0);
+    publishAll (engine->getParams ());
+    publishedSeed.store (engine->getSeed ());
     processSetup.sampleRate = 48000.0;
     processSetup.maxSamplesPerBlock = 1024;
     dataExchange = std::make_unique<DataExchangeHandler> (
@@ -86,6 +89,7 @@ tresult PLUGIN_API Processor::setActive (TBool state)
             engine->prepare (sampleRate, processSetup.maxSamplesPerBlock);
             prepared = true;
         }
+        applyPendingState ();
         Quality q = Quality (pendingQuality.load ());
         engine->setParam (kQuality, double (int (q)));
         engine->applyQuality (q);
@@ -93,9 +97,11 @@ tresult PLUGIN_API Processor::setActive (TBool state)
         dataExchange->onActivate (processSetup);
         samplesSinceDisplay = 0;
         wasPlaying = false;
+        active.store (true);
     }
     else
     {
+        active.store (false);
         dataExchange->onDeactivate ();
     }
     return AudioEffect::setActive (state);
@@ -133,11 +139,18 @@ void Processor::handleParameterChanges (IParameterChanges* changes)
         const double plain = def->toPlain (value);
         if (id == kProgram)
         {
-            ParamSnapshot s = factorySnapshot (size_t (plain), &engine->getParams ());
+            // only a real program change loads a preset (hosts may re-send the current value)
+            const int program = int (plain);
+            if (program == lastProgram)
+                continue;
+            lastProgram = program;
+            ParamSnapshot s = factorySnapshot (size_t (program), &engine->getParams ());
             engine->setAll (s);
+            publishAll (s);
             continue;
         }
         engine->setParam (id, plain);
+        publish (id, engine->getParams ().get (id));
         if (id == kQuality)
             pendingQuality.store (int (plain));
     }
@@ -167,8 +180,27 @@ void Processor::handleEvents (IEventList* events)
     }
 }
 
+void Processor::publishAll (const ParamSnapshot& s)
+{
+    for (const auto& d : paramTable ())
+        publish (d.id, s.get (d.id));
+}
+
+void Processor::applyPendingState ()
+{
+    int expected = 1;
+    if (!stateFlag.compare_exchange_strong (expected, 2, std::memory_order_acq_rel))
+        return;
+    const ParamSnapshot s = stateIn; // fixed-size copy, no allocation
+    const uint32_t seed = stateInSeed;
+    stateFlag.store (0, std::memory_order_release);
+    engine->setSeed (seed);
+    engine->setAll (s);
+}
+
 tresult PLUGIN_API Processor::process (ProcessData& data)
 {
+    applyPendingState ();
     handleParameterChanges (data.inputParameterChanges);
     handleEvents (data.inputEvents);
 
@@ -221,19 +253,40 @@ void Processor::sendDisplay (int numSamples)
 
 tresult PLUGIN_API Processor::setState (IBStream* state)
 {
-    ParamSnapshot s = engine->getParams ();
-    uint32_t seed = engine->getSeed ();
+    // runs on the UI thread: parse first, then hand over without touching the engine
+    ParamSnapshot s;
+    for (const auto& d : paramTable ())
+        s.values[d.id] = published[d.id].load (std::memory_order_relaxed);
+    uint32_t seed = publishedSeed.load ();
     if (!readState (state, s, seed))
         return kResultFalse;
-    engine->setSeed (seed);
-    engine->setAll (s);
+    for (;;)
+    {
+        int expected = 0;
+        if (stateFlag.compare_exchange_weak (expected, 3, std::memory_order_acq_rel))
+            break;
+        expected = 1; // replace a state the audio thread has not picked up yet
+        if (stateFlag.compare_exchange_weak (expected, 3, std::memory_order_acq_rel))
+            break;
+        std::this_thread::yield (); // audio thread is copying (a few hundred ns)
+    }
+    stateIn = s;
+    stateInSeed = seed;
+    stateFlag.store (1, std::memory_order_release);
+    publishAll (s);
+    publishedSeed.store (seed);
     pendingQuality.store (int (s.get (kQuality)));
+    if (!active.load ())
+        applyPendingState (); // not processing: safe to apply right away
     return kResultOk;
 }
 
 tresult PLUGIN_API Processor::getState (IBStream* state)
 {
-    return writeState (state, engine->getParams (), engine->getSeed ()) ? kResultOk : kResultFalse;
+    ParamSnapshot s;
+    for (const auto& d : paramTable ())
+        s.values[d.id] = published[d.id].load (std::memory_order_relaxed);
+    return writeState (state, s, publishedSeed.load ()) ? kResultOk : kResultFalse;
 }
 
 tresult PLUGIN_API Processor::connect (IConnectionPoint* other)

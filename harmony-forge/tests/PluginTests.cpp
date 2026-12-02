@@ -64,19 +64,61 @@ TEST_F (ProcessorFixture, StateRoundTrip)
     ParamSnapshot s = factorySnapshot (6);
     s.set (voiceParam (2, kVDelay), 33.5);
     s.set (kQuality, 2);
-    proc->getEngine ().setAll (s);
-    proc->getEngine ().setSeed (987654u);
+    auto in = owned (new MemoryStream ());
+    ASSERT_TRUE (writeState (in, s, 987654u));
+    in->seek (0, IBStream::kIBSeekSet, nullptr);
+    ASSERT_EQ (proc->setState (in), kResultOk); // inactive: applied immediately
+    EXPECT_TRUE (proc->getEngine ().getParams () == s);
+    EXPECT_EQ (proc->getEngine ().getSeed (), 987654u);
+
     auto stream = owned (new MemoryStream ());
     ASSERT_EQ (proc->getState (stream), kResultOk);
-
     auto other = owned (new Processor ());
     other->initialize (nullptr);
     stream->seek (0, IBStream::kIBSeekSet, nullptr);
     ASSERT_EQ (other->setState (stream), kResultOk);
-    EXPECT_TRUE (other->getEngine ().getParams () == proc->getEngine ().getParams ());
+    EXPECT_TRUE (other->getEngine ().getParams () == s);
     EXPECT_EQ (other->getEngine ().getSeed (), 987654u);
     EXPECT_EQ (other->getLatencySamples (), uint32 (latencyFor (Quality::High, 48000.0)));
     other->terminate ();
+}
+
+TEST_F (ProcessorFixture, StateSetWhileProcessingIsHandedToAudioThread)
+{
+    activate (48000.0, 256);
+    HostProcessData data;
+    data.prepare (*proc, 256, kSample32);
+    data.numSamples = 256;
+    ASSERT_EQ (proc->process (data), kResultOk);
+
+    ParamSnapshot s = factorySnapshot (2);
+    s.set (kWidth, 177.0);
+    auto in = owned (new MemoryStream ());
+    ASSERT_TRUE (writeState (in, s, 5u));
+    in->seek (0, IBStream::kIBSeekSet, nullptr);
+    ASSERT_EQ (proc->setState (in), kResultOk);
+    // getState reflects the new state at once, the engine picks it up on the next process()
+    auto out = owned (new MemoryStream ());
+    ASSERT_EQ (proc->getState (out), kResultOk);
+    out->seek (0, IBStream::kIBSeekSet, nullptr);
+    ParamSnapshot r;
+    uint32_t seed = 0;
+    ASSERT_TRUE (readState (out, r, seed));
+    EXPECT_NEAR (r.get (kWidth), 177.0, 1e-9);
+    ASSERT_EQ (proc->process (data), kResultOk);
+    EXPECT_NEAR (proc->getEngine ().getParams ().get (kWidth), 177.0, 1e-9);
+    EXPECT_EQ (proc->getEngine ().getSeed (), 5u);
+
+    // re-sending the current program value must not reload the preset
+    ParameterChanges changes;
+    data.inputParameterChanges = &changes;
+    int32 idx = 0;
+    if (auto* q = changes.addParameterData (kProgram, idx))
+        q->addPoint (0, 0.0, idx);
+    ASSERT_EQ (proc->process (data), kResultOk);
+    EXPECT_NEAR (proc->getEngine ().getParams ().get (kWidth), 177.0, 1e-9);
+    data.unprepare ();
+    deactivate ();
 }
 
 TEST_F (ProcessorFixture, RejectsGarbageState)

@@ -39,7 +39,7 @@ First release.
   * type-in values, right-click reset, tooltips, keyboard control
 * **Presets:** 11 factory presets (also exposed as a VST3 program list), user presets as `.hfp`
   files with import/export and drag-and-drop.
-* **Tests and tools:** 93 DSP tests and 7 plug-in tests (GoogleTest/CTest). Tools: CPU benchmark,
+* **Tests and tools:** 93 DSP tests and 8 plug-in tests (GoogleTest/CTest). Tools: CPU benchmark,
   offline renderer, preset exporter, UI snapshot.
 * **Build and release:** CI on Windows (MSVC 2022) and Linux with the Steinberg validator,
   pluginval at strictness 10, and ASan/UBSan. Inno Setup installer.

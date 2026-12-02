@@ -9,7 +9,7 @@ Status legend: ✅ passed · ⏳ not yet run (needs a Windows machine with the l
 | Steinberg VST3 validator | post-build step + `validator -e` | ✅ 47 passed, 0 failed |
 | pluginval, strictness 10 | `pluginval --strictness-level 10 --validate-in-process` | ✅ SUCCESS (Linux, `--skip-gui-tests`). Windows, GUI tests included: CI job `windows` |
 | DSP unit tests | `hf_dsp_tests` (GoogleTest, CTest) | ✅ 93 / 93 |
-| Plug-in level tests | `hf_plugin_tests` | ✅ 7 / 7 |
+| Plug-in level tests | `hf_plugin_tests` | ✅ 8 / 8 |
 | AddressSanitizer + UBSan | DSP suite under `-fsanitize=address,undefined` | ✅ 93 / 93, no reports |
 | Warnings | `-Wall -Wextra -Werror` (GCC). Also checked: `-Wconversion -Wshadow` clean on the DSP | ✅ |
 
@@ -22,7 +22,7 @@ Status legend: ✅ passed · ⏳ not yet run (needs a Windows machine with the l
 | chord presets + MIDI mapping | `MusicTheory.ChordPresetsAndMidiMapping`, `Engine.MidiFixedNotesSetsAbsolutePitch`, `Engine.MidiModeWithoutNotesIsSilent` |
 | parameter clamping / smoothing | `Params.NormalizeRoundTripAndClamping`, `Params.FormatAndParse`, `Dsp.SmootherConvergesWithoutSteps`, `Engine.BypassAndParameterJumpsAreClickFree` |
 | stable parameter IDs | `Params.StableIds`, `Params.UniqueIdsAndValidRanges` |
-| state serialisation round trip | `ProcessorFixture.StateRoundTrip`, `ProcessorFixture.RejectsGarbageState`, `Controller.ParametersStateAndUndo` (component + controller state), `Presets.TextRoundTrip` |
+| state serialisation round trip, thread-safe state | `ProcessorFixture.StateRoundTrip`, `ProcessorFixture.StateSetWhileProcessingIsHandedToAudioThread`, `ProcessorFixture.RejectsGarbageState`, `Controller.ParametersStateAndUndo` (component + controller state), `Presets.TextRoundTrip` |
 | resampler correctness | `Dsp.FractionalDelayIsAccurate` (Hermite fractional delay used for voice offsets; error < 2e-3 at 1 kHz) |
 | pitch tracking ±10 ct | `PitchTracker.TracksVocalRangeWithin10Cents` (70 Hz–1 kHz), `PitchTracker.FollowsOctaveJumpUp`, `PitchTracker.NoiseAndSilenceAreUnvoiced` |
 | harmony tuning ±10 ct | `Intervals/EngineInterval.*`: 3 F0 × 7 intervals (−12…+12) × 3 quality modes = 63 cases |

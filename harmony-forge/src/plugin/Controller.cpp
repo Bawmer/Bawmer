@@ -211,7 +211,12 @@ tresult PLUGIN_API Controller::getState (IBStream* state)
 
 tresult PLUGIN_API Controller::setParamNormalized (ParamID tag, ParamValue value)
 {
+    // hosts may re-send the current program value (e.g. on project load): that must not
+    // reload the factory preset over the restored settings
+    const bool programUnchanged = tag == kProgram && std::abs (getParamNormalized (tag) - value) < 1e-9;
     const tresult r = EditControllerEx1::setParamNormalized (tag, value);
+    if (programUnchanged)
+        return r;
     if (r != kResultOk || applying)
         return r;
     if (tag == kProgram)

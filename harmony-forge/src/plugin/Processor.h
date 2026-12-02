@@ -5,6 +5,7 @@
 #include "public.sdk/source/vst/utility/dataexchange.h"
 #include "public.sdk/source/vst/vstaudioeffect.h"
 
+#include <array>
 #include <atomic>
 #include <memory>
 
@@ -44,6 +45,9 @@ public:
 
 private:
     void handleParameterChanges (Steinberg::Vst::IParameterChanges* changes);
+    void applyPendingState (); // audio thread (or while inactive)
+    void publish (uint32_t id, double plain) { published[id].store (plain, std::memory_order_relaxed); }
+    void publishAll (const ParamSnapshot& s);
     void handleEvents (Steinberg::Vst::IEventList* events);
     void sendDisplay (int numSamples);
 
@@ -55,6 +59,18 @@ private:
     float cpuLoad = 0.0f;
     int samplesSinceDisplay = 0;
     bool prepared = false;
+
+    // ---- thread-safe state exchange (setState/getState run on the UI thread) ---------------
+    // getState reads `published`, which the audio thread updates whenever it applies a change.
+    std::array<std::atomic<double>, ParamSnapshot::kSize> published {};
+    std::atomic<uint32_t> publishedSeed {0};
+    // setState hands a parsed snapshot to the audio thread: 0 = empty, 1 = ready,
+    // 2 = audio thread copying, 3 = UI thread writing. The audio side never waits.
+    ParamSnapshot stateIn;
+    uint32_t stateInSeed = 0;
+    std::atomic<int> stateFlag {0};
+    std::atomic<bool> active {false};
+    int lastProgram = 0;
 };
 
 } // namespace hf
