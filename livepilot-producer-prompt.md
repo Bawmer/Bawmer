@@ -20,7 +20,14 @@ Arrangement idea: Intro (16) → Groove build (16) → Verse/chops (32) → Brea
 <resources>
 Sample bank folder: "K:\000AUDIO BUREAU\SLAP" (search all subfolders)
 VST3 folder: C:\Program Files\Common Files\VST3
-Preferred plugins: [e.g. Serum 2, Pro-Q 4, Valhalla VintageVerb, Pro-L 2]
+Preferred plugins (use only the ones the Stage 0 scan finds installed; for any that are missing, name the closest installed alternative):
+- Synths (bass, lead, plucks, pads): Serum 2
+- EQ: FabFilter Pro-Q 4
+- Compression / bus glue: FabFilter Pro-C 2
+- Saturation (bass warmth, drum bus): FabFilter Saturn 2
+- Reverb: Valhalla VintageVerb
+- Delay: Valhalla Delay
+- Mastering limiter: FabFilter Pro-L 2
 Use my samples and plugins first. Use Ableton stock devices only as a fallback, and say when you do.
 </resources>
 
