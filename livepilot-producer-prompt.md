@@ -9,8 +9,8 @@ BPM: 122 (use the reference tempo instead if it is 120–124)
 Key: A minor (use the reference key instead if it is minor)
 Length: 6:00 extended club mix (16-bar intro and outro for DJs), plus a 3:30 radio edit after mastering
 Vocals: Vocal chops and chants from my bank (no full lyrics); leave room for a topline I may record later
-Reference song: "[Artist – Title]"
-Reference audio file: [full path, e.g. K:\References\ref.wav]
+Reference song: "Black Coffee feat. Nakhane – We Dance Again"
+Reference audio file: [full path to your own copy, e.g. K:\References\Black Coffee - We Dance Again.wav]
 Loudness target: −9 LUFS integrated (club), true peak ≤ −1 dBTP
 
 Sound palette: live-feel percussion (congas, bongos, shakers, djembe, log drums), a deep rounded sub/Reese bass, kalimba/marimba plucks, warm Rhodes or string-pad chords, airy flute or synth lead hook, tribal FX and risers. Swing on hats and percussion around 54–58 %.
