@@ -29,6 +29,9 @@ PROBES = [
     ("track.duplicate_clip_to_arrangement", "Track.Track", "duplicate_clip_to_arrangement"),
     ("track.arrangement_clips", "Track.Track", "arrangement_clips"),
     ("track.input_routing", "Track.Track", "available_input_routing_types"),
+    ("track.delete_device", "Track.Track", "delete_device"),
+    ("track.monitoring", "Track.Track", "current_monitoring_state"),
+    ("song.song_length", "Song.Song", "song_length"),
     # ClipSlot
     ("clipslot.create_clip", "ClipSlot.ClipSlot", "create_clip"),
     ("clipslot.create_audio_clip", "ClipSlot.ClipSlot", "create_audio_clip"),

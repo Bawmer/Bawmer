@@ -314,3 +314,187 @@ def make_live_module():
     Live.Clip = types.SimpleNamespace(Clip=FakeClip, MidiNoteSpecification=None)
     Live.Browser = types.SimpleNamespace(Browser=FakeBrowser)
     return Live
+
+
+# =====================================================================  M2 additions
+import time as _time
+
+import numpy as _np
+
+
+def _lin_db(lo, hi, unit="dB"):
+    return lambda v: "%.1f %s" % (lo + (hi - lo) * v, unit)
+
+
+def _freq(v):
+    hz = 10 * (2200 ** v)  # 10 Hz .. 22 kHz, log
+    return "%.0f Hz" % hz if hz < 1000 else "%.2f kHz" % (hz / 1000)
+
+
+EQ_TYPES = ["Low Cut 48", "Low Cut 12", "Low Shelf", "Bell", "Notch", "High Shelf", "High Cut 12", "High Cut 48"]
+
+
+def make_device(name):
+    P = FakeParam
+    if name == "Limiter":
+        return FakeDevice(name, [P("Gain", 0.0, 0.0, 1.0, display=_lin_db(0, 24)),
+                                 P("Ceiling", 1.0, 0.0, 1.0, display=_lin_db(-24, 0)),
+                                 P("Auto Release", 1.0, 0, 1, True, ["Off", "On"])])
+    if name == "Utility":
+        return FakeDevice(name, [P("Gain", 0.5, 0.0, 1.0, display=_lin_db(-35, 35)),
+                                 P("Bass Mono", 0.0, 0, 1, True, ["Off", "On"]),
+                                 P("Bass Freq", 0.5, 0.0, 1.0, display=_freq)])
+    if name == "Glue Compressor":
+        return FakeDevice(name, [P("Ratio", 0.0, 0, 2, True, ["2", "4", "10"]),
+                                 P("Attack", 0.0, 0, 6, True, ["0.01", "0.1", "0.3", "1", "3", "10", "30"]),
+                                 P("Release", 0.0, 0, 6, True, ["0.1", "0.2", "0.4", "0.6", "0.8", "1.2", "Auto"]),
+                                 P("Threshold", 1.0, 0.0, 1.0, display=_lin_db(-40, 0)),
+                                 P("Makeup", 0.0, 0.0, 1.0, display=_lin_db(0, 20))])
+    if name == "EQ Eight":
+        ps = []
+        for b in range(1, 9):
+            ps += [P("%d Filter On A" % b, 0.0, 0, 1, True, ["Off", "On"]),
+                   P("%d Filter Type A" % b, 3.0, 0, 7, True, EQ_TYPES),
+                   P("%d Frequency A" % b, 0.5, 0.0, 1.0, display=_freq),
+                   P("%d Gain A" % b, 0.5, 0.0, 1.0, display=_lin_db(-15, 15)),
+                   P("%d Resonance A" % b, 0.1, 0.0, 1.0, display=lambda v: "%.2f" % (0.1 + 17.9 * v))]
+        return FakeDevice(name, ps)
+    return FakeDevice(name)
+
+
+def _insert_device(self, name, index):
+    self.song._mutate()
+    self.devices.insert(index, make_device(name))
+
+
+def _delete_device(self, index):
+    self.song._mutate()
+    del self.devices[index]
+
+
+FakeTrack.insert_device = _insert_device
+FakeTrack.delete_device = _delete_device
+FakeTrack.available_input_routing_types = None  # class-level marker for the capability probe
+FakeTrack.current_monitoring_state = 1
+FakeTrack.input_routing_type = None
+FakeSong.song_length = 64.0
+FakeSong.clip_trigger_quantization = 4
+
+
+class _Routing:
+    def __init__(self, name):
+        self.display_name = name
+
+
+_orig_track_init = FakeTrack.__init__
+
+
+def _track_init(self, *a, **k):
+    _orig_track_init(self, *a, **k)
+    self.available_input_routing_types = [_Routing("Ext. In"), _Routing("Resampling"), _Routing("1-Drums")]
+    self.input_routing_type = self.available_input_routing_types[0]
+
+
+FakeTrack.__init__ = _track_init
+
+
+def _db(text):
+    return float(text.split()[0])
+
+
+def render(song, seconds, fs=44100, start_sample=0):
+    """Deterministic 'master output': 55 Hz + 440 Hz tones and noise, shaped by master devices."""
+    n = int(seconds * fs)
+    t = (_np.arange(n) + start_sample) / fs
+    rng = _np.random.default_rng(start_sample % 1000)
+    common = 0.25 * _np.sin(2 * _np.pi * 55 * t) + 0.12 * _np.sin(2 * _np.pi * 440 * t)
+    l = common + 0.04 * rng.standard_normal(n)
+    r = common + 0.04 * rng.standard_normal(n)
+    x = _np.column_stack([l, r]) * song.mix_gain
+    for d in song.master_track.devices:
+        if not d.parameters[0].value:
+            continue
+        ps = {p.name: p for p in d.parameters}
+        if d.name == "Utility":
+            x = x * 10 ** (_db(ps["Gain"].str_for_value(ps["Gain"].value)) / 20)
+        elif d.name == "Limiter":
+            x = x * 10 ** (_db(ps["Gain"].str_for_value(ps["Gain"].value)) / 20)
+            c = 10 ** (_db(ps["Ceiling"].str_for_value(ps["Ceiling"].value)) / 20)
+            x = c * _np.tanh(x / c)
+    return x
+
+
+FakeSong.mix_gain = 1.0
+FakeSong.record_dir = None
+
+
+def _fire(self, record_length=None, launch_quantization=None):
+    track = next(t for t in self.song.tracks if self in t.clip_slots)
+    if track.arm and self.clip is None and self.song.is_playing:
+        self.song._recording = (self, _time.monotonic())
+
+
+FakeClipSlot.fire = _fire
+_orig_stop = FakeSong.stop_playing
+
+
+def _stop_playing(self):
+    rec = getattr(self, "_recording", None)
+    if rec is not None:
+        slot, t0 = rec
+        self._recording = None
+        import soundfile as sf
+        path = "%s/rec_%d.wav" % (self.record_dir, int(t0 * 1000))
+        sf.write(path, render(self, _time.monotonic() - t0), 44100, subtype="FLOAT")
+        self._mutate()  # recording is an undo step in Live
+        slot.clip = FakeClip(self, 4.0, midi=False, name="1-BL·CAPTURE", file_path=path)
+    _orig_stop(self)
+
+
+FakeSong.stop_playing = _stop_playing
+
+
+class FakeCaptureDevice:
+    """Stands in for BLP Capture: speaks OSC over UDP like the real Max patch."""
+
+    def __init__(self, song, core_port, device_port):
+        import socket
+        import threading
+        self.song, self.core_port = song, core_port
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", device_port))
+        self.sock.settimeout(0.05)
+        self.stop_ev = threading.Event()
+        self.path, self.t0 = None, None
+        self.th = threading.Thread(target=self.loop, daemon=True)
+        self.th.start()
+
+    def send(self, addr, *args):
+        from blp_core import osc
+        self.sock.sendto(osc.encode(addr, *args), ("127.0.0.1", self.core_port))
+
+    def loop(self):
+        from blp_core import osc
+        import socket
+        last_meter = 0.0
+        while not self.stop_ev.is_set():
+            if _time.monotonic() - last_meter > 0.05:
+                self.send("/blp/meter", 0.5, 0.5, 0.2, 0.2, 0.035)
+                last_meter = _time.monotonic()
+            try:
+                data, _ = self.sock.recvfrom(4096)
+            except (socket.timeout, OSError):
+                continue
+            addr, args = osc.decode(data)
+            if addr == "/blp/capture/start":
+                self.path, self.t0 = args[0], _time.monotonic()
+                self.send("/blp/capture/started")
+            elif addr == "/blp/capture/stop" and self.path:
+                import soundfile as sf
+                sf.write(self.path, render(self.song, _time.monotonic() - self.t0), 44100, subtype="FLOAT")
+                self.path = None
+                self.send("/blp/capture/done")
+
+    def close(self):
+        self.stop_ev.set()
+        self.sock.close()

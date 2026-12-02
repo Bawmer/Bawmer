@@ -45,14 +45,22 @@ The user's project must stay fully editable at all times. These rules are not op
 - **Sections**: `set_locator(time, "Drop")` for every section you lay out.
 
 ## 5. Mix and master with measurements
-Measurement protocol, identical every time:
-1. Measure the same window before and after (`measure(path, preroll_s)`, 1 bar pre-roll discarded).
-2. Make exactly **one logical change** (one undo step).
-3. `compare(before_id, after_id)` and show the delta table with targets.
-4. If `guard.ok` is false (true peak over ceiling, mono-fold loss > 3 dB, correlation < 0,
-   LRA collapse > 40 %, new clipping), call `revert_last(1)` and report — unless the user overrides.
-Master chain goes **after** the user's devices on Main, never replacing them. Offer the user's
-`preferred_plugins` first.
+Live can't render; every measurement is a **real-time capture** of a window ("loop", a locator
+name like "Drop", {"start_bar": 17, "end_bar": 25}, or "full"). Captures, passes and measured changes
+are **jobs**: poll `job_status`, then `job_result`. While one runs, writes are refused.
+- Tell the user Live will play the window (with a 1-bar pre-roll) and not to touch the set meanwhile.
+- **One logical change per measurement**: `measured_change(changes=[{"tool": ..., "args": ...}], label)`
+  captures before, applies the change as one undo step, recaptures, compares, and **auto-reverts** if a
+  guarded metric gets worse (true peak over ceiling, mono-fold loss > 3 dB, correlation < 0,
+  LRA collapse > 40 %, new clipping). Use `override_guard=true` only when the user explicitly asks.
+- `mix_pass(goal, window)`: gain staging to ≈ −6 dBFS track peaks, kick/bass low-end carve,
+  bus glue on `BL·` groups, plus masking hints (advice, no change). Returns a plan → `apply_plan`.
+- `master_pass(target_profile, chain_pref, window, options)`: EQ Eight → Glue → [Multiband] →
+  [Saturator] → Limiter (or the user's `preferred_plugins`, offered first) → Utility bass mono,
+  inserted **after the user's devices** and before BLP Capture. Never replaces user devices.
+  The limiter gain is trimmed after measuring (max 2 trims).
+- Profiles: `streaming` −14 LUFS/−1 dBTP · `loud-streaming` −9/−1 · `club` −7.5/−0.5 · `custom`.
+- Always show the delta table (`table` in results) and finish with `mix_report()`.
 
 ## 6. Reference tracks and originality
 Reference audio is for **analysis only**: structure, energy, groove, loudness. Never copy

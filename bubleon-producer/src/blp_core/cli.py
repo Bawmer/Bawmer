@@ -44,6 +44,8 @@ def cmd_doctor(args) -> int:
     if dest.exists() and not install.is_current():
         print("  [WARN] installed copy is out of date → run `bubleon-producer install-script`")
     print("  Live → Settings → Link, Tempo & MIDI → Control Surface: BubleonProducer")
+    dev = install.devices_dir() / "BLP Capture.amxd"
+    print(f"  [{'OK  ' if dev.exists() else 'opt '}] BLP Capture device {dev if dev.exists() else '(install-script installs it)'}")
     for p in install.live_log_paths():
         print(f"  Live log: {p}")
 
@@ -66,6 +68,14 @@ def cmd_doctor(args) -> int:
             print(f"  Splice: local download folder {cfg.splice_folder}")
         else:
             print("  Splice: no browser node; set splice_folder in config.toml to index downloads")
+        chain = client.call("device.chain", {"track": "master"}).get("devices", [])
+        names = [d["name"] for d in chain]
+        cap = [i for i, n in enumerate(names) if "blp capture" in n.lower()]
+        if cap:
+            last = cap[0] == len(names) - 1
+            print(f"  capture: BLP Capture on Main ({'last — good' if last else 'NOT last: move it to the end'})")
+        else:
+            print("  capture: fallback (BL·CAPTURE resampling track) — add BLP Capture to Main for clean undo history")
         lease = client.call("lease.status")
         print(f"  lease: {'free' if lease.get('free') else 'held by ' + str(lease.get('holder'))}")
     except LiveError as e:
@@ -81,8 +91,23 @@ def cmd_doctor(args) -> int:
 def cmd_install(args) -> int:
     dest = install.install()
     print(f"Installed Remote Script to {dest}")
+    if not args.no_devices:
+        cfg = load_config()
+        for f in install.install_devices(cfg.udp_port, cfg.udp_device_port):
+            print(f"Installed {f.name} to {f.parent}")
+        print("Drop 'BLP Capture' LAST on the Main track (User Library › Presets › Audio Effects › "
+              "Max Audio Effect › Bubleon). Live Standard without Max: capture uses a BL·CAPTURE track instead.")
     print("Restart Live (or re-select the control surface), then choose BubleonProducer in\n"
           "Settings → Link, Tempo & MIDI → Control Surface.")
+    return 0
+
+
+def cmd_build_m4l(args) -> int:
+    from pathlib import Path
+    from .m4l import write_devices
+    cfg = load_config()
+    for f in write_devices(Path(args.out), cfg.udp_port, cfg.udp_device_port):
+        print(f"wrote {f}")
     return 0
 
 
@@ -123,7 +148,12 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("serve", help="run the MCP server on stdio")
     s.add_argument("--client", default=None, help="client name shown in Live (claude-code, codex, …)")
     s.set_defaults(fn=cmd_serve)
-    sub.add_parser("install-script", help="copy the Remote Script into Live's User Library").set_defaults(fn=cmd_install)
+    ins = sub.add_parser("install-script", help="copy the Remote Script (and M4L devices) into Live's User Library")
+    ins.add_argument("--no-devices", action="store_true", help="skip the Max for Live devices")
+    ins.set_defaults(fn=cmd_install)
+    bm = sub.add_parser("build-m4l", help="generate the BLP Capture .maxpat/.amxd")
+    bm.add_argument("--out", default="m4l")
+    bm.set_defaults(fn=cmd_build_m4l)
     sub.add_parser("doctor", help="check installation and connection").set_defaults(fn=cmd_doctor)
     i = sub.add_parser("index", help="index sample libraries")
     i.add_argument("scope", nargs="?", default="all")

@@ -244,15 +244,55 @@ def build_server(producer: Producer | None = None) -> Any:
 
     # ================================================================ measurement
     @mcp.tool()
-    def measure(path: str, preroll_s: float = 0.0, label: str | None = None) -> dict:
-        """Measure a WAV (capture or file): LUFS (integrated/short-term/momentary), LRA, true peak, clips,
-        PLR, crest, 6-band balance, stereo correlation, mono-fold loss, low-end mono. Returns measurement_id."""
-        return P.measure_path(path, preroll_s, label)
+    def capture(window: str | dict = "loop", preroll_bars: float | None = None) -> dict:
+        """Record the master output in real time for a window and measure it (job).
+        window: "loop" | "full" | section/locator name | {"section": "Drop"} | {"start": beats, "end": beats}
+        | {"start_bar": 17, "end_bar": 25}. A pre-roll (default 1 bar) is played and discarded.
+        Uses the BLP Capture device on Main if present, else a BL·CAPTURE resampling track."""
+        return P.capture(window, preroll_bars)
+
+    @mcp.tool()
+    def measure(capture_id: str | None = None, path: str | None = None, preroll_s: float = 0.0) -> dict:
+        """Metrics of a capture (capture_id) or any WAV (path): LUFS integrated/short-term/momentary, LRA,
+        true peak, clips, PLR, crest, 6-band balance, correlation (overall/per band), mono-fold loss,
+        low-end mono, per-track peaks. Returns measurement_id."""
+        return P.measure(capture_id, path, preroll_s)
 
     @mcp.tool()
     def compare(before_id: str, after_id: str, profile: str | None = None) -> dict:
         """Delta table between two measurements with targets and the auto-guard verdict."""
         return P.compare(before_id, after_id, profile)
+
+    @mcp.tool()
+    def measured_change(changes: list[dict], label: str, window: str | dict = "loop",
+                        override_guard: bool = False) -> dict:
+        """Apply ONE logical change (one undo step) measured before/after (job). changes =
+        [{"tool": "set_device_param", "args": {...}}, ...] using write tool names. If a guarded metric
+        gets worse (true peak over ceiling, mono-fold loss > 3 dB, correlation < 0, LRA collapse > 40 %,
+        new clipping) it is reverted automatically unless override_guard=true (only if the user asks)."""
+        return P.measured_change(changes, label, window, override_guard=override_guard)
+
+    @mcp.tool()
+    def mix_pass(goal: str = "balance", window: str | dict = "loop", profile: str | None = None) -> dict:
+        """Measure the mix and propose measured moves (job): gain staging to ≈−6 dBFS track peaks,
+        kick/bass low-end ownership, bus glue on BL· groups, plus masking hints. Result is a plan
+        (autonomy=plan) — apply with apply_plan."""
+        return P.mix_pass(goal, window, profile)
+
+    @mcp.tool()
+    def master_pass(target_profile: str | None = None, chain_pref: Literal["auto", "stock", "preferred"] = "auto",
+                    window: str | dict = "loop", options: list[str] | None = None) -> dict:
+        """Measure and propose a master chain on Main AFTER the user's devices (job):
+        EQ Eight → Glue → [Multiband] → [Saturator] → Limiter (or the user's preferred plugin) → Utility
+        bass mono if needed. target_profile: streaming | loud-streaming | club | custom.
+        options: ["multiband", "saturation"]. Each device is a measured, guarded move; the limiter gain is
+        trimmed toward the target after measuring."""
+        return P.master_pass(target_profile, chain_pref, window, options)
+
+    @mcp.tool()
+    def mix_report() -> dict:
+        """Markdown summary of every measured change this session with its delta table (also saved to disk)."""
+        return P.mix_report()
 
     # ================================================================ jobs
     @mcp.tool()

@@ -59,3 +59,12 @@ def is_current(dest: Path | None = None) -> bool:
         if not other.exists() or other.read_bytes() != src.read_bytes():
             return False
     return True
+
+
+def devices_dir() -> Path:
+    return user_library() / "Presets" / "Audio Effects" / "Max Audio Effect" / "Bubleon"
+
+
+def install_devices(core_port: int = 9912, device_port: int = 9913, dest: Path | None = None) -> list[Path]:
+    from .m4l import write_devices
+    return write_devices(dest or devices_dir(), core_port, device_port)

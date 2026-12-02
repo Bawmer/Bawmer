@@ -41,6 +41,9 @@ lease is released or idles out (60 s).
 | `autonomy` | `"plan"` | `plan`: >3 changes need an approved plan · `auto`: run directly |
 | `ai_color` | `0x00BFAE` | color of `BL·` tracks/clips/scenes |
 | `port` | `9911` | Remote Script port (also `BLP_PORT`) |
+| `udp_port` / `udp_device_port` | `9912` / `9913` | OSC between blp-core and the M4L devices |
+| `capture_method` | `"auto"` | `auto` (BLP Capture if on Main, else fallback) · `m4l` · `fallback` |
+| `preroll_bars` | `1.0` | pre-roll played and discarded before every capture |
 | `target_profile` | `"streaming"` | `streaming` −14/−1 · `loud-streaming` −9/−1 · `club` −7.5/−0.5 |
 | `preferred_plugins` | `[]` | your mastering plugins, offered first |
 | `splice_folder` | `""` | local Splice downloads, if Live exposes no Splice browser node |
@@ -49,7 +52,12 @@ lease is released or idles out (60 s).
 Data lives in `~/.bubleon/` (journal, plans, measurements, captures, cache, models).
 Journal: `~/.bubleon/journal/<set>/<date>.jsonl`.
 
-## Tools (milestone 1)
+## Capture (measurements need real-time playback)
+`install-script` also installs **BLP Capture** (Max for Live). Put it **last on Main**. Without Max
+(Live Standard), captures use a `BL·CAPTURE` audio track with input *Resampling*, recorded into its
+own clip slot and cleaned up afterwards. See [m4l/README.md](m4l/README.md).
+
+## Tools
 Session/read: `status` `capabilities` `get_set_overview` `get_track` `get_clip_notes`
 `get_device_chain` `get_device_params` `get_locators` `get_selection` `lease` `journal_tail`
 Edit: `create_track` `create_clip` `create_scene` `write_notes` `modify_notes`
@@ -57,7 +65,8 @@ Edit: `create_track` `create_clip` `create_scene` `write_notes` `modify_notes`
 `load_sample` `set_clip_audio` `write_clip_envelope` `set_locator` `set_song` `rename_color`
 `delete_ai_object` (BL· only)
 Plans/history: `propose_plan` `apply_plan` `get_plan` `revert_last`
-Measurement: `measure` `compare` · Jobs: `job_status` `job_result`
+Measure/mix/master: `capture` `measure` `compare` `measured_change` `mix_pass` `master_pass` `mix_report`
+Jobs: `job_status` `job_result`
 Escape hatch: `lom_get` `lom_set` `lom_call` (whitelisted roots, destructive names blocked, no exec)
 
 Roadmap: [docs/MILESTONES.md](docs/MILESTONES.md).

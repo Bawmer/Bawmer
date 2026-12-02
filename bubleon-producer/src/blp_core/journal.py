@@ -54,13 +54,29 @@ class Journal:
         lines = p.read_text(encoding="utf-8").splitlines()[-n:]
         return [json.loads(x) for x in lines if x.strip()]
 
+    PASSIVE = ("capture", "auto_guard_revert")
+
     def recent_undo_steps(self, n_actions: int) -> int:
-        """Total undo steps of the last ``n_actions`` successful write actions."""
+        """Undo steps covering the last ``n_actions`` AI actions, including the undo history that
+        captures (fallback method) and auto-guard reverts added after them."""
         steps = 0
-        for e in reversed(self.tail(500)):
+        skip = 0  # actions already undone by an earlier revert_last
+        for e in reversed(self.tail(1000)):
             if n_actions <= 0:
                 break
-            if e.get("ok") and e.get("undo_steps") and e.get("tool") != "revert_last":
+            if not e.get("ok"):
+                continue
+            if e.get("tool") == "revert_last":
+                skip += int((e.get("args") or {}).get("n", 0))
+                continue
+            if e.get("tool") in self.PASSIVE:
+                if not skip:
+                    steps += int(e.get("undo_steps") or 0)
+                continue
+            if e.get("undo_steps"):
+                if skip:
+                    skip -= 1
+                    continue
                 steps += int(e["undo_steps"])
                 n_actions -= 1
         return steps

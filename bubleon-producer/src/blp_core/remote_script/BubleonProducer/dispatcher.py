@@ -6,11 +6,11 @@ import sys
 import time
 import traceback
 
-from . import handlers, lom_access, notes_ops, lom_util, capabilities
+from . import handlers, handlers_capture, lom_access, notes_ops, lom_util, capabilities
 from .lease import Lease
 from .rpc import (RpcError, METHOD_NOT_FOUND, INTERNAL_ERROR, LEASE_REQUIRED, PROTOCOL_VERSION)
 
-SCRIPT_VERSION = "0.1.0"
+SCRIPT_VERSION = "0.2.0"
 DEFAULT_AI_COLOR = 0x00BFAE
 
 
@@ -25,6 +25,8 @@ class Context(object):
         self.ai_color = DEFAULT_AI_COLOR
         self.lease = Lease(60.0)
         self.clients = {}
+        self.ai_devices = []
+        self.capture_state = None
 
     def reprobe(self):
         self.probe = capabilities.probe(self.live, self.song, self.application)
@@ -87,7 +89,7 @@ class Dispatcher(object):
 
     def _reload(self, cid, p):
         import importlib
-        for mod in (notes_ops, lom_util, lom_access, handlers):
+        for mod in (notes_ops, lom_util, lom_access, handlers, handlers_capture):
             importlib.reload(mod)
         self.ctx.reprobe()
         return {"reloaded": True, "methods": len(handlers.METHODS)}

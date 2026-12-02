@@ -15,7 +15,10 @@ def data_dir() -> Path:
 class Config:
     host: str = "127.0.0.1"
     port: int = 9911
-    udp_port: int = 9912
+    udp_port: int = 9912              # blp-core listens (meters, panel buttons)
+    udp_device_port: int = 9913       # BLP Capture / Panel listen
+    capture_method: str = "auto"      # auto | m4l | fallback
+    preroll_bars: float = 1.0
     autonomy: str = "plan"            # plan | auto
     plan_threshold: int = 3           # > this many changes requires a plan
     plan_guard_window_s: float = 30.0  # loose write calls within this window count toward the threshold

@@ -22,6 +22,23 @@ def method(name, write=False, needs=None):
     return deco
 
 
+def track_key(song, t):
+    """A stable address for a track usable in later calls (inverse ops)."""
+    r = track_ref(song, t)
+    if r["kind"] == "track":
+        return r["index"]
+    if r["kind"] == "return":
+        return "return:%d" % r["index"]
+    return "master"
+
+
+def device_index(track, d):
+    for i, x in enumerate(track.devices):
+        if x == d:
+            return i
+    return None
+
+
 def require(ctx, cap):
     if not ctx.caps.get(cap, False):
         raise RpcError(CAPABILITY_MISSING, "this Live version does not expose %s" % cap,
@@ -340,11 +357,18 @@ def set_mixer(ctx, p):
     t = resolve_track(ctx.song, p.get("track"))
     md = t.mixer_device
     changes = []
+    inv = {"track": track_key(ctx.song, t)}
     if p.get("volume_db") is not None:
+        inv["volume_raw"] = md.volume.value
         old = param_display(md.volume)
         md.volume.value = volume_db_to_value(md.volume, float(p["volume_db"]))
         changes.append({"param": "volume", "old": old, "new": param_display(md.volume)})
+    if p.get("volume_raw") is not None:
+        old = param_display(md.volume)
+        md.volume.value = float(p["volume_raw"])
+        changes.append({"param": "volume", "old": old, "new": param_display(md.volume)})
     if p.get("pan") is not None:
+        inv["pan"] = md.panning.value
         old = param_display(md.panning)
         md.panning.value = max(-1.0, min(1.0, float(p["pan"])))
         changes.append({"param": "pan", "old": old, "new": param_display(md.panning)})
@@ -355,13 +379,19 @@ def set_mixer(ctx, p):
         if not 0 <= idx < len(send_list):
             raise RpcError(NOT_FOUND, "send %s not found" % key)
         s = send_list[idx]
+        inv.setdefault("sends_raw", {})[str(key)] = s.value
         r = set_param(s, display_value="%s dB" % val) if isinstance(val, (int, float)) and val <= 0 \
             else set_param(s, value=float(val))
         changes.append({"param": "send " + str(key), "old": r["old"]["display"], "new": r["new"]["display"]})
+    for key, val in (p.get("sends_raw") or {}).items():
+        idx = ord(key.upper()) - ord("A") if key.isalpha() else int(key)
+        r = set_param(send_list[idx], value=float(val))
+        changes.append({"param": "send " + str(key), "old": r["old"]["display"], "new": r["new"]["display"]})
     if p.get("mute") is not None:
+        inv["mute"] = t.mute
         changes.append({"param": "mute", "old": t.mute, "new": bool(p["mute"])})
         t.mute = bool(p["mute"])
-    return {"track": t.name, "changes": changes,
+    return {"track": t.name, "changes": changes, "inverse": [{"method": "mixer.set", "params": inv}],
             "diff": "; ".join("%s %s→%s" % (c["param"], c["old"], c["new"]) for c in changes)}
 
 
@@ -371,6 +401,9 @@ def set_device_param(ctx, p):
     d = resolve_device(t, p.get("device"))
     prm = resolve_param(d, p.get("param"))
     r = set_param(prm, p.get("value"), p.get("display_value"))
+    r["inverse"] = [{"method": "device.set_param", "params": {
+        "track": track_key(ctx.song, t), "device": device_index(t, d), "param": prm.name,
+        "value": r["old"]["value"]}}]
     r.update({"track": t.name, "device": d.name,
               "diff": "%s/%s/%s %s→%s" % (t.name, d.name, prm.name, r["old"]["display"], r["new"]["display"])})
     return r
@@ -385,6 +418,8 @@ def bypass_device(ctx, p):
     old = bool(prm.value)
     prm.value = 1.0 if on else 0.0
     return {"track": t.name, "device": d.name, "on": on,
+            "inverse": [{"method": "device.bypass", "params": {
+                "track": track_key(ctx.song, t), "device": device_index(t, d), "on": old}}],
             "diff": "%s/%s %s→%s" % (t.name, d.name, "on" if old else "off", "on" if on else "off")}
 
 
@@ -585,7 +620,12 @@ def set_song(ctx, p):
     if loop.get("length") is not None:
         changes["loop_length"] = [song.loop_length, float(loop["length"])]
         song.loop_length = float(loop["length"])
-    return {"changes": changes, "diff": ", ".join("%s %s→%s" % (k, a, b) for k, (a, b) in changes.items())}
+    inv = {k: a for k, (a, b) in changes.items() if k in ("tempo", "root_note", "scale_name")}
+    loop_inv = {k[5:]: a for k, (a, b) in changes.items() if k.startswith("loop_")}
+    if loop_inv:
+        inv["loop"] = loop_inv
+    return {"changes": changes, "inverse": [{"method": "song.set", "params": inv}],
+            "diff": ", ".join("%s %s→%s" % (k, a, b) for k, (a, b) in changes.items())}
 
 
 @method("object.rename_color", write=True)

@@ -142,6 +142,10 @@ def parse_number(text):
     return v
 
 
+def _squash(text):
+    return re.sub(r"[^a-z0-9]", "", str(text).lower())
+
+
 def param_display(p, value=None):
     try:
         return p.str_for_value(p.value if value is None else value)
@@ -161,6 +165,10 @@ def value_for_display(p, target, iterations=40):
         for i, item in enumerate(items):
             if str(item).lower() == tl:
                 return float(p.min + i)
+        key = _squash(tl)
+        partial = [i for i, item in enumerate(items) if key and key in _squash(item)]
+        if partial and not tl.replace(".", "").lstrip("-").isdigit():
+            return float(p.min + partial[0])
         num = parse_number(target)
         if num is not None and p.min <= num <= p.max:
             return float(round(num))
