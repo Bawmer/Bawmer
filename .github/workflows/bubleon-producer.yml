@@ -1,0 +1,22 @@
+name: bubleon-producer
+on:
+  push:
+    paths: ["bubleon-producer/**", ".github/workflows/bubleon-producer.yml"]
+  pull_request:
+    paths: ["bubleon-producer/**"]
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: bubleon-producer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv -p 3.11
+      - run: uv pip install -e ".[dev]"
+      - run: uv run --no-sync pytest -q
+      - run: uv build --wheel
