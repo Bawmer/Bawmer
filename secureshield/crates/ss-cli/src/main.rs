@@ -366,7 +366,17 @@ fn service(data_dir: &Path, cmd: ServiceCmd) -> CmdResult {
         ServiceCmd::Update => Request::Update,
         ServiceCmd::Scan { full } => Request::ScanNow { full },
     };
-    let resp = ss_ipc::call(&endpoint(data_dir), &req).map_err(|e| {
+    // Unelevated prompts cannot open the admin channel; read-only requests fall
+    // back to the user channel.
+    let admin = ss_ipc::call(&endpoint(data_dir), &req);
+    let admin = match admin {
+        Err(_) if req.allowed_for_user() => ss_ipc::call(
+            &ss_platform::ipc::Endpoint::user_for_data_dir(data_dir, "default"),
+            &req,
+        ),
+        other => other,
+    };
+    let resp = admin.map_err(|e| {
         format!("cannot reach the SecureShield service ({e}). Is it running, and is this an elevated (administrator) prompt?")
     })?;
     if let Some(st) = resp.status {

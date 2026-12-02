@@ -1,0 +1,733 @@
+//! The dashboard window.
+
+use crate::client::{lock, Client, Snapshot};
+use crate::i18n::{t, Lang};
+use crate::model::{self, Issue, State, TileState};
+use crate::theme::{self, Palette};
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
+
+/// Pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    /// Overview.
+    Dashboard,
+    /// Real-time protection + detections.
+    Protection,
+    /// Quarantine.
+    Quarantine,
+    /// Scan history.
+    History,
+    /// Settings.
+    Settings,
+}
+
+/// Start-up options.
+#[derive(Debug, Clone, Copy)]
+pub struct Start {
+    /// First page.
+    pub page: Page,
+    /// Minimize on start (autostart).
+    pub minimized: bool,
+    /// Theme preference.
+    pub theme: egui::ThemePreference,
+    /// Language.
+    pub lang: Lang,
+}
+
+/// App state.
+pub struct App {
+    client: Client,
+    page: Page,
+    lang: Lang,
+    theme: egui::ThemePreference,
+    /// Hide-to-tray on close (Windows with tray).
+    minimize_on_close: bool,
+    quitting: bool,
+    /// Minimize on the first frame (autostart).
+    start_minimized: bool,
+    #[cfg(windows)]
+    tray: Option<crate::tray::Tray>,
+}
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+fn fmt_time(ts: i64) -> String {
+    jiff::Timestamp::from_second(ts)
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+impl App {
+    /// Build the app (called once by eframe).
+    pub fn new(cc: &eframe::CreationContext<'_>, client: Client, start: Start) -> Self {
+        theme::install(&cc.egui_ctx, start.theme);
+        let ctx = cc.egui_ctx.clone();
+        client.spawn_poller(move |_| ctx.request_repaint());
+        #[cfg(windows)]
+        let tray = crate::tray::Tray::new(&cc.egui_ctx).ok();
+        Self {
+            client,
+            page: start.page,
+            lang: start.lang,
+            theme: start.theme,
+            #[cfg(windows)]
+            minimize_on_close: tray.is_some(),
+            #[cfg(not(windows))]
+            minimize_on_close: false,
+            quitting: false,
+            start_minimized: start.minimized,
+            #[cfg(windows)]
+            tray,
+        }
+    }
+
+    fn tr(&self, key: &str) -> &'static str {
+        t(self.lang, key)
+    }
+
+    fn admin(&self, args: &[&str]) {
+        self.client.admin(
+            args.iter().map(|s| (*s).to_owned()).collect(),
+            self.tr("msg.done").to_owned(),
+            self.tr("msg.declined").to_owned(),
+        );
+    }
+}
+
+/// A rounded card.
+fn card(ui: &mut egui::Ui, p: Palette, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::same(18))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
+fn primary(ui: &mut egui::Ui, p: Palette, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).color(p.on_brand).strong())
+            .fill(p.brand)
+            .corner_radius(CornerRadius::same(20))
+            .min_size(egui::vec2(0.0, 36.0)),
+    )
+}
+
+fn secondary(ui: &mut egui::Ui, p: Palette, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).color(p.text))
+            .fill(p.surface2)
+            .corner_radius(CornerRadius::same(20))
+            .min_size(egui::vec2(0.0, 36.0)),
+    )
+}
+
+fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0_f32, color))
+        .corner_radius(CornerRadius::same(255))
+        .inner_margin(Margin::symmetric(8, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(12.0).color(color).strong());
+        });
+}
+
+/// Protection score ring.
+fn ring(ui: &mut egui::Ui, p: Palette, score: u8, color: Color32) {
+    let size = 120.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let c = rect.center();
+    let r = size / 2.0 - 8.0;
+    painter.circle_stroke(c, r, Stroke::new(10.0_f32, p.surface2));
+    let n = 96;
+    let frac = f32::from(score) / 100.0;
+    #[allow(clippy::cast_precision_loss)]
+    let pts: Vec<egui::Pos2> = (0..=n)
+        .map(|i| {
+            let a =
+                -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac * (i as f32 / n as f32);
+            egui::pos2(c.x + r * a.cos(), c.y + r * a.sin())
+        })
+        .collect();
+    if score > 0 {
+        painter.add(egui::Shape::line(pts, Stroke::new(10.0_f32, color)));
+    }
+    painter.text(
+        c,
+        egui::Align2::CENTER_CENTER,
+        score.to_string(),
+        egui::FontId::proportional(34.0),
+        p.text,
+    );
+}
+
+impl App {
+    fn nav(&mut self, ui: &mut egui::Ui, p: Palette) {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let tex = ui.ctx().load_texture(
+                "logo",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [28, 28],
+                    &crate::icon::shield_rgba(28, [p.brand.r(), p.brand.g(), p.brand.b()]),
+                ),
+                egui::TextureOptions::LINEAR,
+            );
+            ui.image((tex.id(), egui::vec2(28.0, 28.0)));
+            ui.label(RichText::new("SecureShield").size(18.0).strong());
+        });
+        ui.add_space(18.0);
+        for (page, key) in [
+            (Page::Dashboard, "nav.dashboard"),
+            (Page::Protection, "nav.protection"),
+            (Page::Quarantine, "nav.quarantine"),
+            (Page::History, "nav.history"),
+            (Page::Settings, "nav.settings"),
+        ] {
+            let selected = self.page == page;
+            let btn = egui::Button::new(
+                RichText::new(self.tr(key))
+                    .color(if selected { p.text } else { p.muted })
+                    .strong(),
+            )
+            .fill(if selected {
+                p.surface2
+            } else {
+                Color32::TRANSPARENT
+            })
+            .corner_radius(CornerRadius::same(8))
+            .min_size(egui::vec2(ui.available_width(), 36.0));
+            if ui.add(btn).clicked() {
+                self.page = page;
+            }
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                    .small()
+                    .color(p.muted),
+            );
+        });
+    }
+
+    fn notice_bar(&self, ui: &mut egui::Ui, p: Palette) {
+        let notice = lock(&self.client.notice).clone();
+        if let Some(n) = notice {
+            let color = if n.ok { p.ok } else { p.danger };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(if n.ok { "✔" } else { "✖" }).color(color));
+                ui.label(RichText::new(&n.text).color(color));
+                if ui.small_button("×").clicked() {
+                    *lock(&self.client.notice) = None;
+                }
+            });
+        }
+    }
+
+    fn dashboard(&mut self, ui: &mut egui::Ui, p: Palette, snap: &Snapshot) {
+        let ov = model::overview(
+            snap.status.as_ref(),
+            &snap.threats,
+            &snap.quarantined_paths(),
+            snap.last_scan_end(),
+            now(),
+        );
+        let color = match ov.state {
+            State::Protected => p.ok,
+            State::Paused | State::Attention => p.warn,
+            State::NoSignatures | State::ServiceDown => p.danger,
+        };
+        card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                ring(ui, p, ov.score, color);
+                ui.add_space(16.0);
+                ui.vertical(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(self.tr(ov.state.key())).size(24.0).strong());
+                    let sub = match ov.state {
+                        State::Protected => self.tr("hero.sub.protected").to_owned(),
+                        State::ServiceDown => {
+                            format!(
+                                "{} ({})",
+                                self.tr("hero.sub.down"),
+                                snap.error.clone().unwrap_or_default()
+                            )
+                        }
+                        _ => ov
+                            .issues
+                            .iter()
+                            .map(|i| self.issue_text(i))
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    };
+                    ui.label(RichText::new(sub).color(p.muted));
+                    let last = snap
+                        .last_scan_end()
+                        .map_or_else(|| self.tr("never").to_owned(), fmt_time);
+                    ui.label(
+                        RichText::new(format!("{}: {last}", self.tr("last_scan")))
+                            .small()
+                            .color(p.muted),
+                    );
+                    ui.add_space(6.0);
+                    let unresolved = ov.issues.iter().any(|i| matches!(i, Issue::Unresolved(_)));
+                    let mut go_review = false;
+                    ui.horizontal_wrapped(|ui| {
+                        if unresolved && primary(ui, p, self.tr("btn.review")).clicked() {
+                            go_review = true;
+                        }
+                        let running = snap.status.as_ref().is_some_and(|s| s.scan_running);
+                        if primary(ui, p, self.tr("btn.quick_scan")).clicked() && !running {
+                            self.client.quick_scan();
+                        }
+                        if secondary(ui, p, self.tr("btn.full_scan"))
+                            .on_hover_text(self.tr("msg.uac"))
+                            .clicked()
+                        {
+                            self.admin(&["service", "scan", "--full"]);
+                        }
+                        let paused = snap
+                            .status
+                            .as_ref()
+                            .is_some_and(|s| s.realtime.paused_until.is_some());
+                        let (label, args): (&str, &[&str]) = if paused {
+                            (self.tr("btn.resume"), &["service", "resume"])
+                        } else {
+                            (
+                                self.tr("btn.pause"),
+                                &["service", "pause", "--minutes", "15"],
+                            )
+                        };
+                        if secondary(ui, p, label)
+                            .on_hover_text(self.tr("msg.uac"))
+                            .clicked()
+                        {
+                            self.admin(args);
+                        }
+                    });
+                    if go_review {
+                        self.page = Page::Protection;
+                    }
+                });
+            });
+        });
+        ui.add_space(8.0);
+        let tiles = model::tiles(snap.status.as_ref(), now());
+        let cols = if ui.available_width() > 900.0 { 4 } else { 3 };
+        let gap = 12.0;
+        #[allow(clippy::cast_precision_loss)]
+        let w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).floor();
+        for row in tiles.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for tile in row {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(w, 104.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(w);
+                            card(ui, p, |ui| {
+                                ui.set_min_height(66.0);
+                                ui.label(RichText::new(self.tr(tile.title)).strong());
+                                ui.horizontal(|ui| match tile.state {
+                                    TileState::On => pill(ui, self.tr("tile.on"), p.ok),
+                                    TileState::Paused => pill(ui, self.tr("tile.paused"), p.warn),
+                                    TileState::Warn => pill(ui, self.tr("tile.stale"), p.warn),
+                                    TileState::Off => pill(ui, self.tr("tile.off"), p.danger),
+                                    TileState::Coming => pill(ui, self.tr("premium"), p.brand),
+                                });
+                                let detail = match (tile.state, tile.title, snap.status.as_ref()) {
+                                    (TileState::Coming, _, _) => self.tr("tile.coming").to_owned(),
+                                    (_, "tile.realtime", Some(st)) => format!(
+                                        "{} {} · {} {}",
+                                        st.realtime.scanned,
+                                        self.tr("prot.scanned"),
+                                        st.realtime.threats,
+                                        self.tr("prot.threats")
+                                    ),
+                                    _ => tile.detail.clone(),
+                                };
+                                ui.label(RichText::new(detail).small().color(p.muted));
+                            });
+                        },
+                    );
+                }
+            });
+            ui.add_space(gap - 10.0);
+        }
+    }
+
+    fn issue_text(&self, i: &Issue) -> String {
+        let de = self.lang == Lang::De;
+        match i {
+            Issue::RealtimeOff => if de {
+                "Echtzeitschutz aus"
+            } else {
+                "Real-time protection off"
+            }
+            .into(),
+            Issue::Paused(u) => format!(
+                "{} {}",
+                if de { "Pausiert bis" } else { "Paused until" },
+                fmt_time(*u)
+            ),
+            Issue::StaleSignatures => if de {
+                "Signaturen älter als 7 Tage"
+            } else {
+                "Signatures older than 7 days"
+            }
+            .into(),
+            Issue::Unresolved(n) => format!(
+                "{n} {}",
+                if de {
+                    "gemeldete Funde prüfen"
+                } else {
+                    "reported detection(s) to review"
+                }
+            ),
+            Issue::NoRecentScan => if de {
+                "Kein Scan seit 14 Tagen"
+            } else {
+                "No scan in 14 days"
+            }
+            .into(),
+            Issue::UpdateFailed(_) => if de {
+                "Letztes Update fehlgeschlagen"
+            } else {
+                "Last update failed"
+            }
+            .into(),
+        }
+    }
+
+    fn protection(&self, ui: &mut egui::Ui, p: Palette, snap: &Snapshot) {
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("prot.realtime")).size(18.0).strong());
+            if let Some(st) = &snap.status {
+                let rt = &st.realtime;
+                ui.label(format!(
+                    "{} {} · {} {} · {} {}",
+                    rt.events,
+                    self.tr("prot.events"),
+                    rt.scanned,
+                    self.tr("prot.scanned"),
+                    rt.threats,
+                    self.tr("prot.threats")
+                ));
+                ui.label(
+                    RichText::new(self.tr("prot.post_write"))
+                        .small()
+                        .color(p.muted),
+                );
+                ui.collapsing(
+                    format!("{} ({})", self.tr("prot.watching"), rt.watched.len()),
+                    |ui| {
+                        for w in &rt.watched {
+                            ui.label(RichText::new(w).monospace().small());
+                        }
+                    },
+                );
+            }
+        });
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("prot.recent")).size(18.0).strong());
+            if snap.threats.is_empty() {
+                ui.label(RichText::new(self.tr("prot.none")).color(p.muted));
+            }
+            egui::Grid::new("threats")
+                .striped(true)
+                .num_columns(4)
+                .show(ui, |ui| {
+                    for th in snap.threats.iter().take(50) {
+                        let c = if th.level == "malicious" {
+                            p.danger
+                        } else {
+                            p.warn
+                        };
+                        ui.label(RichText::new(&th.name).color(c).strong());
+                        if th.action == "reported" {
+                            if secondary(ui, p, self.tr("btn.quarantine"))
+                                .on_hover_text(self.tr("msg.uac"))
+                                .clicked()
+                            {
+                                self.admin(&["quarantine", "add", &th.path]);
+                            }
+                        } else {
+                            ui.label(&th.action);
+                        }
+                        let path = th
+                            .inner_path
+                            .as_ref()
+                            .map_or_else(|| th.path.clone(), |i| format!("{} > {i}", th.path));
+                        ui.label(RichText::new(path).small());
+                        ui.label(RichText::new(fmt_time(th.ts)).small().color(p.muted));
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    fn quarantine(&self, ui: &mut egui::Ui, p: Palette, snap: &Snapshot) {
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("q.title")).size(18.0).strong());
+            if snap.quarantine.is_empty() {
+                ui.label(RichText::new(self.tr("q.empty")).color(p.muted));
+            }
+            for q in &snap.quarantine {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&q.name).strong().color(
+                            if q.level == "malicious" {
+                                p.danger
+                            } else {
+                                p.warn
+                            },
+                        ));
+                        ui.label(
+                            RichText::new(format!(
+                                "{}: {}",
+                                self.tr("q.original"),
+                                q.original_path
+                            ))
+                            .small(),
+                        );
+                        ui.label(
+                            RichText::new(format!("{} · {} B", fmt_time(q.quarantined_at), q.size))
+                                .small()
+                                .color(p.muted),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if secondary(ui, p, self.tr("btn.delete"))
+                            .on_hover_text(self.tr("msg.uac"))
+                            .clicked()
+                        {
+                            self.admin(&["quarantine", "delete", &q.id]);
+                        }
+                        if secondary(ui, p, self.tr("btn.restore_exclude"))
+                            .on_hover_text(self.tr("msg.uac"))
+                            .clicked()
+                        {
+                            self.admin(&["quarantine", "restore", &q.id, "--exclude"]);
+                        }
+                        if secondary(ui, p, self.tr("btn.restore"))
+                            .on_hover_text(self.tr("msg.uac"))
+                            .clicked()
+                        {
+                            self.admin(&["quarantine", "restore", &q.id]);
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    fn history(&self, ui: &mut egui::Ui, p: Palette, snap: &Snapshot) {
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("hist.title")).size(18.0).strong());
+            if snap.history.is_empty() {
+                ui.label(RichText::new(self.tr("hist.empty")).color(p.muted));
+            }
+            egui::Grid::new("history")
+                .striped(true)
+                .num_columns(5)
+                .show(ui, |ui| {
+                    for s in &snap.history {
+                        ui.label(fmt_time(s.started_at));
+                        ui.label(&s.kind);
+                        ui.label(format!("{} {}", s.files, self.tr("hist.files")));
+                        ui.label(
+                            RichText::new(format!("{} {}", s.threats, self.tr("hist.threats")))
+                                .color(if s.threats > 0 { p.danger } else { p.muted }),
+                        );
+                        ui.label(RichText::new(&s.status).small().color(p.muted));
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui, p: Palette, snap: &Snapshot) {
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("set.title")).size(18.0).strong());
+            ui.horizontal(|ui| {
+                ui.label(self.tr("set.theme"));
+                for (pref, key) in [
+                    (egui::ThemePreference::System, "set.theme.system"),
+                    (egui::ThemePreference::Light, "set.theme.light"),
+                    (egui::ThemePreference::Dark, "set.theme.dark"),
+                ] {
+                    if ui
+                        .selectable_label(self.theme == pref, self.tr(key))
+                        .clicked()
+                    {
+                        self.theme = pref;
+                        ui.ctx().options_mut(|o| o.theme_preference = pref);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(self.tr("set.language"));
+                if ui
+                    .selectable_label(self.lang == Lang::En, "English")
+                    .clicked()
+                {
+                    self.lang = Lang::En;
+                }
+                if ui
+                    .selectable_label(self.lang == Lang::De, "Deutsch")
+                    .clicked()
+                {
+                    self.lang = Lang::De;
+                }
+            });
+        });
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("set.schedules")).size(18.0).strong());
+            if snap.schedules.is_empty() {
+                ui.label(RichText::new(self.tr("set.no_schedules")).color(p.muted));
+            }
+            for s in &snap.schedules {
+                let next = s.next_run.map(fmt_time).unwrap_or_default();
+                ui.label(format!(
+                    "{} · {} {} · {} {next}",
+                    s.kind,
+                    s.every,
+                    s.at,
+                    self.tr("next")
+                ));
+            }
+            ui.label(
+                RichText::new("ssctl schedule add --every mon --at 09:00")
+                    .monospace()
+                    .small()
+                    .color(p.muted),
+            );
+        });
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("set.updates")).size(18.0).strong());
+            if let Some(st) = &snap.status {
+                ui.label(format!(
+                    "{}: {}",
+                    self.tr("set.signatures"),
+                    st.signature_version
+                        .map_or_else(|| "-".into(), |v| format!("v{v}"))
+                ));
+                ui.label(format!(
+                    "{}: {}",
+                    self.tr("set.source"),
+                    st.update_source
+                        .clone()
+                        .unwrap_or_else(|| self.tr("set.not_configured").into())
+                ));
+                if let Some(e) = &st.update_last_error {
+                    ui.label(RichText::new(e).small().color(p.danger));
+                }
+            }
+            if secondary(ui, p, self.tr("btn.update")).clicked() {
+                self.client.update_now();
+            }
+        });
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("set.about")).size(18.0).strong());
+            ui.label(format!(
+                "SecureShield Premium {} (Preview)",
+                env!("CARGO_PKG_VERSION")
+            ));
+            if let Some(st) = &snap.status {
+                ui.label(
+                    RichText::new(format!(
+                        "{}: v{} · pid {}",
+                        self.tr("set.service"),
+                        st.version,
+                        st.pid
+                    ))
+                    .small()
+                    .color(p.muted),
+                );
+            }
+            ui.label(
+                RichText::new("Third-party licences: THIRD-PARTY-NOTICES.txt")
+                    .small()
+                    .color(p.muted),
+            );
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.start_minimized) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        #[cfg(windows)]
+        if let Some(tray) = &mut self.tray {
+            let snap = lock(&self.client.snapshot).clone();
+            match tray.poll(ctx, &snap) {
+                Some(crate::tray::Action::Open) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                Some(crate::tray::Action::QuickScan) => self.client.quick_scan(),
+                Some(crate::tray::Action::Pause) => {
+                    self.admin(&["service", "pause", "--minutes", "15"]);
+                }
+                Some(crate::tray::Action::Resume) => self.admin(&["service", "resume"]),
+                Some(crate::tray::Action::Quit) => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                None => {}
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.minimize_on_close && !self.quitting
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+
+        let p = theme::palette(ctx);
+        let snap = lock(&self.client.snapshot).clone();
+        egui::SidePanel::left("nav")
+            .exact_width(210.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .inner_margin(Margin::same(14)),
+            )
+            .show(ctx, |ui| self.nav(ui, p));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(Margin::same(22)))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        self.notice_bar(ui, p);
+                        match self.page {
+                            Page::Dashboard => self.dashboard(ui, p, &snap),
+                            Page::Protection => self.protection(ui, p, &snap),
+                            Page::Quarantine => self.quarantine(ui, p, &snap),
+                            Page::History => self.history(ui, p, &snap),
+                            Page::Settings => self.settings(ui, p, &snap),
+                        }
+                    });
+            });
+    }
+}

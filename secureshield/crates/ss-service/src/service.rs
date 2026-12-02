@@ -21,8 +21,11 @@ use crate::log;
 use notify::{EventKind, RecursiveMode, Watcher};
 use ss_agent::{ActionPolicy, Agent, AgentError};
 use ss_engine::Limits;
-use ss_ipc::{RealtimeStatus, Request, Response, ServiceStatus};
-use ss_platform::ipc::{Endpoint, Server};
+use ss_ipc::{
+    QuarantineItem, RealtimeStatus, Request, Response, ScanItem, ScheduleItem, ServiceStatus,
+    ThreatItem,
+};
+use ss_platform::ipc::{Audience, Endpoint, Server};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -161,6 +164,7 @@ enum MaintCmd {
 pub struct Handle {
     shared: Arc<Shared>,
     endpoint: Endpoint,
+    user_endpoint: Endpoint,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -179,6 +183,12 @@ impl Handle {
         &self.shared
     }
 
+    /// The user-level endpoint.
+    #[cfg(test)]
+    pub fn user_endpoint(&self) -> &Endpoint {
+        &self.user_endpoint
+    }
+
     /// The control endpoint.
     #[cfg(test)]
     pub fn endpoint(&self) -> &Endpoint {
@@ -189,8 +199,9 @@ impl Handle {
     pub fn shutdown(self) {
         self.shared.shutdown.store(true, Ordering::SeqCst);
         self.shared.scan_cancel.store(true, Ordering::SeqCst);
-        // Unblock the IPC accept loop.
+        // Unblock both IPC accept loops.
         let _ = ss_platform::ipc::connect(&self.endpoint);
+        let _ = ss_platform::ipc::connect(&self.user_endpoint);
         for t in self.threads {
             let _ = t.join();
         }
@@ -212,6 +223,10 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
     let endpoint = Endpoint::for_data_dir(&cfg.data_dir, &cfg.instance);
     let server = Server::bind(&endpoint)
         .map_err(|e| format!("control channel {}: {e}", endpoint.0.display()))?;
+    let user_endpoint = Endpoint::user_for_data_dir(&cfg.data_dir, &cfg.instance);
+    let user_server = Server::bind_for(&user_endpoint, Audience::User)
+        .map_err(|e| format!("user channel {}: {e}", user_endpoint.0.display()))?;
+    let db_path = cfg.data_dir.join("secureshield.db");
     let shared = Arc::new(Shared::new());
     let (cmd_tx, cmd_rx) = mpsc::channel::<MaintCmd>();
 
@@ -242,7 +257,17 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
     }
     {
         let shared = shared.clone();
-        threads.push(spawn("ipc", move || ipc_loop(server, &cmd_tx, &shared)));
+        let tx = cmd_tx.clone();
+        let db = db_path.clone();
+        threads.push(spawn("ipc", move || {
+            ipc_loop(server, false, &db, &tx, &shared);
+        }));
+    }
+    {
+        let shared = shared.clone();
+        threads.push(spawn("ipc-user", move || {
+            ipc_loop(user_server, true, &db_path, &cmd_tx, &shared);
+        }));
     }
     log::info(&format!(
         "service started (pid {}, control {})",
@@ -252,6 +277,7 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
     Ok(Handle {
         shared,
         endpoint,
+        user_endpoint,
         threads,
     })
 }
@@ -604,9 +630,15 @@ fn handle(req: &Request, tx: &mpsc::Sender<MaintCmd>, shared: &Shared) -> Respon
     match *req {
         Request::Status => Response {
             ok: true,
-            message: None,
             status: Some(shared.status()),
+            ..Response::default()
         },
+        Request::Threats { .. }
+        | Request::Quarantine
+        | Request::History { .. }
+        | Request::Schedules => {
+            Response::err("internal: data request routed to the command handler")
+        }
         Request::Pause { minutes } => {
             if !(1..=1440).contains(&minutes) {
                 return Response::err("minutes must be between 1 and 1440");
@@ -651,7 +683,102 @@ fn send(tx: &mpsc::Sender<MaintCmd>, cmd: MaintCmd, msg: &str) -> Response {
     }
 }
 
-fn ipc_loop(mut server: Server, tx: &mpsc::Sender<MaintCmd>, shared: &Shared) {
+/// Answer read-only data requests from the database.
+fn data(req: &Request, store: Option<&ss_store::Store>) -> Option<Response> {
+    let lim = |n: u32| n.clamp(1, 500);
+    let Some(store) = store else {
+        return Some(Response::err("database unavailable"));
+    };
+    let r = match *req {
+        Request::Threats { limit } => store.threats(0, lim(limit)).map(|rows| Response {
+            ok: true,
+            threats: Some(
+                rows.into_iter()
+                    .map(|t| ThreatItem {
+                        ts: t.ts,
+                        path: t.path,
+                        inner_path: t.inner_path,
+                        name: t.detection_name,
+                        level: t.level,
+                        action: t.action,
+                    })
+                    .collect(),
+            ),
+            ..Response::default()
+        }),
+        Request::Quarantine => store.quarantine_list(false).map(|rows| Response {
+            ok: true,
+            quarantine: Some(
+                rows.into_iter()
+                    .map(|q| QuarantineItem {
+                        id: q.id,
+                        original_path: q.original_path,
+                        name: q.detection_name,
+                        level: q.level,
+                        size: q.size,
+                        quarantined_at: q.quarantined_at,
+                    })
+                    .collect(),
+            ),
+            ..Response::default()
+        }),
+        Request::History { limit } => store.scans(lim(limit)).map(|rows| Response {
+            ok: true,
+            history: Some(
+                rows.into_iter()
+                    .map(|r| ScanItem {
+                        id: r.id,
+                        kind: r.kind,
+                        started_at: r.started_at,
+                        finished_at: r.finished_at,
+                        files: r.stats.files_scanned,
+                        threats: r.stats.threats_found,
+                        status: r.status,
+                    })
+                    .collect(),
+            ),
+            ..Response::default()
+        }),
+        Request::Schedules => store.schedules().map(|rows| {
+            const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+            let now = ss_agent::schedule::now_local();
+            Response {
+                ok: true,
+                schedules: Some(
+                    rows.into_iter()
+                        .filter(|r| r.enabled)
+                        .map(|r| ScheduleItem {
+                            id: r.id,
+                            next_run: ss_agent::schedule::next_occurrence(&r, &now)
+                                .map(jiff::Timestamp::as_second),
+                            kind: r.kind,
+                            every: r.weekday.map_or_else(
+                                || "daily".to_owned(),
+                                |w| DAYS[usize::from(w).min(6)].to_owned(),
+                            ),
+                            at: format!("{:02}:{:02}", r.hour, r.minute),
+                            last_run: r.last_run,
+                        })
+                        .collect(),
+                ),
+                ..Response::default()
+            }
+        }),
+        _ => return None,
+    };
+    Some(r.unwrap_or_else(|e| Response::err(format!("database: {e}"))))
+}
+
+/// Serve one channel. On the user channel (`user = true`) only requests in
+/// [`Request::allowed_for_user`] are honoured.
+fn ipc_loop(
+    mut server: Server,
+    user: bool,
+    db: &std::path::Path,
+    tx: &mpsc::Sender<MaintCmd>,
+    shared: &Shared,
+) {
+    let store = ss_store::Store::open(db).ok();
     while !shared.shutdown.load(Ordering::Relaxed) {
         let mut stream = match server.accept() {
             Ok(s) => s,
@@ -669,7 +796,10 @@ fn ipc_loop(mut server: Server, tx: &mpsc::Sender<MaintCmd>, shared: &Shared) {
         #[cfg(unix)]
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let resp = match ss_ipc::read_message::<Request>(&mut stream) {
-            Ok(req) => handle(&req, tx, shared),
+            Ok(req) if user && !req.allowed_for_user() => Response::err(
+                "this action needs administrator rights (use the admin channel / UAC)",
+            ),
+            Ok(req) => data(&req, store.as_ref()).unwrap_or_else(|| handle(&req, tx, shared)),
             Err(e) => Response::err(format!("bad request: {e}")),
         };
         let _ = ss_ipc::write_message(&mut stream, &resp);

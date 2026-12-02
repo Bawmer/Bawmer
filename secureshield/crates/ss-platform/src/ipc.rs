@@ -20,6 +20,17 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint(pub PathBuf);
 
+/// Who may connect to an endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    /// SYSTEM + elevated Administrators (Windows) / owner only (Unix).
+    Admin,
+    /// Additionally every authenticated local user (Windows `AU`) / everyone who can
+    /// reach the socket (Unix, mode 0666). The service must only serve
+    /// read-only and harmless requests on such an endpoint.
+    User,
+}
+
 impl Endpoint {
     /// The endpoint for a data directory. On Windows the pipe name is derived
     /// from `instance` (default `"default"`) so test instances do not collide.
@@ -39,6 +50,24 @@ impl Endpoint {
         {
             let _ = instance;
             Self(data_dir.join("ssd.sock"))
+        }
+    }
+
+    /// The user-level (read-only) endpoint for a data directory.
+    pub fn user_for_data_dir(data_dir: &std::path::Path, instance: &str) -> Self {
+        #[cfg(windows)]
+        {
+            let _ = data_dir;
+            let safe: String = instance
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect();
+            Self(PathBuf::from(format!(r"\\.\pipe\SecureShield.User.{safe}")))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = instance;
+            Self(data_dir.join("ssd-user.sock"))
         }
     }
 }
@@ -74,6 +103,8 @@ pub struct Server {
     #[cfg(unix)]
     listener: std::os::unix::net::UnixListener,
     #[cfg(windows)]
+    audience: Audience,
+    #[cfg(windows)]
     next: Option<win::Instance>,
 }
 
@@ -92,12 +123,25 @@ impl Server {
     /// I/O errors; on Windows `ERROR_ACCESS_DENIED` if the pipe name is
     /// already owned by another process.
     pub fn bind(ep: &Endpoint) -> io::Result<Self> {
+        Self::bind_for(ep, Audience::Admin)
+    }
+
+    /// Start listening for `audience`.
+    ///
+    /// # Errors
+    /// As [`Server::bind`].
+    pub fn bind_for(ep: &Endpoint, audience: Audience) -> io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             remove_stale_socket(&ep.0)?;
             let listener = std::os::unix::net::UnixListener::bind(&ep.0)?;
-            std::fs::set_permissions(&ep.0, std::fs::Permissions::from_mode(0o600))?;
+            let mode = if audience == Audience::User {
+                0o666
+            } else {
+                0o600
+            };
+            std::fs::set_permissions(&ep.0, std::fs::Permissions::from_mode(mode))?;
             Ok(Self {
                 ep: ep.clone(),
                 listener,
@@ -105,9 +149,10 @@ impl Server {
         }
         #[cfg(windows)]
         {
-            let first = win::Instance::create(&ep.0, true)?;
+            let first = win::Instance::create(&ep.0, true, audience)?;
             Ok(Self {
                 ep: ep.clone(),
+                audience,
                 next: Some(first),
             })
         }
@@ -126,10 +171,10 @@ impl Server {
         {
             let inst = match self.next.take() {
                 Some(i) => i,
-                None => win::Instance::create(&self.ep.0, false)?,
+                None => win::Instance::create(&self.ep.0, false, self.audience)?,
             };
             let stream = inst.connect()?;
-            self.next = Some(win::Instance::create(&self.ep.0, false)?);
+            self.next = Some(win::Instance::create(&self.ep.0, false, self.audience)?);
             Ok(stream)
         }
     }
@@ -192,8 +237,15 @@ mod win {
         PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
 
+    use super::Audience;
+
     /// SYSTEM and BUILTIN\Administrators: full control. Protected (no inheritance).
-    const SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)";
+    const SDDL_ADMIN: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)";
+    /// As above, plus read/write for authenticated local users (`AU`; remote
+    /// clients are rejected by `PIPE_REJECT_REMOTE_CLIENTS`). The default medium
+    /// mandatory label still keeps low-integrity (sandboxed) processes out. The
+    /// service only serves read-only data and quick scans on this pipe.
+    const SDDL_USER: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
 
     pub struct Instance(HANDLE);
 
@@ -206,8 +258,12 @@ mod win {
     }
 
     impl Instance {
-        pub fn create(name: &Path, first: bool) -> io::Result<Self> {
-            let sddl = wide(std::ffi::OsStr::new(SDDL));
+        pub fn create(name: &Path, first: bool, audience: Audience) -> io::Result<Self> {
+            let sddl = wide(std::ffi::OsStr::new(if audience == Audience::User {
+                SDDL_USER
+            } else {
+                SDDL_ADMIN
+            }));
             let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
             // SAFETY: `sddl` is a NUL-terminated UTF-16 string; `sd` receives a
             // LocalAlloc'd descriptor which we free below.

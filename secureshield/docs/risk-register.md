@@ -30,3 +30,6 @@ Likelihood / impact: L(ow) · M(edium) · H(igh). Reviewed at the end of every p
 | R-24 | Real-time protection is post-write (user mode): a file can execute in the ~1 s before it is scanned | H | H | Kernel minifilter in Phase 2b; until then keep Defender enabled (README) | 2b | Open |
 | R-25 | Directory-change buffers can overflow under heavy I/O, so file events may be lost | M | M | Large buffers by `notify`, weekly scheduled scan preset, queue cap with logged drops | 2b | Open |
 | R-26 | Update transport tolerates plain HTTP (integrity from signed manifest, but metadata is visible on the network) | L | L | Recommend HTTPS; production update server will be HTTPS-only | 9 | Open |
+| R-27 | Toast notifications show the generic PowerShell app identity (no registered AppUserModelID with the NSIS shortcut) | H | L | Register an AUMID on the Start-menu shortcut with the MSI installer | 12 | Open |
+| R-28 | User channel exposes the threat list (including other users' file paths) to every local account | M | L | Filter threats to the caller's profile once the service can identify the client (`GetNamedPipeClientProcessId` + token) | 4 | Open |
+| R-29 | Tray/hidden-window and toast paths cannot run in CI (no interactive desktop) | M | M | Logic unit-tested; manual test checklist per release; consider a self-hosted interactive runner | 12 | Open |

@@ -23,9 +23,10 @@ STAGE="$ROOT/target/installer-stage"
 DIST="$ROOT/dist"
 rm -rf "$STAGE"; mkdir -p "$STAGE" "$DIST"
 
-echo "==> ssctl.exe + ssd.exe ($TARGET, release configuration)"
-cargo build --release --locked --target "$TARGET" -p ss-cli -p ss-service --no-default-features
+echo "==> ssctl.exe + ssd.exe + SecureShield.exe ($TARGET, release configuration)"
+cargo build --release --locked --target "$TARGET" -p ss-cli -p ss-service -p ss-ui --no-default-features
 cp "target/$TARGET/release/ssctl.exe" "target/$TARGET/release/ssd.exe" "$STAGE/"
+cp "target/$TARGET/release/secureshield.exe" "$STAGE/SecureShield.exe"
 
 echo "==> host ssctl (release configuration) for signing + verification"
 cargo build --release --locked -p ss-cli --no-default-features
@@ -50,11 +51,18 @@ cp "$HERE/README.txt" "$HERE/LICENSE.txt" "$STAGE/"
   echo
   echo "Bundled native code: SQLite (public domain), zstd (BSD-3-Clause)."
   echo
-  cargo tree --locked -p ss-cli -p ss-service --no-default-features --target "$TARGET" -e normal,build \
+  cargo tree --locked -p ss-cli -p ss-service -p ss-ui --no-default-features --target "$TARGET" -e normal,build \
       --prefix none --format '{p} | {l}' 2>/dev/null \
     | sed 's/ (proc-macro)//; s/ (\*)//; s/ ([^)]*)//' | grep -v '^ss-' | sort -u
 } | sed 's/$/\r/' > "$STAGE/THIRD-PARTY-NOTICES.txt"
 for f in README.txt LICENSE.txt; do sed -i 's/\r*$/\r/' "$STAGE/$f"; done
+
+echo "==> licence texts for embedded fonts (OFL requires shipping them)"
+mkdir -p "$STAGE/licenses"
+FONTS_DIR="$(cargo metadata --format-version 1 --locked 2>/dev/null | python3 -c 'import json,sys,os; m=json.load(sys.stdin); print(next(os.path.dirname(p["manifest_path"]) for p in m["packages"] if p["name"]=="epaint_default_fonts"))')/fonts"
+for f in OFL.txt UFL.txt Hack-Regular.txt emoji-icon-font-mit-license.txt; do
+  sed 's/\r*$/\r/' "$FONTS_DIR/$f" > "$STAGE/licenses/font-$f"
+done
 
 echo "==> makensis"
 OUT="$DIST/SecureShield-Setup-$VERSION-x64.exe"

@@ -202,6 +202,27 @@ jobs:
           if (-not ((& $exe service status) -match 'real-time\s+on')) { throw 'resume not reflected' }
           if (-not ((& $exe schedule list) -match 'quick sun')) { throw 'default weekly schedule missing' }
           Get-Content "$env:ProgramData\SecureShield\logs\ssd.log" -Tail 15
+      - name: Dashboard as a non-admin user (user channel yes, admin actions no)
+        run: |
+          $ui = "$env:ProgramFiles\SecureShield\SecureShield.exe"
+          if (!(Test-Path $ui)) { throw 'SecureShield.exe missing' }
+          $run = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name SecureShield
+          if ($run.SecureShield -notlike '*SecureShield.exe*--minimized*') { throw "autostart: $($run.SecureShield)" }
+          if (!(Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\SecureShield\SecureShield.lnk")) { throw 'dashboard shortcut missing' }
+          # Run as a basic (non-admin) user token: runas /trustlevel:0x20000.
+          $pub = "$env:PUBLIC\ss-ui-test"
+          New-Item -Force -ItemType Directory $pub | Out-Null
+          $cmd = "@echo off`r`n`"$ui`" --self-test `"$pub\selftest.json`"`r`n`"$env:ProgramFiles\SecureShield\ssctl.exe`" service status > `"$pub\status.txt`" 2>&1`r`necho %ERRORLEVEL% > `"$pub\status.code`"`r`n`"$env:ProgramFiles\SecureShield\ssctl.exe`" service pause --minutes 5 > `"$pub\pause.txt`" 2>&1`r`necho %ERRORLEVEL% > `"$pub\pause.code`"`r`necho done > `"$pub\done`"`r`n"
+          [IO.File]::WriteAllText("$pub\run.cmd", $cmd)
+          Start-Process runas.exe -ArgumentList "/trustlevel:0x20000 $pub\run.cmd"
+          for ($i = 0; $i -lt 60 -and !(Test-Path "$pub\done"); $i++) { Start-Sleep 1 }
+          Get-ChildItem $pub | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName }
+          $j = Get-Content "$pub\selftest.json" -Raw | ConvertFrom-Json
+          if (-not $j.reachable) { throw 'dashboard could not reach the service as a basic user' }
+          if (-not $j.admin_action_refused) { throw 'user channel accepted an admin action' }
+          if ((Get-Content "$pub\status.code").Trim() -ne '0') { throw 'unelevated ssctl service status failed (no user-channel fallback?)' }
+          if ((Get-Content "$pub\pause.code").Trim() -eq '0') { throw 'basic user could pause protection' }
+          if ((& "$env:ProgramFiles\SecureShield\ssctl.exe" service status) -match 'PAUSED') { throw 'protection got paused' }
       - name: Uninstall (keeps data), reinstall reuses it, final uninstall
         run: |
           function Wait-Gone($key) { for ($i = 0; $i -lt 60 -and (Test-Path $key); $i++) { Start-Sleep 1 } }

@@ -35,6 +35,108 @@ pub enum Request {
         /// Full instead of quick.
         full: bool,
     },
+    /// Recent detections.
+    Threats {
+        /// Maximum rows (≤ 500).
+        limit: u32,
+    },
+    /// Items currently in quarantine.
+    Quarantine,
+    /// Recent scans.
+    History {
+        /// Maximum rows (≤ 500).
+        limit: u32,
+    },
+    /// Scheduled scans with their next run.
+    Schedules,
+}
+
+impl Request {
+    /// Whether an unelevated user may send this on the user channel. Anything
+    /// that weakens protection (pause, reload of tampered files, …) or changes
+    /// state beyond starting a quick scan or an update check is admin-only.
+    pub fn allowed_for_user(&self) -> bool {
+        matches!(
+            self,
+            Self::Status
+                | Self::Threats { .. }
+                | Self::Quarantine
+                | Self::History { .. }
+                | Self::Schedules
+                | Self::Update
+                | Self::ScanNow { full: false }
+        )
+    }
+}
+
+/// One detection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreatItem {
+    /// Unix seconds.
+    pub ts: i64,
+    /// File path.
+    pub path: String,
+    /// Path inside an archive.
+    pub inner_path: Option<String>,
+    /// Detection name.
+    pub name: String,
+    /// Level key (`malicious`, `suspicious`, `pup`).
+    pub level: String,
+    /// Action key (`quarantined`, `reported`, …).
+    pub action: String,
+}
+
+/// One quarantined item.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuarantineItem {
+    /// Item id.
+    pub id: String,
+    /// Original location.
+    pub original_path: String,
+    /// Detection name.
+    pub name: String,
+    /// Level key.
+    pub level: String,
+    /// Size in bytes.
+    pub size: u64,
+    /// Unix seconds.
+    pub quarantined_at: i64,
+}
+
+/// One scan.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanItem {
+    /// Scan id.
+    pub id: i64,
+    /// Kind key.
+    pub kind: String,
+    /// Start (Unix seconds).
+    pub started_at: i64,
+    /// End.
+    pub finished_at: Option<i64>,
+    /// Files scanned.
+    pub files: u64,
+    /// Threats found.
+    pub threats: u64,
+    /// Status key.
+    pub status: String,
+}
+
+/// One schedule.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleItem {
+    /// Schedule id.
+    pub id: i64,
+    /// `quick` / `full`.
+    pub kind: String,
+    /// `daily` or weekday (`mon` … `sun`).
+    pub every: String,
+    /// Local `HH:MM`.
+    pub at: String,
+    /// Next run (Unix seconds).
+    pub next_run: Option<i64>,
+    /// Last run (Unix seconds).
+    pub last_run: Option<i64>,
 }
 
 /// Real-time protection state.
@@ -86,7 +188,7 @@ pub struct ServiceStatus {
 }
 
 /// Responses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Response {
     /// Success flag.
     pub ok: bool,
@@ -96,6 +198,18 @@ pub struct Response {
     /// Status payload for [`Request::Status`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ServiceStatus>,
+    /// Payload for [`Request::Threats`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threats: Option<Vec<ThreatItem>>,
+    /// Payload for [`Request::Quarantine`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine: Option<Vec<QuarantineItem>>,
+    /// Payload for [`Request::History`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<Vec<ScanItem>>,
+    /// Payload for [`Request::Schedules`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedules: Option<Vec<ScheduleItem>>,
 }
 
 impl Response {
@@ -104,7 +218,7 @@ impl Response {
         Self {
             ok: true,
             message: Some(msg.into()),
-            status: None,
+            ..Self::default()
         }
     }
     /// Failure with a message.
@@ -112,7 +226,7 @@ impl Response {
         Self {
             ok: false,
             message: Some(msg.into()),
-            status: None,
+            ..Self::default()
         }
     }
 }
@@ -178,6 +292,21 @@ mod tests {
         let r: Request = serde_json::from_str(r#"{"cmd":"scan_now","full":true}"#).unwrap();
         assert_eq!(r, Request::ScanNow { full: true });
         assert!(serde_json::from_str::<Request>(r#"{"cmd":"format_c"}"#).is_err());
+    }
+
+    #[test]
+    fn user_allow_list() {
+        assert!(Request::Status.allowed_for_user());
+        assert!(Request::ScanNow { full: false }.allowed_for_user());
+        assert!(Request::Threats { limit: 10 }.allowed_for_user());
+        for admin_only in [
+            Request::Pause { minutes: 5 },
+            Request::Resume,
+            Request::Reload,
+            Request::ScanNow { full: true },
+        ] {
+            assert!(!admin_only.allowed_for_user(), "{admin_only:?}");
+        }
     }
 
     #[test]

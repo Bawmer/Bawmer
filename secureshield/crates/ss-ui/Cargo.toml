@@ -1,0 +1,25 @@
+[package]
+name = "ss-ui"
+description = "SecureShield dashboard: native desktop UI (egui), tray icon, notifications. Runs unelevated; talks to the service over the user channel and uses UAC for admin actions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "secureshield"
+path = "src/main.rs"
+
+[dependencies]
+ss-ipc.workspace = true
+ss-platform.workspace = true
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "accesskit", "x11", "wayland"] }
+jiff = "0.2"
+notify-rust = "4"
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.20"
+
+[lints]
+workspace = true

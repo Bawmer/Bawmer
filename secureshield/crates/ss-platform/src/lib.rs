@@ -12,6 +12,9 @@
 //! * [`ipc`] — the service's local control channel: a named pipe that only
 //!   SYSTEM and Administrators may open (Windows), or an owner-only Unix
 //!   socket (audit P2-4).
+//! * [`elevate`] — run a command with administrator rights (UAC prompt), so
+//!   the unelevated dashboard can perform protection-weakening actions only
+//!   with the user's explicit consent.
 //! * [`stamp`] — change stamps for the verdict cache built from metadata an
 //!   unprivileged user cannot forge (audit A-01). Windows: volume serial +
 //!   NTFS file ID + USN. Unix: ctime + device + inode.
@@ -19,10 +22,31 @@
 //! This is the only crate where `unsafe` is permitted. Every unsafe block
 //! carries a `SAFETY:` comment, enforced by `clippy::undocumented_unsafe_blocks`.
 
+pub mod elevate;
 pub mod ipc;
 pub mod keyprotect;
 pub mod securefile;
 pub mod stamp;
+
+/// Default data directory: `%ProgramData%\\SecureShield` on Windows,
+/// `$XDG_DATA_HOME/secureshield` (or `~/.local/share/secureshield`) elsewhere.
+pub fn default_data_dir() -> std::path::PathBuf {
+    use std::path::PathBuf;
+    #[cfg(windows)]
+    {
+        std::env::var_os("ProgramData")
+            .map_or_else(|| PathBuf::from(r"C:\\ProgramData"), PathBuf::from)
+            .join("SecureShield")
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .unwrap_or_else(|| PathBuf::from("/var/lib"))
+            .join("secureshield")
+    }
+}
 
 /// Platform errors.
 #[derive(Debug, thiserror::Error)]

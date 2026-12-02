@@ -17,6 +17,8 @@
 ;   * Installs and starts the "SecureShield" Windows service (ssd.exe, LocalSystem,
 ;     automatic start, restart on failure): real-time protection, scheduled scans,
 ;     signature updates. Upgrades stop it first; uninstall stops and deletes it.
+;   * Installs the dashboard (SecureShield.exe, runs unelevated) with autostart at
+;     sign-in (minimized to the tray); admin actions in it trigger UAC.
 ;   * Activates the bundled signatures (`ssctl sigdb install`) — a scan never runs without them.
 ;   * Adds the program directory to the machine PATH; Start-menu shortcuts run elevated.
 ;   * Registers in Settings > Apps with an uninstaller that can keep or remove data.
@@ -64,6 +66,9 @@ VIAddVersionKey "LegalCopyright"  "(c) 2026 ${PUBLISHER}"
 !define MUI_ICON   "secureshield.ico"
 !define MUI_UNICON "secureshield.ico"
 !define MUI_ABORTWARNING
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Open SecureShield"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchDashboard
 !define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\README.txt"
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "Open the quick-start guide"
 
@@ -109,6 +114,17 @@ Var Fresh
   !insertmacro RunAsAdminLink "$SMPROGRAMS\SecureShield\${NAME}.lnk"
 !macroend
 
+; Start the dashboard as the signed-in user, not elevated like the installer.
+Function LaunchDashboard
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\SecureShield.exe"'
+FunctionEnd
+
+; Close running dashboards (all sessions) so their files can be replaced.
+!macro StopDashboards
+  nsExec::ExecToLog 'taskkill.exe /F /T /IM SecureShield.exe'
+  Pop $0
+!macroend
+
 Function .onInit
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "${PRODUCT} requires 64-bit Windows." /SD IDOK
@@ -133,8 +149,9 @@ Section "SecureShield" SecMain
   SectionIn RO
 
   ; ---- data directory: fresh + locked down --------------------------------
-  ; ---- stop a running service before replacing its files (upgrade) -------
+  ; ---- stop a running service and dashboards before replacing files ------
   !insertmacro StopService
+  !insertmacro StopDashboards
 
   ClearErrors
   ReadRegDWORD $0 HKLM "${STATEKEY}" "DataDirCreated"
@@ -171,10 +188,13 @@ Section "SecureShield" SecMain
   SetOutPath "$INSTDIR"
   File "${STAGE}\ssctl.exe"
   File "${STAGE}\ssd.exe"
+  File "${STAGE}\SecureShield.exe"
   File "${STAGE}\README.txt"
   File "${STAGE}\LICENSE.txt"
   File "${STAGE}\THIRD-PARTY-NOTICES.txt"
   File "secureshield.ico"
+  SetOutPath "$INSTDIR\licenses"
+  File "${STAGE}\licenses\*.txt"
   SetOutPath "$INSTDIR\signatures"
   File "${STAGE}\baseline.ssdb"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -233,6 +253,9 @@ Section "SecureShield" SecMain
 
   ; ---- Start menu ----------------------------------------------------------
   CreateDirectory "$SMPROGRAMS\SecureShield"
+  CreateShortcut "$SMPROGRAMS\SecureShield\SecureShield.lnk" "$INSTDIR\SecureShield.exe" "" "$INSTDIR\SecureShield.exe" 0
+  ; Autostart the dashboard (tray) at sign-in for every user.
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SecureShield" '"$INSTDIR\SecureShield.exe" --minimized'
   !insertmacro Shortcut "Quick Scan" "scan --quick"
   !insertmacro Shortcut "Protection Status" "service status"
   !insertmacro Shortcut "Pause Protection (15 min)" "service pause --minutes 15"
@@ -261,6 +284,8 @@ SectionEnd
 
 Section "Uninstall"
   ; Stop and remove the service first so its files can be deleted.
+  !insertmacro StopDashboards
+  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "SecureShield"
   !insertmacro StopService
   nsExec::ExecToLog 'sc.exe delete ${SVC}'
   Pop $0
@@ -279,10 +304,12 @@ Section "Uninstall"
   SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=3000
 
   RMDir /r "$SMPROGRAMS\SecureShield"
+  RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\signatures\baseline.ssdb"
   RMDir  "$INSTDIR\signatures"
   Delete "$INSTDIR\ssctl.exe"
   Delete "$INSTDIR\ssd.exe"
+  Delete "$INSTDIR\SecureShield.exe"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"

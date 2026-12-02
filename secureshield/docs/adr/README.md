@@ -10,3 +10,4 @@
 | [0007](0007-windows-installer.md) | Windows x64 installer (preview) | Accepted |
 | [0008](0008-service-realtime.md) | Service, real-time protection, minifilter split | Accepted |
 | [0009](0009-signature-updates.md) | Signature updates (signed expiring manifest, deltas) | Accepted |
+| [0010](0010-dashboard.md) | Dashboard: native egui app, user channel, UAC for admin actions | Accepted |

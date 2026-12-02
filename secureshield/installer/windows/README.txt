@@ -1,10 +1,22 @@
-SecureShield Premium 0.2 (Preview) - Quick start
+SecureShield Premium 0.3 (Preview) - Quick start
 ================================================
 
-This preview contains the SecureShield scan engine, the SecureShield Protection
-service (real-time protection, scheduled scans, signature updates) and the
-`ssctl` command-line tool. The dashboard app, firewall and VPN arrive in later
-releases.
+This preview contains the SecureShield dashboard app, the SecureShield Protection
+service (real-time protection, scheduled scans, signature updates), the scan
+engine and the `ssctl` command-line tool. Firewall, VPN, web shield and the
+password vault arrive in later releases; the dashboard marks them as such.
+
+Dashboard
+---------
+Start menu > SecureShield (it also starts at sign-in and sits in the tray).
+- Protection score, real-time status, signatures, last scan
+- Run a quick scan (no admin rights needed)
+- Full scan, pause/resume, restore, delete: Windows asks for administrator
+  approval (UAC) each time, so other programs cannot quietly do these through it
+- A notification appears when a threat is found
+- Light/dark theme and English/German under Settings
+Closing the window keeps it in the tray; "Exit dashboard" in the tray menu
+closes it. Protection keeps running in the service either way.
 
 Real-time protection
 --------------------

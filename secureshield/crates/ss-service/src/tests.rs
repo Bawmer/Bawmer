@@ -204,3 +204,45 @@ fn refuses_world_writable_data_dir() {
     let e = service::start(&cfg).unwrap_err();
     assert!(e.contains("writable"), "{e}");
 }
+
+#[test]
+fn user_channel_serves_data_but_refuses_admin_actions() {
+    let (fx, cfg) = fixture("usr");
+    let h = service::start(&cfg).unwrap();
+    assert!(wait_until(Duration::from_secs(5), || !h
+        .shared()
+        .status()
+        .realtime
+        .watched
+        .is_empty()));
+    let bad = fx.watched.join("x.com");
+    std::fs::write(&bad, eicar()).unwrap();
+    assert!(wait_until(Duration::from_secs(15), || !bad.exists()));
+
+    let user = |r: &Request| ss_ipc::call(h.user_endpoint(), r).unwrap();
+    assert!(user(&Request::Status).status.is_some());
+    let threats = user(&Request::Threats { limit: 10 }).threats.unwrap();
+    assert_eq!(threats[0].name, "EICAR-Test-File");
+    assert_eq!(threats[0].action, "quarantined");
+    let q = user(&Request::Quarantine).quarantine.unwrap();
+    assert_eq!(q.len(), 1);
+    assert!(user(&Request::History { limit: 5 }).history.is_some());
+    assert!(user(&Request::Schedules).schedules.is_some());
+    for admin_only in [
+        Request::Pause { minutes: 5 },
+        Request::Resume,
+        Request::Reload,
+        Request::ScanNow { full: true },
+    ] {
+        let r = user(&admin_only);
+        assert!(!r.ok, "{admin_only:?} must be refused on the user channel");
+        assert!(r.message.unwrap().contains("administrator"));
+    }
+    assert!(
+        h.shared().status().realtime.paused_until.is_none(),
+        "pause was not applied"
+    );
+    // The admin channel still serves data requests too.
+    assert!(call(&h, &Request::Quarantine).quarantine.is_some());
+    h.shutdown();
+}

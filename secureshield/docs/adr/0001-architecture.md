@@ -15,7 +15,7 @@ Three strictly separated layers, each a top-level package:
 |---|---|---|---|
 | Engine (scan pipeline, rules, crypto, reputation cache, entitlements) | `crates/` | Rust (no `unsafe` outside FFI crates) | runs inside the service |
 | Platform agents (minifilter, WFP callout, service, tray) | `platform/windows/` (Phase 2–4) | C (driver), Rust (service) | kernel / SYSTEM / user |
-| Clients (desktop UI, browser extension, Android) | `apps/` (Phase 3+) | Tauri (Rust + web UI), TypeScript, Kotlin | user |
+| Clients (desktop UI, browser extension, Android) | `crates/ss-ui` (Phase 3), `apps/` later | Rust/egui (ADR-0010), TypeScript, Kotlin | user |
 | Backend (API, licensing, reputation, signatures CDN, VPN control plane) | `backend/` (Phase 5/9) | Go | server |
 
 Planned crates:
@@ -32,7 +32,8 @@ Planned crates:
 | `ss-update` | 2 ✅ | Signed expiring manifests, zstd deltas, file/HTTPS sources, publisher |
 | `ss-platform` | 2 ✅ | Only crate with `unsafe`: DPAPI, handle-based file ops, change stamps, protected IPC |
 | `ss-service` (`ssd`) | 2 ✅ | Windows service / daemon: real-time protection, schedules, updates |
-| `ss-ipc` | 2 ✅ | Control protocol over the protected pipe/socket (UI uses it in Phase 3) |
+| `ss-ipc` | 2 ✅ | Control protocol over the protected pipe/socket; user channel added in Phase 3 |
+| `ss-ui` (`SecureShield.exe`) | 3 ✅ | Dashboard (egui), tray, notifications; unelevated, UAC for admin actions (ADR-0010) |
 | `ss-vpn` | 5 | WireGuard (boringtun/wireguard-nt) management, kill switch, split tunnel |
 
 ### Process model (Windows)

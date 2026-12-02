@@ -38,20 +38,7 @@ use std::time::{Duration, Instant};
 /// Default data directory: `%ProgramData%\SecureShield` on Windows,
 /// `$XDG_DATA_HOME/secureshield` (or `~/.local/share/secureshield`) elsewhere.
 pub fn default_data_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        std::env::var_os("ProgramData")
-            .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
-            .join("SecureShield")
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-            .unwrap_or_else(|| PathBuf::from("/var/lib"))
-            .join("secureshield")
-    }
+    ss_platform::default_data_dir()
 }
 
 /// Signatures older than this are reported as stale (7 days).
