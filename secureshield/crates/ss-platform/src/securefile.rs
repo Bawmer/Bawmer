@@ -92,17 +92,38 @@ pub fn canonical_location(path: &Path) -> std::io::Result<PathBuf> {
     Ok(strip_verbatim(std::fs::canonicalize(parent)?).join(name))
 }
 
-/// Whether `dir` resolves to itself, i.e. no symlink or junction anywhere in
-/// its chain (used before writing into a directory on someone's behalf).
+/// Whether no component of `dir` (or any ancestor) is a symlink, junction or
+/// other reparse point — checked per component, so harmless spelling
+/// differences such as Windows 8.3 short names (`RUNNER~1`) or letter case are
+/// not mistaken for redirection. Used before writing into a directory on
+/// someone's behalf.
 ///
 /// # Errors
-/// I/O errors.
+/// I/O errors (e.g. a component does not exist).
 pub fn is_unredirected_dir(dir: &Path) -> std::io::Result<bool> {
     let abs = std::path::absolute(dir)?;
-    Ok(same_path(
-        &strip_verbatim(std::fs::canonicalize(&abs)?),
-        &abs,
-    ))
+    for p in abs.ancestors() {
+        if p.parent().is_none() {
+            break; // filesystem root / drive root
+        }
+        if is_link(&std::fs::symlink_metadata(p)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn is_link(m: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        m.file_type().is_symlink() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        m.file_type().is_symlink()
+    }
 }
 
 fn strip_verbatim(p: PathBuf) -> PathBuf {
@@ -467,6 +488,26 @@ mod tests {
         let r = SecureFile::open(&root.join("junc").join("victim"), Access::ReadDelete);
         assert!(matches!(r, Err(PlatformError::Redirected { .. })), "{r:?}");
         assert!(real.join("victim").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unredirected_dir_detects_junctions_but_not_short_names() {
+        let d = tempfile::tempdir().unwrap();
+        // %TEMP% on CI uses an 8.3 short name; that alone must not count as a redirect.
+        assert!(is_unredirected_dir(d.path()).unwrap());
+        let real = d.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let st = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(d.path().join("j"))
+            .arg(&real)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        assert!(!is_unredirected_dir(&d.path().join("j")).unwrap());
+        std::fs::create_dir(real.join("sub")).unwrap();
+        assert!(!is_unredirected_dir(&d.path().join("j").join("sub")).unwrap());
     }
 
     #[cfg(windows)]
