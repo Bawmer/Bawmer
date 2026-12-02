@@ -21,8 +21,8 @@ std::vector<float> vowel (double sr, double seconds, F0Fn f0At, double amp = 0.3
     std::vector<float> out (n);
     double phase = 0.0;
     auto formantGain = [&] (double f) {
-        auto res = [] (double f, double fc, double bw) {
-            double x = (f - fc) / (bw * 0.5);
+        auto res = [] (double freq, double fc, double bw) {
+            double x = (freq - fc) / (bw * 0.5);
             return 1.0 / std::sqrt (1.0 + x * x);
         };
         return 0.15 + res (f, f1, 110) + 0.7 * res (f, f2, 140) + 0.4 * res (f, f3, 200);

@@ -1,0 +1,119 @@
+HarmonyForge - Third-Party Notices
+==================================
+
+HarmonyForge's own DSP (pitch tracker, key detector, TD-PSOLA engine, filters, de-esser,
+reverb) is original code. No GPL or LGPL code is used, nothing is linked dynamically, and no
+sampled audio or impulse responses are bundled. The following third-party components are
+statically linked into HarmonyForge.vst3 or used to build and test it.
+
+-------------------------------------------------------------------------------
+1. Steinberg VST 3 SDK  v3.8.0 (base, pluginterfaces, public.sdk, cmake)
+   https://github.com/steinbergmedia/vst3sdk
+   License: MIT  (linked into the plug-in)
+
+   VST is a registered trademark of Steinberg Media Technologies GmbH. Use of the VST name
+   and logo follows Steinberg's VST 3 Usage Guidelines (VST3_Usage_Guidelines.pdf in the SDK).
+-------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2025, Steinberg Media Technologies GmbH
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+-------------------------------------------------------------------------------
+2. VSTGUI 4.15 (part of the VST 3 SDK)
+   https://github.com/steinbergmedia/vstgui
+   License: BSD-3-Clause  (linked into the plug-in)
+   src/gui/LinuxRunLoop.h is adapted from vstgui/plugin-bindings/vst3editor.cpp.
+-------------------------------------------------------------------------------
+VSTGUI LICENSE
+(c) 2022, Steinberg Media Technologies, All Rights Reserved
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright notice, 
+    this list of conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation 
+    and/or other materials provided with the distribution.
+  * Neither the name of the Steinberg Media Technologies nor the names of its
+    contributors may be used to endorse or promote products derived from this 
+    software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED 
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. 
+IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, 
+INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, 
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, 
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF 
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE 
+OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE  OF THIS SOFTWARE, EVEN IF ADVISED
+OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-------------------------------------------------------------------------------
+3. GoogleTest v1.15.2  (unit tests only - not shipped in the plug-in or installer)
+   https://github.com/google/googletest
+   License: BSD-3-Clause
+-------------------------------------------------------------------------------
+Copyright 2008, Google Inc.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+    * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-------------------------------------------------------------------------------
+4. Build and validation tools (not shipped)
+   - pluginval (Tracktion, GPLv3) is downloaded by CI as a separate executable to test the
+     plug-in. It is not linked with or distributed alongside HarmonyForge.
+   - Inno Setup (Jordan Russell, Inno Setup License) builds the Windows installer.
+
+-------------------------------------------------------------------------------
+5. Algorithms (published methods, implemented from the literature)
+   - YIN pitch estimation: A. de Cheveigne & H. Kawahara, "YIN, a fundamental frequency
+     estimator for speech and music", JASA 111(4), 2002.
+   - TD-PSOLA: E. Moulines & F. Charpentier, "Pitch-synchronous waveform processing
+     techniques for text-to-speech synthesis using diphones", Speech Communication 9, 1990.
+   - Key profiles: C. L. Krumhansl, "Cognitive Foundations of Musical Pitch", 1990.
+   - Reverb topology after the public-domain "Freeverb" (Jezar at Dreampoint).

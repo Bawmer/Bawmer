@@ -1,0 +1,19 @@
+HarmonyForge
+Copyright (c) 2026 Bawmer Audio. All rights reserved.
+
+This software and its source code are proprietary. You may install and use the released
+HarmonyForge plug-in binary on computers you own or control, for personal and commercial music
+production, including in commercially released recordings. You may not redistribute, sell,
+sublicense or modify the binary, or redistribute the source code, without written permission
+from the copyright holder.
+
+Audio you create with HarmonyForge belongs to you; no rights to it are claimed.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.
+
+Third-party components are listed with their licenses in THIRD_PARTY_NOTICES.txt. All of them
+are under permissive licenses (MIT / BSD-3-Clause), so this file can be replaced with any
+license of your choice, including an open-source one.

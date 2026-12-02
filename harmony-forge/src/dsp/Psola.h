@@ -335,7 +335,7 @@ private:
             lhF = float (LhMax) / formant;
         int Lh = std::max (8, int (lhF));
         int64_t center = m.pos;
-        if (double (center) + Lh * formant + 2.0 > double (newest) && mi > first)
+        if (double (center) + double (Lh) * double (formant) + 2.0 > double (newest) && mi > first)
         {
             const PitchMark& pm = ab.mark (mi - 1);
             if (pm.voiced)

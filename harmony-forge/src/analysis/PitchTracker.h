@@ -184,7 +184,7 @@ private:
         for (int tau = 1; tau <= tauMax; ++tau)
         {
             running += diff[size_t (tau)];
-            cmnd[size_t (tau)] = running > 0.0 ? float (diff[size_t (tau)] * tau / running) : 1.0f;
+            cmnd[size_t (tau)] = running > 0.0 ? float (double (diff[size_t (tau)]) * double (tau) / running) : 1.0f;
         }
 
         // absolute threshold: first dip below the threshold, then walk to its local minimum
