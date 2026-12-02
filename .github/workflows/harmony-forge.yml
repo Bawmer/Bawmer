@@ -62,6 +62,13 @@ jobs:
           }
           iscc.exe /Qp installer\HarmonyForge.iss
 
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: HarmonyForge-1.0.0-Setup-x64
+          path: harmony-forge/build/installer-output/*.exe
+          if-no-files-found: error
+
       - name: Upload plug-in, installer and symbols
         uses: actions/upload-artifact@v4
         with:
