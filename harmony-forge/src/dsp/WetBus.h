@@ -30,7 +30,11 @@ public:
         for (auto& s : split)
             s.set (f, 0.7071);
     }
-    void setThreshold (float db) { threshDb = db; }
+    void setThreshold (float db)
+    {
+        threshDb = db;
+        threshLin = dbToGain (db) / 1.414f;
+    }
     void reset ()
     {
         sc.reset ();
@@ -41,14 +45,18 @@ public:
     }
     void process (float& l, float& r)
     {
-        float s = sc.process (0.5f * (l + r));
-        float e = env.process (s);
-        float lvl = gainToDb (e * 1.414f);
-        float over = lvl - threshDb;
-        float gr = over > 0.0f ? std::min (over * 0.75f, 18.0f) : 0.0f; // 4:1 above threshold
+        const float s = sc.process (0.5f * (l + r));
+        const float e = env.process (s);
+        const float hl = split[0].process (l), hr = split[1].process (r);
+        if (e <= threshLin)
+        {
+            grDb = 0.0f; // below threshold: no gain computer work (the common case)
+            return;
+        }
+        const float over = gainToDb (e * 1.414f) - threshDb;
+        const float gr = std::min (over * 0.75f, 18.0f); // 4:1 above threshold
         grDb = gr;
-        float g = dbToGain (-gr);
-        float hl = split[0].process (l), hr = split[1].process (r);
+        const float g = dbToGain (-gr);
         l -= hl * (1.0f - g);
         r -= hr * (1.0f - g);
     }
@@ -59,7 +67,7 @@ private:
     Svf sc;
     std::array<Svf, 2> split;
     EnvFollower env;
-    float threshDb = -24.0f, grDb = 0.0f;
+    float threshDb = -24.0f, threshLin = 0.0447f, grDb = 0.0f;
 };
 
 class Reverb
