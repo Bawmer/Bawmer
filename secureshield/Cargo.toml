@@ -2,16 +2,20 @@
 resolver = "2"
 members = [
     "crates/ss-core",
+    "crates/ss-platform",
     "crates/ss-store",
     "crates/ss-sigdb",
     "crates/ss-engine",
     "crates/ss-quarantine",
+    "crates/ss-update",
     "crates/ss-agent",
+    "crates/ss-ipc",
+    "crates/ss-service",
     "crates/ss-cli",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.89"
 license = "LicenseRef-SecureShield-Proprietary"
@@ -19,10 +23,13 @@ publish = false
 
 [workspace.dependencies]
 ss-core = { path = "crates/ss-core" }
+ss-platform = { path = "crates/ss-platform" }
+ss-update = { path = "crates/ss-update" }
 ss-store = { path = "crates/ss-store" }
 ss-sigdb = { path = "crates/ss-sigdb" }
 ss-engine = { path = "crates/ss-engine" }
 ss-quarantine = { path = "crates/ss-quarantine" }
+ss-ipc = { path = "crates/ss-ipc" }
 ss-agent = { path = "crates/ss-agent", default-features = false }
 yara-x = { version = "=1.25.0", default-features = false, features = ["constant-folding", "exact-atoms", "fast-regexp", "pe-module", "elf-module", "macho-module", "hash-module", "math-module", "string-module", "time-module", "dotnet-module", "lnk-module", "zip-module"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -39,6 +46,9 @@ walkdir = "2.5"
 rayon = "1.10"
 thiserror = "2"
 tempfile = "3"
+zeroize = { version = "1.8", features = ["derive"] }
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

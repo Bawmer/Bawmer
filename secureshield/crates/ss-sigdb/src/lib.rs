@@ -356,6 +356,26 @@ impl SigStore {
         }
     }
 
+    /// Raw bytes of the active bundle (verified), e.g. as the base for a delta.
+    ///
+    /// # Errors
+    /// [`SigDbError::NotInstalled`], verification or I/O errors.
+    pub fn current_bytes(&self) -> Result<Vec<u8>> {
+        match fs::read(self.current_path()) {
+            Ok(b) => {
+                decode_verified(&b, &self.trusted)?;
+                Ok(b)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(SigDbError::NotInstalled),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Trusted signing keys of this store.
+    pub fn trusted_keys(&self) -> &[VerifyingKey] {
+        &self.trusted
+    }
+
     /// Version of the active bundle, if any (verified).
     pub fn current_version(&self) -> Option<u64> {
         self.load_current().ok().map(|b| b.version)

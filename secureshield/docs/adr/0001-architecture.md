@@ -29,8 +29,10 @@ Planned crates:
 | `ss-engine` | 1 ✅ | Scan pipeline: exclusions → cache → YARA-X → heuristics → ML → cloud |
 | `ss-quarantine` | 1 ✅ | Encrypted quarantine store (XChaCha20-Poly1305), restore with hash re-check |
 | `ss-agent` | 1 ✅ | Scan orchestration (walk, exclusions, cache, actions, history); hosted by the service in Phase 2 |
-| `ss-update` | 2 | Delta updates, atomic swap, rollback |
-| `ss-ipc` | 3 | Authenticated named-pipe protocol between service and UI |
+| `ss-update` | 2 ✅ | Signed expiring manifests, zstd deltas, file/HTTPS sources, publisher |
+| `ss-platform` | 2 ✅ | Only crate with `unsafe`: DPAPI, handle-based file ops, change stamps, protected IPC |
+| `ss-service` (`ssd`) | 2 ✅ | Windows service / daemon: real-time protection, schedules, updates |
+| `ss-ipc` | 2 ✅ | Control protocol over the protected pipe/socket (UI uses it in Phase 3) |
 | `ss-vpn` | 5 | WireGuard (boringtun/wireguard-nt) management, kill switch, split tunnel |
 
 ### Process model (Windows)

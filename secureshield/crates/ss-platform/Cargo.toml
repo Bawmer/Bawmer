@@ -1,0 +1,43 @@
+[package]
+name = "ss-platform"
+description = "SecureShield OS boundary: key protection (DPAPI), race-free file operations by handle, file change stamps. The only crate allowed to contain unsafe code (Windows FFI)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_System_Pipes",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
+  "Win32_System_Memory",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints.rust]
+# FFI crate: unsafe is permitted here (and only here); every block carries a SAFETY comment.
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"

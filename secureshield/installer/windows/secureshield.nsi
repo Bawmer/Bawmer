@@ -14,6 +14,9 @@
 ;     under HKLM\Software\SecureShield) is moved aside, because a non-admin could
 ;     have planted a database (exclusions) or keys in it. Data kept by a previous
 ;     uninstall is reused.
+;   * Installs and starts the "SecureShield" Windows service (ssd.exe, LocalSystem,
+;     automatic start, restart on failure): real-time protection, scheduled scans,
+;     signature updates. Upgrades stop it first; uninstall stops and deletes it.
 ;   * Activates the bundled signatures (`ssctl sigdb install`) — a scan never runs without them.
 ;   * Adds the program directory to the machine PATH; Start-menu shortcuts run elevated.
 ;   * Registers in Settings > Apps with an uninstaller that can keep or remove data.
@@ -75,6 +78,15 @@ VIAddVersionKey "LegalCopyright"  "(c) 2026 ${PUBLISHER}"
 !insertmacro MUI_LANGUAGE "German"
 
 Var DataDir
+Var Fresh
+
+!define SVC "SecureShield"
+
+; Stop the service if it exists and wait (max 30 s) until it has stopped.
+!macro StopService
+  nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -Command "$$s = Get-Service ${SVC} -ErrorAction SilentlyContinue; if ($$s -and $$s.Status -ne 'Stopped') { Stop-Service ${SVC} -Force; $$s.WaitForStatus('Stopped', '00:00:30') }"`
+  Pop $0
+!macroend
 
 ; Set the "Run as administrator" flag on a .lnk (LinkFlags bit 0x2000 at offset 0x14).
 !macro RunAsAdminLink LNK
@@ -121,8 +133,15 @@ Section "SecureShield" SecMain
   SectionIn RO
 
   ; ---- data directory: fresh + locked down --------------------------------
+  ; ---- stop a running service before replacing its files (upgrade) -------
+  !insertmacro StopService
+
   ClearErrors
   ReadRegDWORD $0 HKLM "${STATEKEY}" "DataDirCreated"
+  StrCpy $Fresh "0"
+  ${If} $0 != 1
+    StrCpy $Fresh "1"
+  ${EndIf}
   ${If} $0 != 1
   ${AndIf} ${FileExists} "$DataDir\*.*"
     ; First install but the directory already exists: it may have been planted.
@@ -151,6 +170,7 @@ Section "SecureShield" SecMain
   ; ---- program files -------------------------------------------------------
   SetOutPath "$INSTDIR"
   File "${STAGE}\ssctl.exe"
+  File "${STAGE}\ssd.exe"
   File "${STAGE}\README.txt"
   File "${STAGE}\LICENSE.txt"
   File "${STAGE}\THIRD-PARTY-NOTICES.txt"
@@ -174,6 +194,36 @@ Section "SecureShield" SecMain
     ${EndIf}
   ${EndIf}
 
+  ; ---- default schedule (first install only): weekly quick scan -----------
+  ${If} $Fresh == "1"
+    nsExec::ExecToLog '"$INSTDIR\ssctl.exe" --data-dir "$DataDir" schedule add --every sun --at 12:00'
+    Pop $0
+  ${EndIf}
+
+  ; ---- Windows service -------------------------------------------------------
+  nsExec::ExecToStack 'sc.exe query ${SVC}'
+  Pop $0
+  Pop $1
+  ${If} $0 == 1060   ; ERROR_SERVICE_DOES_NOT_EXIST
+    nsExec::ExecToLog 'sc.exe create ${SVC} binPath= "\"$INSTDIR\ssd.exe\" service" start= auto obj= LocalSystem DisplayName= "SecureShield Protection"'
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_ICONSTOP "Could not register the SecureShield service (sc.exe exit $0)." /SD IDOK
+      Abort
+    ${EndIf}
+  ${Else}
+    nsExec::ExecToLog 'sc.exe config ${SVC} binPath= "\"$INSTDIR\ssd.exe\" service" start= auto'
+    Pop $0
+  ${EndIf}
+  nsExec::ExecToLog 'sc.exe description ${SVC} "Real-time protection, scheduled scans and signature updates for SecureShield Premium."'
+  Pop $0
+  nsExec::ExecToLog 'sc.exe failure ${SVC} reset= 86400 actions= restart/5000/restart/15000/restart/60000'
+  Pop $0
+  nsExec::ExecToLog 'sc.exe failureflag ${SVC} 1'
+  Pop $0
+  nsExec::ExecToLog 'sc.exe start ${SVC}'
+  Pop $0
+
   ; ---- PATH ----------------------------------------------------------------
   InitPluginsDir
   File "/oname=$PLUGINSDIR\path-tool.ps1" "path-tool.ps1"
@@ -184,7 +234,9 @@ Section "SecureShield" SecMain
   ; ---- Start menu ----------------------------------------------------------
   CreateDirectory "$SMPROGRAMS\SecureShield"
   !insertmacro Shortcut "Quick Scan" "scan --quick"
-  !insertmacro Shortcut "Protection Status" "status"
+  !insertmacro Shortcut "Protection Status" "service status"
+  !insertmacro Shortcut "Pause Protection (15 min)" "service pause --minutes 15"
+  !insertmacro Shortcut "Resume Protection" "service resume"
   !insertmacro Shortcut "Quarantine" "quarantine list"
   CreateShortcut "$SMPROGRAMS\SecureShield\SecureShield Command Prompt.lnk" "$SYSDIR\cmd.exe" \
     '/k "cd /d "$INSTDIR" && ssctl --help"' "$INSTDIR\secureshield.ico" 0
@@ -208,6 +260,11 @@ Section "SecureShield" SecMain
 SectionEnd
 
 Section "Uninstall"
+  ; Stop and remove the service first so its files can be deleted.
+  !insertmacro StopService
+  nsExec::ExecToLog 'sc.exe delete ${SVC}'
+  Pop $0
+
   ; Keep data unless the user asks (quarantined items can still be restored after reinstalling).
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
     "Also delete the quarantine, scan history and signatures in $DataDir?" /SD IDNO IDNO keep
@@ -225,6 +282,7 @@ Section "Uninstall"
   Delete "$INSTDIR\signatures\baseline.ssdb"
   RMDir  "$INSTDIR\signatures"
   Delete "$INSTDIR\ssctl.exe"
+  Delete "$INSTDIR\ssd.exe"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"

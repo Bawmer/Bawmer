@@ -31,6 +31,17 @@ rule SecureShield_PUP_Test_File {
     $m at 0
 }
 
+rule SecureShield_Malicious_Test_File {
+  meta:
+    name = "SecureShield-Malicious-Test"
+    severity = "malicious"
+    description = "Harmless marker that exercises auto-quarantine without tripping other AV products (unlike EICAR)"
+  strings:
+    $m = "SECURESHIELD-MALICIOUS-TEST-FILE"
+  condition:
+    $m at 0
+}
+
 rule Ransom_Note_Generic {
   meta:
     name = "Ransom.Note.Generic"

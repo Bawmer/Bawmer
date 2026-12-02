@@ -291,14 +291,23 @@ impl EngineScanner<'_> {
     /// I/O errors (permission denied, file locked, vanished).
     pub fn scan_file(&mut self, path: &Path) -> std::io::Result<ScanOutcome> {
         let mut f = File::open(path)?;
+        self.scan_open(&path.to_string_lossy(), &mut f)
+    }
+
+    /// Scan an already opened file (e.g. a handle verified by
+    /// `ss_platform::securefile::SecureFile`). Reads from the current position,
+    /// which must be the start of the file.
+    ///
+    /// # Errors
+    /// I/O errors.
+    pub fn scan_open(&mut self, name: &str, f: &mut File) -> std::io::Result<ScanOutcome> {
         let size = f.metadata()?.len();
-        let name = path.to_string_lossy();
         let limits = self.engine.limits;
         if size <= limits.max_file_size {
             // Reserve memory before reading: the file itself, plus the unpack
             // budget if it is an archive (sniffed from the first bytes).
             let mut magic = [0u8; 4];
-            let n = read_full(&mut f, &mut magic)?;
+            let n = read_full(f, &mut magic)?;
             let archive = n == 4 && &magic == b"PK\x03\x04";
             let reserve = size
                 + if archive {
@@ -311,18 +320,18 @@ impl EngineScanner<'_> {
             data.extend_from_slice(&magic[..n]);
             // Never trust the size from metadata: a growing file must not be
             // able to make us read unbounded data (audit 2026-12-01).
-            (&mut f)
+            f.by_ref()
                 .take(limits.max_file_size + 1 - n as u64)
                 .read_to_end(&mut data)?;
             if data.len() as u64 <= limits.max_file_size {
-                return Ok(self.scan_bytes(&name, &data));
+                return Ok(self.scan_bytes(name, &data));
             }
             drop(data);
             f.seek(SeekFrom::Start(0))?;
         }
         // Too large: stream the hash only.
         let mut h = Sha256::new();
-        let total = std::io::copy(&mut f, &mut h)?;
+        let total = std::io::copy(f, &mut h)?;
         let sha256: [u8; 32] = h.finalize().into();
         let mut out = Self::outcome_from(sha256, total, Vec::new());
         out.skipped.push(SkipReason::TooLarge);
@@ -454,10 +463,31 @@ impl EngineScanner<'_> {
         findings: &mut Vec<Finding>,
         skipped: &mut Vec<SkipReason>,
     ) {
+        let limits = self.engine.limits;
+        // Audit P2-6: check the declared entry count and central-directory size
+        // from the end-of-central-directory record *before* the zip crate
+        // allocates per-entry structures for a hostile directory.
+        if let Some((entries, cd_size)) = zip_directory_size(data) {
+            if entries > limits.max_archive_entries as u64 || cd_size > MAX_CENTRAL_DIRECTORY {
+                skipped.push(SkipReason::ArchiveLimit);
+                findings.push(Finding {
+                    verdict: Verdict::new(
+                        ThreatLevel::Suspicious,
+                        DetectionLayer::Heuristic,
+                        Some("Heur.ZipOversizedDirectory"),
+                        60,
+                    ),
+                    inner_path: inner.map(str::to_owned),
+                    details: vec![format!(
+                        "{entries} entries, {cd_size}-byte central directory"
+                    )],
+                });
+                return;
+            }
+        }
         let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(data)) else {
             return;
         };
-        let limits = self.engine.limits;
         for i in 0..zip.len() {
             if budget.entries >= limits.max_archive_entries {
                 skipped.push(SkipReason::ArchiveLimit);
@@ -530,6 +560,48 @@ impl EngineScanner<'_> {
             );
         }
     }
+}
+
+/// Largest central directory we hand to the ZIP parser (16 MiB ≈ 200k entries).
+const MAX_CENTRAL_DIRECTORY: u64 = 16 * 1024 * 1024;
+
+/// Declared `(entries, central_directory_bytes)` from the (ZIP64) end-of-central-
+/// directory record, or `None` if it cannot be found.
+fn zip_directory_size(data: &[u8]) -> Option<(u64, u64)> {
+    const EOCD: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+    const ZIP64_LOCATOR: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
+    const ZIP64_EOCD: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
+    let u16_at = |o: usize| {
+        data.get(o..o + 2)
+            .map(|b| u64::from(u16::from_le_bytes([b[0], b[1]])))
+    };
+    let u32_at = |o: usize| {
+        data.get(o..o + 4)
+            .map(|b| u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+    };
+    let u64_at = |o: usize| {
+        data.get(o..o + 8)
+            .and_then(|b| b.try_into().ok())
+            .map(u64::from_le_bytes)
+    };
+    // EOCD is 22 bytes plus a comment of at most 65 535 bytes.
+    let start = data.len().saturating_sub(22 + 65_535);
+    let pos = (start..data.len().saturating_sub(21))
+        .rev()
+        .find(|&i| data[i..i + 4] == EOCD)?;
+    let mut entries = u16_at(pos + 10)?;
+    let mut cd_size = u32_at(pos + 12)?;
+    if (entries == 0xFFFF || cd_size == 0xFFFF_FFFF)
+        && pos >= 20
+        && data[pos - 20..pos - 16] == ZIP64_LOCATOR
+    {
+        let rec = usize::try_from(u64_at(pos - 20 + 8)?).ok()?;
+        if data.get(rec..rec + 4)? == ZIP64_EOCD {
+            entries = u64_at(rec + 32)?;
+            cd_size = u64_at(rec + 40)?;
+        }
+    }
+    Some((entries, cd_size))
 }
 
 /// Read until `buf` is full or EOF.

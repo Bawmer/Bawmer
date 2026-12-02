@@ -30,7 +30,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Release configuration: development trust store compiled out.
-      - run: cargo clippy -p ss-cli --no-default-features -- -D warnings
+      - run: cargo clippy -p ss-cli -p ss-service --no-default-features -- -D warnings
 
   test:
     strategy:
@@ -138,6 +138,7 @@ jobs:
         with: { name: installer-ci }
       - name: Install silently
         run: |
+          New-Item -Force -ItemType Directory "$env:USERPROFILE\Downloads" | Out-Null
           $setup = (Get-ChildItem SecureShield-Setup-*-x64.exe).FullName
           $p = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "setup exit $($p.ExitCode)" }
@@ -178,6 +179,29 @@ jobs:
           & $exe scan $d.FullName
           if ($LASTEXITCODE -ne 0) { throw 'restored + excluded file detected again' }
           & $exe history
+      - name: Service and real-time protection
+        run: |
+          $exe = "$env:ProgramFiles\SecureShield\ssctl.exe"
+          $svc = Get-Service SecureShield
+          if ($svc.Status -ne 'Running') { throw "service not running: $($svc.Status)" }
+          if ($svc.StartType -ne 'Automatic') { throw "service start type: $($svc.StartType)" }
+          $st = & $exe service status
+          $st
+          if ($LASTEXITCODE) { throw "service status exit $LASTEXITCODE" }
+          if (-not ($st -match 'real-time\s+on')) { throw 'real-time protection not on' }
+          if (-not ($st -match 'Downloads')) { throw 'Downloads not watched' }
+          $f = "$env:USERPROFILE\Downloads\rt-test.bin"
+          [IO.File]::WriteAllText($f, 'SECURESHIELD-MALICIOUS-TEST-FILE payload')
+          for ($i = 0; $i -lt 60 -and (Test-Path $f); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path $f) { Get-Content "$env:ProgramData\SecureShield\logs\ssd.log" -Tail 30; throw 'real-time protection did not quarantine the test file' }
+          if (-not ((& $exe quarantine list) -match 'SecureShield-Malicious-Test')) { throw 'not in quarantine list' }
+          # Pause / resume over the protected pipe.
+          & $exe service pause --minutes 5
+          if (-not ((& $exe service status) -match 'PAUSED')) { throw 'pause not reflected' }
+          & $exe service resume
+          if (-not ((& $exe service status) -match 'real-time\s+on')) { throw 'resume not reflected' }
+          if (-not ((& $exe schedule list) -match 'quick sun')) { throw 'default weekly schedule missing' }
+          Get-Content "$env:ProgramData\SecureShield\logs\ssd.log" -Tail 15
       - name: Uninstall (keeps data), reinstall reuses it, final uninstall
         run: |
           function Wait-Gone($key) { for ($i = 0; $i -lt 60 -and (Test-Path $key); $i++) { Start-Sleep 1 } }
@@ -188,6 +212,7 @@ jobs:
           if (Test-Path "$env:ProgramFiles\SecureShield\ssctl.exe") { throw 'ssctl.exe not removed' }
           if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -like '*\SecureShield*') { throw 'PATH not cleaned' }
           if (!(Test-Path "$env:ProgramData\SecureShield\secureshield.db")) { throw 'data should be kept by silent uninstall' }
+          if (Get-Service SecureShield -ErrorAction SilentlyContinue) { throw 'service not removed by uninstall' }
           $setup = (Get-ChildItem SecureShield-Setup-*-x64.exe).FullName
           Start-Process $setup -ArgumentList '/S' -Wait
           if (Get-ChildItem "$env:ProgramData" -Filter 'SecureShield.untrusted-*') { throw 'own data dir was moved aside' }

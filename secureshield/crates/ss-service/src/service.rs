@@ -1,0 +1,677 @@
+//! The service core: threads, shared state and the control channel.
+//!
+//! ```text
+//!  file events ──▶ [realtime]  debounce ▸ verified open ▸ scan ▸ quarantine     (Agent #1)
+//!  IPC client  ──▶ [ipc]       status / pause / resume / reload / update / scan
+//!                       │ commands
+//!                       ▼
+//!                 [maintenance] schedules (30 s) ▸ updates (interval) ▸ snapshot (Agent #2)
+//! ```
+//!
+//! Two `Agent`s (two database connections, one compiled rule set each) let a
+//! long scheduled scan run without blocking real-time protection. A signature
+//! change made by one is propagated to the other through `sig_gen`.
+//!
+//! Real-time protection is **post-write detection** in user mode: files are
+//! scanned shortly after they are written and malicious ones quarantined. It
+//! does not block the write itself; pre-execution blocking needs the kernel
+//! minifilter (Phase 2b, ADR-0008).
+
+use crate::log;
+use notify::{EventKind, RecursiveMode, Watcher};
+use ss_agent::{ActionPolicy, Agent, AgentError};
+use ss_engine::Limits;
+use ss_ipc::{RealtimeStatus, Request, Response, ServiceStatus};
+use ss_platform::ipc::{Endpoint, Server};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Service configuration.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Data directory.
+    pub data_dir: PathBuf,
+    /// Instance name (pipe name suffix on Windows).
+    pub instance: String,
+    /// Quiet time after the last event before a file is scanned.
+    pub debounce: Duration,
+    /// Delay before the first update check after start.
+    pub first_update_delay: Duration,
+    /// How often schedules are evaluated.
+    pub schedule_poll: Duration,
+    /// Override of the watched roots (tests); `None` = `targets::realtime_roots()`.
+    pub watch_roots: Option<Vec<PathBuf>>,
+}
+
+impl Config {
+    /// Production defaults for `data_dir`.
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            instance: "default".into(),
+            debounce: Duration::from_millis(750),
+            first_update_delay: Duration::from_secs(120),
+            schedule_poll: Duration::from_secs(30),
+            watch_roots: None,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+struct Snapshot {
+    signature_version: Option<u64>,
+    signature_published_at: Option<u64>,
+    signatures_stale: bool,
+    update_source: Option<String>,
+    update_last_check: Option<i64>,
+    update_last_error: Option<String>,
+    schedules: usize,
+}
+
+/// State shared by all threads.
+#[derive(Debug)]
+pub struct Shared {
+    shutdown: AtomicBool,
+    paused_until: AtomicI64,
+    events: AtomicU64,
+    scanned: AtomicU64,
+    threats: AtomicU64,
+    dropped: AtomicU64,
+    sig_gen: AtomicU64,
+    scan_running: AtomicBool,
+    scan_cancel: AtomicBool,
+    last_threat: Mutex<Option<String>>,
+    watched: Mutex<Vec<String>>,
+    snapshot: Mutex<Snapshot>,
+    started: Instant,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            shutdown: AtomicBool::new(false),
+            paused_until: AtomicI64::new(0),
+            events: AtomicU64::new(0),
+            scanned: AtomicU64::new(0),
+            threats: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            sig_gen: AtomicU64::new(0),
+            scan_running: AtomicBool::new(false),
+            scan_cancel: AtomicBool::new(false),
+            last_threat: Mutex::new(None),
+            watched: Mutex::new(Vec::new()),
+            snapshot: Mutex::new(Snapshot::default()),
+            started: Instant::now(),
+        }
+    }
+
+    fn paused(&self) -> bool {
+        ss_store::now() < self.paused_until.load(Ordering::Relaxed)
+    }
+
+    /// Current status (also used by tests).
+    pub fn status(&self) -> ServiceStatus {
+        let snap = lock(&self.snapshot).clone();
+        // Take each lock once, in its own statement: two guards on the same
+        // mutex inside one expression would deadlock.
+        let watched = lock(&self.watched).clone();
+        let last_threat = lock(&self.last_threat).clone();
+        let paused = self.paused_until.load(Ordering::Relaxed);
+        ServiceStatus {
+            version: env!("CARGO_PKG_VERSION").into(),
+            pid: std::process::id(),
+            uptime_secs: self.started.elapsed().as_secs(),
+            realtime: RealtimeStatus {
+                enabled: !watched.is_empty(),
+                paused_until: (paused > ss_store::now()).then_some(paused),
+                watched,
+                events: self.events.load(Ordering::Relaxed),
+                scanned: self.scanned.load(Ordering::Relaxed),
+                threats: self.threats.load(Ordering::Relaxed),
+                last_threat,
+            },
+            signature_version: snap.signature_version,
+            signature_published_at: snap.signature_published_at,
+            signatures_stale: snap.signatures_stale,
+            update_source: snap.update_source,
+            update_last_check: snap.update_last_check,
+            update_last_error: snap.update_last_error,
+            schedules: snap.schedules,
+            scan_running: self.scan_running.load(Ordering::Relaxed),
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+enum MaintCmd {
+    Update,
+    Reload,
+    Scan { full: bool },
+}
+
+/// A running service.
+pub struct Handle {
+    shared: Arc<Shared>,
+    endpoint: Endpoint,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for Handle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handle")
+            .field("endpoint", &self.endpoint)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Handle {
+    /// Shared state.
+    #[cfg(test)]
+    pub fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    /// The control endpoint.
+    #[cfg(test)]
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// Stop all threads and wait for them.
+    pub fn shutdown(self) {
+        self.shared.shutdown.store(true, Ordering::SeqCst);
+        self.shared.scan_cancel.store(true, Ordering::SeqCst);
+        // Unblock the IPC accept loop.
+        let _ = ss_platform::ipc::connect(&self.endpoint);
+        for t in self.threads {
+            let _ = t.join();
+        }
+        log::info("service stopped");
+    }
+}
+
+/// Start the service.
+///
+/// # Errors
+/// Data directory, database, signature or control-channel errors (e.g. the
+/// pipe name is already taken by another process).
+pub fn start(cfg: &Config) -> Result<Handle, String> {
+    check_data_dir(&cfg.data_dir)?;
+    let rt_agent =
+        Agent::open(&cfg.data_dir, Limits::default()).map_err(|e| format!("open agent: {e}"))?;
+    let maint_agent =
+        Agent::open(&cfg.data_dir, Limits::default()).map_err(|e| format!("open agent: {e}"))?;
+    let endpoint = Endpoint::for_data_dir(&cfg.data_dir, &cfg.instance);
+    let server = Server::bind(&endpoint)
+        .map_err(|e| format!("control channel {}: {e}", endpoint.0.display()))?;
+    let shared = Arc::new(Shared::new());
+    let (cmd_tx, cmd_rx) = mpsc::channel::<MaintCmd>();
+
+    if rt_agent.engine().is_none() {
+        log::warn(
+            "no signatures installed: real-time protection idle until signatures are installed",
+        );
+    }
+    let roots = cfg
+        .watch_roots
+        .clone()
+        .unwrap_or_else(ss_agent::targets::realtime_roots);
+
+    let mut threads = Vec::new();
+    {
+        let shared = shared.clone();
+        let debounce = cfg.debounce;
+        threads.push(spawn("realtime", move || {
+            realtime(rt_agent, &roots, debounce, &shared);
+        }));
+    }
+    {
+        let shared = shared.clone();
+        let cfg = cfg.clone();
+        threads.push(spawn("maintenance", move || {
+            maintenance(maint_agent, &cfg, &cmd_rx, &shared);
+        }));
+    }
+    {
+        let shared = shared.clone();
+        threads.push(spawn("ipc", move || ipc_loop(server, &cmd_tx, &shared)));
+    }
+    log::info(&format!(
+        "service started (pid {}, control {})",
+        std::process::id(),
+        endpoint.0.display()
+    ));
+    Ok(Handle {
+        shared,
+        endpoint,
+        threads,
+    })
+}
+
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+    std::thread::Builder::new()
+        .name(format!("ssd-{name}"))
+        .spawn(f)
+        .expect("spawn service thread")
+}
+
+/// Unix: the data directory must not be writable by group/other (the service
+/// runs as root). Windows: the installer applies a SYSTEM/Administrators DACL.
+fn check_data_dir(dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir)
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode();
+        if mode & 0o022 != 0 {
+            return Err(format!(
+                "{} is writable by group/other (mode {:o}); refusing to start",
+                dir.display(),
+                mode & 0o777
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Real-time protection
+// ---------------------------------------------------------------------------
+
+/// Upper bound on files waiting to be scanned. A user flooding a watched
+/// folder cannot grow the service's memory without limit; overflowing events
+/// are dropped (and logged), and scheduled scans still cover those files.
+const MAX_PENDING: usize = 100_000;
+
+fn enqueue(
+    pending: &mut HashMap<PathBuf, Pending>,
+    p: PathBuf,
+    debounce: Duration,
+    shared: &Shared,
+) {
+    shared.events.fetch_add(1, Ordering::Relaxed);
+    if pending.len() >= MAX_PENDING && !pending.contains_key(&p) {
+        if shared
+            .dropped
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(10_000)
+        {
+            log::warn("real-time queue full; dropping events (scheduled scans will cover them)");
+        }
+        return;
+    }
+    pending.insert(
+        p,
+        Pending {
+            due: Instant::now() + debounce,
+            tries: 0,
+        },
+    );
+}
+
+struct Pending {
+    due: Instant,
+    tries: u32,
+}
+
+fn interesting(kind: EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode, ModifyKind};
+    matches!(
+        kind,
+        EventKind::Create(_)
+            | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Name(_) | ModifyKind::Any)
+            | EventKind::Access(AccessKind::Close(AccessMode::Write))
+    )
+}
+
+fn realtime(mut agent: Agent, roots: &[PathBuf], debounce: Duration, shared: &Shared) {
+    let (tx, rx) = mpsc::channel::<PathBuf>();
+    let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if let Ok(ev) = res {
+            if interesting(ev.kind) {
+                for p in ev.paths {
+                    let _ = tx.send(p);
+                }
+            }
+        }
+    });
+    let mut watcher = match watcher {
+        Ok(w) => w,
+        Err(e) => {
+            log::error(&format!("real-time protection unavailable: {e}"));
+            return;
+        }
+    };
+    let mut active = Vec::new();
+    for r in roots {
+        match watcher.watch(r, RecursiveMode::Recursive) {
+            Ok(()) => active.push(r.display().to_string()),
+            Err(e) => log::warn(&format!("cannot watch {}: {e}", r.display())),
+        }
+    }
+    log::info(&format!(
+        "real-time protection watching {} folder(s)",
+        active.len()
+    ));
+    *lock(&shared.watched) = active;
+
+    let mut pending: HashMap<PathBuf, Pending> = HashMap::new();
+    let mut seen_gen = shared.sig_gen.load(Ordering::Relaxed);
+    while !shared.shutdown.load(Ordering::Relaxed) {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(p) => {
+                enqueue(&mut pending, p, debounce, shared);
+                while let Ok(p) = rx.try_recv() {
+                    enqueue(&mut pending, p, debounce, shared);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        let gen = shared.sig_gen.load(Ordering::Relaxed);
+        if gen != seen_gen {
+            seen_gen = gen;
+            match agent.reload_signatures() {
+                Ok(v) => log::info(&format!(
+                    "real-time engine reloaded signatures v{}",
+                    v.unwrap_or(0)
+                )),
+                Err(e) => log::error(&format!(
+                    "real-time reload failed (previous signatures stay active): {e}"
+                )),
+            }
+        }
+        if shared.paused() {
+            pending.clear(); // events during a pause are not scanned
+            continue;
+        }
+        if agent.engine().is_none() {
+            // Signatures may have been installed by ssctl since start.
+            let _ = agent.reload_signatures();
+            if agent.engine().is_none() {
+                pending.clear();
+                continue;
+            }
+        }
+        process_due(&agent, &mut pending, shared);
+    }
+    drop(watcher);
+}
+
+/// Scan every pending file whose debounce period has elapsed.
+fn process_due(agent: &Agent, pending: &mut HashMap<PathBuf, Pending>, shared: &Shared) {
+    let now = Instant::now();
+    let due: Vec<PathBuf> = pending
+        .iter()
+        .filter(|(_, v)| v.due <= now)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for path in due {
+        let Some(entry) = pending.remove(&path) else {
+            continue;
+        };
+        match agent.scan_file_realtime(&path, ActionPolicy::Auto) {
+            Ok(Some(t)) => {
+                shared.scanned.fetch_add(1, Ordering::Relaxed);
+                shared.threats.fetch_add(1, Ordering::Relaxed);
+                let what = format!(
+                    "{} [{}] {} -> {}",
+                    t.verdict.name.as_deref().unwrap_or("?"),
+                    t.verdict.level.key(),
+                    path.display(),
+                    t.action.key()
+                );
+                log::warn(&format!("real-time: {what}"));
+                *lock(&shared.last_threat) = Some(what);
+            }
+            Ok(None) => {
+                shared.scanned.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(AgentError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(AgentError::Io(e)) if entry.tries < 20 => {
+                // Still being written / locked: try again shortly.
+                let _ = e;
+                pending.insert(
+                    path,
+                    Pending {
+                        due: Instant::now() + Duration::from_secs(2),
+                        tries: entry.tries + 1,
+                    },
+                );
+            }
+            Err(e) => log::warn(&format!(
+                "real-time: could not scan {}: {e}",
+                path.display()
+            )),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Maintenance: schedules, updates, status snapshot
+// ---------------------------------------------------------------------------
+
+fn refresh_snapshot(agent: &Agent, shared: &Shared) {
+    let us = agent.update_status().unwrap_or_default();
+    let info = agent.signature_info();
+    let schedules = agent
+        .store()
+        .schedules()
+        .map_or(0, |v| v.iter().filter(|s| s.enabled).count());
+    *lock(&shared.snapshot) = Snapshot {
+        signature_version: info.map(|i| i.0),
+        signature_published_at: info.map(|i| i.1),
+        signatures_stale: agent.signatures_stale(),
+        update_source: us.source,
+        update_last_check: us.last_check,
+        update_last_error: us.last_error,
+        schedules,
+    };
+}
+
+fn update_interval(agent: &Agent) -> Duration {
+    let hours = agent
+        .store()
+        .get_setting("update.interval_hours")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|h| (1..=168).contains(h))
+        .unwrap_or(4);
+    Duration::from_secs(hours * 3600)
+}
+
+fn do_update(agent: &mut Agent, shared: &Shared) {
+    if agent.update_status().ok().and_then(|s| s.source).is_none() {
+        return;
+    }
+    match agent.update(None) {
+        Ok(ss_update::Outcome::Installed {
+            from,
+            to,
+            via_delta,
+            downloaded,
+            ..
+        }) => {
+            shared.sig_gen.fetch_add(1, Ordering::SeqCst);
+            log::info(&format!(
+                "signatures updated v{} -> v{to} ({} B, {})",
+                from.unwrap_or(0),
+                downloaded,
+                if via_delta { "delta" } else { "full" }
+            ));
+        }
+        Ok(ss_update::Outcome::UpToDate { version }) => {
+            log::info(&format!("signatures up to date (v{version})"));
+        }
+        Err(e) => log::warn(&format!("signature update failed: {e}")),
+    }
+}
+
+fn run_scan(agent: &mut Agent, shared: &Shared, full: Option<bool>) {
+    shared.scan_running.store(true, Ordering::SeqCst);
+    shared.scan_cancel.store(false, Ordering::SeqCst);
+    let result = match full {
+        None => agent
+            .run_due_schedules(&shared.scan_cancel)
+            .map(|v| v.into_iter().collect::<Vec<_>>()),
+        Some(full) => {
+            let targets = if full {
+                ss_agent::targets::full_scan()
+            } else {
+                ss_agent::targets::quick_scan()
+            };
+            let opts = ss_agent::ScanOptions {
+                kind: ss_store::ScanKind::Scheduled,
+                ..ss_agent::ScanOptions::default()
+            };
+            agent
+                .scan(&targets, &opts, &shared.scan_cancel, &mut |_| {})
+                .map(|r| vec![r])
+        }
+    };
+    match result {
+        Ok(reports) => {
+            for r in reports {
+                log::info(&format!(
+                    "scan {} finished: {} files, {} threats{}",
+                    r.scan_id,
+                    r.stats.files_scanned,
+                    r.threats.len(),
+                    if r.cancelled { " (cancelled)" } else { "" }
+                ));
+            }
+        }
+        Err(e) => log::warn(&format!("scan failed: {e}")),
+    }
+    shared.scan_running.store(false, Ordering::SeqCst);
+}
+
+fn maintenance(mut agent: Agent, cfg: &Config, rx: &mpsc::Receiver<MaintCmd>, shared: &Shared) {
+    let mut next_update = Instant::now() + cfg.first_update_delay;
+    let mut next_schedule = Instant::now();
+    let mut seen_gen = shared.sig_gen.load(Ordering::Relaxed);
+    refresh_snapshot(&agent, shared);
+    while !shared.shutdown.load(Ordering::Relaxed) {
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(MaintCmd::Update) => do_update(&mut agent, shared),
+            Ok(MaintCmd::Reload) => match agent.reload_signatures() {
+                Ok(v) => {
+                    shared.sig_gen.fetch_add(1, Ordering::SeqCst);
+                    log::info(&format!("signatures reloaded (v{})", v.unwrap_or(0)));
+                }
+                Err(e) => log::error(&format!("reload failed: {e}")),
+            },
+            Ok(MaintCmd::Scan { full }) => run_scan(&mut agent, shared, Some(full)),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        let gen = shared.sig_gen.load(Ordering::Relaxed);
+        if gen != seen_gen {
+            seen_gen = gen;
+            let _ = agent.reload_signatures();
+        }
+        if Instant::now() >= next_schedule {
+            next_schedule = Instant::now() + cfg.schedule_poll;
+            if agent.engine().is_some() {
+                run_scan(&mut agent, shared, None);
+            }
+        }
+        if Instant::now() >= next_update {
+            next_update = Instant::now() + update_interval(&agent);
+            do_update(&mut agent, shared);
+        }
+        refresh_snapshot(&agent, shared);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Control channel
+// ---------------------------------------------------------------------------
+
+fn handle(req: &Request, tx: &mpsc::Sender<MaintCmd>, shared: &Shared) -> Response {
+    match *req {
+        Request::Status => Response {
+            ok: true,
+            message: None,
+            status: Some(shared.status()),
+        },
+        Request::Pause { minutes } => {
+            if !(1..=1440).contains(&minutes) {
+                return Response::err("minutes must be between 1 and 1440");
+            }
+            let until = ss_store::now() + i64::from(minutes) * 60;
+            shared.paused_until.store(until, Ordering::SeqCst);
+            log::warn(&format!("real-time protection paused for {minutes} min"));
+            Response::ok(format!(
+                "real-time protection paused for {minutes} minute(s); it resumes automatically"
+            ))
+        }
+        Request::Resume => {
+            shared.paused_until.store(0, Ordering::SeqCst);
+            log::info("real-time protection resumed");
+            Response::ok("real-time protection resumed")
+        }
+        Request::Reload => send(tx, MaintCmd::Reload, "signature reload queued"),
+        Request::Update => send(tx, MaintCmd::Update, "update check queued"),
+        Request::ScanNow { full } => {
+            if shared.scan_running.load(Ordering::SeqCst) {
+                Response::err("a scan is already running")
+            } else {
+                send(
+                    tx,
+                    MaintCmd::Scan { full },
+                    if full {
+                        "full scan queued"
+                    } else {
+                        "quick scan queued"
+                    },
+                )
+            }
+        }
+    }
+}
+
+fn send(tx: &mpsc::Sender<MaintCmd>, cmd: MaintCmd, msg: &str) -> Response {
+    if tx.send(cmd).is_ok() {
+        Response::ok(msg)
+    } else {
+        Response::err("service is shutting down")
+    }
+}
+
+fn ipc_loop(mut server: Server, tx: &mpsc::Sender<MaintCmd>, shared: &Shared) {
+    while !shared.shutdown.load(Ordering::Relaxed) {
+        let mut stream = match server.accept() {
+            Ok(s) => s,
+            Err(e) => {
+                if !shared.shutdown.load(Ordering::Relaxed) {
+                    log::warn(&format!("control channel accept failed: {e}"));
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                continue;
+            }
+        };
+        if shared.shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+        #[cfg(unix)]
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let resp = match ss_ipc::read_message::<Request>(&mut stream) {
+            Ok(req) => handle(&req, tx, shared),
+            Err(e) => Response::err(format!("bad request: {e}")),
+        };
+        let _ = ss_ipc::write_message(&mut stream, &resp);
+    }
+}

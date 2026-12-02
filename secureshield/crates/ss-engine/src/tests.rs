@@ -279,6 +279,50 @@ fn members_with_unsafe_names_are_still_scanned() {
 }
 
 #[test]
+fn oversized_zip_directory_is_rejected_before_parsing() {
+    // Forge an EOCD claiming 60 000 entries (limit 10 000) on a tiny archive.
+    let mut z = zip_of(&[("a.txt", b"a")]);
+    let n = z.len();
+    let eocd = n - 22;
+    assert_eq!(&z[eocd..eocd + 4], &[0x50, 0x4b, 0x05, 0x06]);
+    z[eocd + 10..eocd + 12].copy_from_slice(&60_000u16.to_le_bytes());
+    assert_eq!(
+        zip_directory_size(&z),
+        Some((
+            60_000,
+            u64::from(u32::from_le_bytes(
+                z[eocd + 12..eocd + 16].try_into().unwrap()
+            ))
+        ))
+    );
+    let out = engine().scanner().scan_bytes("big.zip", &z);
+    assert!(out.skipped.contains(&SkipReason::ArchiveLimit));
+    assert_eq!(
+        out.verdict.name.as_deref(),
+        Some("Heur.ZipOversizedDirectory")
+    );
+    // A normal archive is unaffected.
+    assert_eq!(
+        zip_directory_size(&zip_of(&[("a", b"1"), ("b", b"2")])).map(|x| x.0),
+        Some(2)
+    );
+}
+
+#[test]
+fn scan_open_matches_scan_file() {
+    let dir = std::env::temp_dir().join(format!("ss-engine-open-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("e.com");
+    std::fs::write(&path, eicar()).unwrap();
+    let eng = engine();
+    let mut file = std::fs::File::open(&path).unwrap();
+    let via_open = eng.scanner().scan_open("e.com", &mut file).unwrap();
+    let via_path = eng.scanner().scan_file(&path).unwrap();
+    assert_eq!(via_open.verdict, via_path.verdict);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn engine_is_send_and_sync() {
     fn assert_sync<T: Send + Sync>() {}
     assert_sync::<Engine>();

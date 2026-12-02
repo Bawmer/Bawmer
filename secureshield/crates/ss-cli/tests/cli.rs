@@ -36,6 +36,7 @@ fn eicar() -> Vec<u8> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one end-to-end workflow, kept in order
 fn full_cli_workflow() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
@@ -117,4 +118,108 @@ fn full_cli_workflow() {
     let hist = ok(&ssctl(&data, &["history"]));
     assert_eq!(hist.lines().count(), 1 + 3);
     assert!(ok(&ssctl(&data, &["exclude", "list"])).contains("hash"));
+
+    // Publisher: build v2, publish v1+v2 into a repository; client updates from it.
+    let repo = tmp.path().join("repo");
+    let bundle2 = tmp.path().join("v2.ssdb");
+    ok(&ssctl(
+        &data,
+        &[
+            "sigdb",
+            "build",
+            "--rules",
+            &format!("{ROOT}/signatures/baseline.yar"),
+            "--hashes",
+            &format!("{ROOT}/signatures/hashes.json"),
+            "--version",
+            "2",
+            "--key",
+            &s(&keys.join("signing.key")),
+            "--out",
+            &s(&bundle2),
+        ],
+    ));
+    ok(&ssctl(
+        &data,
+        &[
+            "sigdb",
+            "publish",
+            "--repo",
+            &s(&repo),
+            "--bundle",
+            &s(&bundle),
+            "--key",
+            &s(&keys.join("signing.key")),
+        ],
+    ));
+    assert!(ok(&ssctl(
+        &data,
+        &[
+            "sigdb",
+            "publish",
+            "--repo",
+            &s(&repo),
+            "--bundle",
+            &s(&bundle2),
+            "--key",
+            &s(&keys.join("signing.key"))
+        ]
+    ))
+    .contains("1 delta"));
+    ok(&ssctl(
+        &data,
+        &["update", "--set-source", &s(&repo), "--set-interval", "6"],
+    ));
+    let up = ok(&ssctl(&data, &["update"]));
+    assert!(up.contains("v1 -> v2") && up.contains("delta"), "{up}");
+    assert!(ok(&ssctl(&data, &["update"])).contains("up to date (v2)"));
+    assert_eq!(
+        ssctl(&data, &["update", "--set-interval", "0"])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // Schedules.
+    assert!(ok(&ssctl(
+        &data,
+        &["schedule", "add", "--every", "wed", "--at", "09:30"]
+    ))
+    .contains("every wed at 09:30"));
+    ok(&ssctl(
+        &data,
+        &[
+            "schedule", "add", "--every", "daily", "--at", "23:05", "--full",
+        ],
+    ));
+    let list = ok(&ssctl(&data, &["schedule", "list"]));
+    assert!(
+        list.contains("quick wed   09:30") && list.contains("full  daily 23:05"),
+        "{list}"
+    );
+    assert_eq!(
+        ssctl(
+            &data,
+            &["schedule", "add", "--every", "someday", "--at", "09:30"]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        ssctl(
+            &data,
+            &["schedule", "add", "--every", "mon", "--at", "25:00"]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+    ok(&ssctl(&data, &["schedule", "remove", "1"]));
+    assert_eq!(ok(&ssctl(&data, &["schedule", "list"])).lines().count(), 1);
+
+    // No service running: a clear error, exit 2.
+    let o = ssctl(&data, &["service", "status"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("cannot reach the SecureShield service"));
 }

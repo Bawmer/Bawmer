@@ -23,9 +23,9 @@ STAGE="$ROOT/target/installer-stage"
 DIST="$ROOT/dist"
 rm -rf "$STAGE"; mkdir -p "$STAGE" "$DIST"
 
-echo "==> ssctl.exe ($TARGET, release configuration)"
-cargo build --release --locked --target "$TARGET" -p ss-cli --no-default-features
-cp "target/$TARGET/release/ssctl.exe" "$STAGE/"
+echo "==> ssctl.exe + ssd.exe ($TARGET, release configuration)"
+cargo build --release --locked --target "$TARGET" -p ss-cli -p ss-service --no-default-features
+cp "target/$TARGET/release/ssctl.exe" "target/$TARGET/release/ssd.exe" "$STAGE/"
 
 echo "==> host ssctl (release configuration) for signing + verification"
 cargo build --release --locked -p ss-cli --no-default-features
@@ -50,7 +50,7 @@ cp "$HERE/README.txt" "$HERE/LICENSE.txt" "$STAGE/"
   echo
   echo "Bundled native code: SQLite (public domain), zstd (BSD-3-Clause)."
   echo
-  cargo tree --locked -p ss-cli --no-default-features --target "$TARGET" -e normal,build \
+  cargo tree --locked -p ss-cli -p ss-service --no-default-features --target "$TARGET" -e normal,build \
       --prefix none --format '{p} | {l}' 2>/dev/null \
     | sed 's/ (proc-macro)//; s/ (\*)//; s/ ([^)]*)//' | grep -v '^ss-' | sort -u
 } | sed 's/$/\r/' > "$STAGE/THIRD-PARTY-NOTICES.txt"

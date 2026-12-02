@@ -17,6 +17,7 @@
 //! on the calling thread, engine work runs on a rayon pool (one YARA scanner
 //! per worker split).
 
+pub mod schedule;
 pub mod targets;
 
 use ed25519_dalek::VerifyingKey;
@@ -32,7 +33,44 @@ use ss_store::{
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+
+/// Default data directory: `%ProgramData%\SecureShield` on Windows,
+/// `$XDG_DATA_HOME/secureshield` (or `~/.local/share/secureshield`) elsewhere.
+pub fn default_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        std::env::var_os("ProgramData")
+            .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
+            .join("SecureShield")
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .unwrap_or_else(|| PathBuf::from("/var/lib"))
+            .join("secureshield")
+    }
+}
+
+/// Signatures older than this are reported as stale (7 days).
+pub const STALE_SIGNATURES_SECS: u64 = 7 * 86_400;
+
+/// Update bookkeeping persisted in the settings table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateStatus {
+    /// Configured source (`update.source`).
+    pub source: Option<String>,
+    /// Last attempt (Unix seconds).
+    pub last_check: Option<i64>,
+    /// Last successful check (Unix seconds).
+    pub last_success: Option<i64>,
+    /// Error of the last attempt, if it failed.
+    pub last_error: Option<String>,
+    /// Highest manifest version accepted (replay protection).
+    pub manifest_version: Option<u64>,
+}
 
 /// Release signing keys pinned into the binary (hex Ed25519 public keys).
 /// Only these are trusted by release builds (`--no-default-features`);
@@ -69,6 +107,9 @@ pub enum AgentError {
     /// Insecure permissions on a security-relevant file.
     #[error("refusing insecure configuration: {0}")]
     Insecure(String),
+    /// Signature update.
+    #[error(transparent)]
+    Update(#[from] ss_update::UpdateError),
     /// Thread pool.
     #[error("thread pool: {0}")]
     Pool(String),
@@ -265,39 +306,13 @@ fn check_not_writable_by_others(_p: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Opaque change stamp for the verdict cache.
+/// Whether the verdict cache is enabled by default.
 ///
-/// mtime alone is user-settable (`touch -r`), which let a file be swapped for
-/// malware with the same size and timestamp and still hit the cache (audit
-/// 2026-12-01). On Unix the stamp adds ctime, which only the kernel sets, plus
-/// device and inode (detects replacement by rename). Windows has no such field
-/// in std, so the cache is off by default there until the Phase 2 service keys
-/// it on NTFS file ID + USN.
-fn change_stamp(meta: &std::fs::Metadata) -> String {
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        format!(
-            "{mtime}:{}.{}:{}:{}",
-            meta.ctime(),
-            meta.ctime_nsec(),
-            meta.dev(),
-            meta.ino()
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        format!("{mtime}")
-    }
-}
-
-/// Whether the verdict cache is trustworthy on this platform (see [`change_stamp`]).
-pub const CACHE_TRUSTED_BY_DEFAULT: bool = cfg!(unix);
+/// The cache key is a change stamp from `ss_platform::stamp` (Unix: ctime +
+/// device + inode; Windows: file ID + USN), which an unprivileged user cannot
+/// forge (audit A-01). Files without a trustworthy stamp (e.g. volumes without
+/// a change journal) are never cached, so the cache is safe to enable everywhere.
+pub const CACHE_TRUSTED_BY_DEFAULT: bool = true;
 
 /// Roots where files are never quarantined automatically: a bad or malicious
 /// signature must not be able to delete operating-system files. Detections
@@ -328,6 +343,19 @@ pub fn protected_roots() -> Vec<PathBuf> {
         .map(PathBuf::from)
         .collect()
     }
+}
+
+/// Scan `path` through a verified handle (audit P2-1): links, junctions and
+/// redirected parents are refused instead of followed.
+fn scan_secure(sc: &mut ss_engine::EngineScanner<'_>, path: &Path) -> std::io::Result<ScanOutcome> {
+    let location = ss_platform::securefile::canonical_location(path)?;
+    let mut f =
+        ss_platform::securefile::SecureFile::open(&location, ss_platform::securefile::Access::Read)
+            .map_err(|e| match e {
+                ss_platform::PlatformError::Io(io) => io,
+                other => std::io::Error::other(other.to_string()),
+            })?;
+    sc.scan_open(&path.to_string_lossy(), f.file())
 }
 
 /// Normalise a path for exclusion matching and the cache key.
@@ -361,7 +389,7 @@ struct Job {
     path: PathBuf,
     key: String,
     size: u64,
-    stamp: String,
+    stamp: Option<String>,
 }
 
 impl Agent {
@@ -535,11 +563,16 @@ impl Agent {
                     continue;
                 };
                 let key = normalize(entry.path()).to_string_lossy().into_owned();
+                let stamp = if opts.use_cache {
+                    ss_platform::stamp::path_stamp(entry.path(), &meta)
+                } else {
+                    None
+                };
                 batch.push(Job {
                     path: entry.into_path(),
                     key,
                     size: meta.len(),
-                    stamp: change_stamp(&meta),
+                    stamp,
                 });
                 if batch.len() >= BATCH {
                     self.run_batch(&pool, &mut batch, opts, &excl, &mut report, progress)?;
@@ -576,10 +609,10 @@ impl Agent {
         // Layer 1: verdict cache (main thread, indexed lookups).
         let mut todo = Vec::with_capacity(batch.len());
         for job in batch.drain(..) {
-            if opts.use_cache {
-                if let Some(hit) =
-                    self.store
-                        .cache_get(&job.key, job.size, &job.stamp, sig_version)?
+            if let (true, Some(stamp)) = (opts.use_cache, job.stamp.as_deref()) {
+                if let Some(hit) = self
+                    .store
+                    .cache_get(&job.key, job.size, stamp, sig_version)?
                 {
                     if !excl.hashes.contains(&hit.sha256) && hit.level < ThreatLevel::Pup {
                         report.cache_hits += 1;
@@ -601,7 +634,7 @@ impl Agent {
                 .map_init(
                     || engine.scanner(),
                     |sc, job| {
-                        let r = sc.scan_file(&job.path);
+                        let r = scan_secure(sc, &job.path);
                         (job, r)
                     },
                 )
@@ -628,8 +661,13 @@ impl Agent {
             let sha = out.sha256_hex();
             let excluded_hash = excl.hashes.contains(&sha);
             if out.is_threat() && !excluded_hash {
-                self.handle_threat(&job, &out, opts, report)?;
-            } else if !out.skipped.contains(&SkipReason::Timeout) {
+                let record =
+                    self.handle_threat(&job.path, &out, opts.policy, Some(report.scan_id))?;
+                report.threats.push(record);
+            } else if let (false, Some(stamp)) = (
+                out.skipped.contains(&SkipReason::Timeout),
+                job.stamp.clone(),
+            ) {
                 let level = if excluded_hash {
                     ThreatLevel::Clean
                 } else {
@@ -638,7 +676,7 @@ impl Agent {
                 cache_rows.push(CacheEntry {
                     path: job.key.clone(),
                     size: job.size,
-                    stamp: job.stamp.clone(),
+                    stamp,
                     sig_version,
                     sha256: sha,
                     level,
@@ -657,11 +695,11 @@ impl Agent {
 
     fn handle_threat(
         &self,
-        job: &Job,
+        path: &Path,
         out: &ScanOutcome,
-        opts: &ScanOptions,
-        report: &mut ScanReport,
-    ) -> Result<()> {
+        policy: ActionPolicy,
+        scan_id: Option<i64>,
+    ) -> Result<ThreatRecord> {
         let v = &out.verdict;
         let sha = out.sha256_hex();
         let inner = out
@@ -671,7 +709,7 @@ impl Agent {
             .and_then(|f| f.inner_path.clone());
         let name = v.name.clone().unwrap_or_else(|| "Unnamed".into());
         let mut record = ThreatRecord {
-            path: job.path.clone(),
+            path: path.to_path_buf(),
             inner_path: inner.clone(),
             sha256: sha.clone(),
             verdict: v.clone(),
@@ -680,15 +718,15 @@ impl Agent {
             error: None,
         };
         let protected = {
-            let p = normalize(&job.path);
+            let p = normalize(path);
             protected_roots().iter().any(|r| p.starts_with(r))
         };
-        if opts.policy == ActionPolicy::Auto && v.level.auto_quarantine() && protected {
+        if policy == ActionPolicy::Auto && v.level.auto_quarantine() && protected {
             record.error = Some(
                 "protected system location — not quarantined automatically; review manually".into(),
             );
-        } else if opts.policy == ActionPolicy::Auto && v.level.auto_quarantine() {
-            match self.quarantine_file(&job.path, Some(&sha), &name, v) {
+        } else if policy == ActionPolicy::Auto && v.level.auto_quarantine() {
+            match self.quarantine_file(path, Some(&sha), &name, v) {
                 Ok(id) => {
                     record.action = ThreatAction::Quarantined;
                     record.quarantine_id = Some(id);
@@ -701,9 +739,9 @@ impl Agent {
         }
         self.store.record_threat(&ThreatEvent {
             id: 0,
-            scan_id: Some(report.scan_id),
+            scan_id,
             ts: now(),
-            path: job.path.to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
             inner_path: inner,
             sha256: sha,
             detection_name: name,
@@ -712,8 +750,221 @@ impl Agent {
             confidence: v.confidence,
             action: record.action.key().into(),
         })?;
-        report.threats.push(record);
+        Ok(record)
+    }
+
+    // ---- real-time ---------------------------------------------------------
+
+    /// Scan one file for real-time protection: exclusions, verdict cache,
+    /// engine, then the usual action policy. Returns the detection, if any.
+    /// The threat event is recorded without a scan id.
+    ///
+    /// # Errors
+    /// [`SigDbError::NotInstalled`], database errors. I/O errors opening the
+    /// file (vanished, locked, link) are returned so the caller can retry.
+    pub fn scan_file_realtime(
+        &self,
+        path: &Path,
+        policy: ActionPolicy,
+    ) -> Result<Option<ThreatRecord>> {
+        let engine = self.engine.as_ref().ok_or(SigDbError::NotInstalled)?;
+        let excl = self.load_exclusions()?;
+        let key_path = normalize(path);
+        if excl.excludes_path(&key_path) || targets::is_pseudo_fs(path) {
+            return Ok(None);
+        }
+        let meta = std::fs::symlink_metadata(path)?;
+        if !meta.file_type().is_file() {
+            return Ok(None);
+        }
+        let key = key_path.to_string_lossy().into_owned();
+        let stamp = ss_platform::stamp::path_stamp(path, &meta);
+        let sig_version = engine.sig_version();
+        if let Some(st) = stamp.as_deref() {
+            if let Some(hit) = self.store.cache_get(&key, meta.len(), st, sig_version)? {
+                if !excl.hashes.contains(&hit.sha256) && hit.level < ThreatLevel::Pup {
+                    return Ok(None);
+                }
+            }
+        }
+        let out = scan_secure(&mut engine.scanner(), path)?;
+        let sha = out.sha256_hex();
+        if out.is_threat() && !excl.hashes.contains(&sha) {
+            return self.handle_threat(path, &out, policy, None).map(Some);
+        }
+        if let (Some(stamp), false) = (stamp, out.skipped.contains(&SkipReason::Timeout)) {
+            let level = if excl.hashes.contains(&sha) {
+                ThreatLevel::Clean
+            } else {
+                out.verdict.level
+            };
+            self.store.cache_put_many(&[CacheEntry {
+                path: key,
+                size: meta.len(),
+                stamp,
+                sig_version,
+                sha256: sha,
+                level,
+            }])?;
+        }
+        Ok(None)
+    }
+
+    /// Reload signatures from disk (after an update or an install by another
+    /// process). Returns the active version.
+    ///
+    /// # Errors
+    /// Verification or compile errors; the previous engine stays active.
+    pub fn reload_signatures(&mut self) -> Result<Option<u64>> {
+        match self.sigs.load_current() {
+            Ok(b) => {
+                if self.engine.as_ref().map(Engine::sig_version) != Some(b.version) {
+                    self.engine = Some(Engine::from_bundle(&b, self.limits)?);
+                }
+                Ok(Some(b.version))
+            }
+            Err(SigDbError::NotInstalled) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    // ---- updates -------------------------------------------------------------
+
+    /// Check `location` (or the configured `update.source`) and install a newer
+    /// signature bundle if one is published.
+    ///
+    /// # Errors
+    /// No source configured, or any verification/transport/installation error
+    /// (also recorded as `update.last_error`). The active bundle is unchanged on error.
+    pub fn update(&mut self, location: Option<&str>) -> Result<ss_update::Outcome> {
+        let status = self.update_status()?;
+        let Some(loc) = location.map(str::to_owned).or(status.source) else {
+            return Err(AgentError::Update(ss_update::UpdateError::Fetch(
+                "update source".into(),
+                "not configured (ssctl update --set-source <url|dir>)".into(),
+            )));
+        };
+        let now_s = now();
+        self.store
+            .set_setting("update.last_check", &now_s.to_string())?;
+        let source = ss_update::source_from(&loc);
+        let res = ss_update::update(
+            source.as_ref(),
+            &self.sigs,
+            status.manifest_version,
+            u64::try_from(now_s).unwrap_or(0),
+            Engine::validate,
+        );
+        match res {
+            Ok((outcome, manifest_version)) => {
+                self.store
+                    .set_setting("update.manifest_version", &manifest_version.to_string())?;
+                self.store
+                    .set_setting("update.last_success", &now_s.to_string())?;
+                self.store.set_setting("update.last_error", "null")?;
+                if let ss_update::Outcome::Installed { to, .. } = &outcome {
+                    let b = self.sigs.load_current()?;
+                    self.engine = Some(Engine::from_bundle(&b, self.limits)?);
+                    self.store
+                        .record_signature(*to, b.published_at, &b.sha256, "install")?;
+                }
+                Ok(outcome)
+            }
+            Err(e) => {
+                let msg =
+                    serde_json::to_string(&e.to_string()).unwrap_or_else(|_| "\"error\"".into());
+                self.store.set_setting("update.last_error", &msg)?;
+                self.store
+                    .audit("updater", "update.failed", &e.to_string())?;
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Persist the update source.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn set_update_source(&self, location: &str) -> Result<()> {
+        let v = serde_json::to_string(location).unwrap_or_default();
+        self.store.set_setting("update.source", &v)?;
+        self.store.audit("user", "update.source", location)?;
         Ok(())
+    }
+
+    /// Update bookkeeping.
+    ///
+    /// # Errors
+    /// Database errors.
+    pub fn update_status(&self) -> Result<UpdateStatus> {
+        let num = |k: &str| -> Result<Option<i64>> {
+            Ok(self.store.get_setting(k)?.and_then(|v| v.parse().ok()))
+        };
+        let text = |k: &str| -> Result<Option<String>> {
+            Ok(self
+                .store
+                .get_setting(k)?
+                .and_then(|v| serde_json::from_str::<Option<String>>(&v).ok().flatten()))
+        };
+        Ok(UpdateStatus {
+            source: text("update.source")?,
+            last_check: num("update.last_check")?,
+            last_success: num("update.last_success")?,
+            last_error: text("update.last_error")?,
+            manifest_version: num("update.manifest_version")?.and_then(|v| u64::try_from(v).ok()),
+        })
+    }
+
+    /// Active bundle `(version, published_at)`, if any.
+    pub fn signature_info(&self) -> Option<(u64, u64)> {
+        self.sigs
+            .load_current()
+            .ok()
+            .map(|b| (b.version, b.published_at))
+    }
+
+    /// Whether the active signatures are older than [`STALE_SIGNATURES_SECS`].
+    pub fn signatures_stale(&self) -> bool {
+        let now_s = u64::try_from(now()).unwrap_or(0);
+        self.signature_info()
+            .is_none_or(|(_, published)| now_s.saturating_sub(published) > STALE_SIGNATURES_SECS)
+    }
+
+    // ---- schedules -----------------------------------------------------------
+
+    /// Run every due schedule (blocking). Returns the reports of the scans run.
+    ///
+    /// # Errors
+    /// Scan or database errors.
+    pub fn run_due_schedules(&mut self, cancel: &AtomicBool) -> Result<Vec<ScanReport>> {
+        let now = schedule::now_local();
+        let due: Vec<_> = self
+            .store
+            .schedules()?
+            .into_iter()
+            .filter(|s| schedule::is_due(s, &now))
+            .collect();
+        let mut reports = Vec::new();
+        for s in due {
+            let targets = if s.kind == "full" {
+                targets::full_scan()
+            } else {
+                targets::quick_scan()
+            };
+            self.store
+                .mark_schedule_run(s.id, now.timestamp().as_second())?;
+            let opts = ScanOptions {
+                kind: ScanKind::Scheduled,
+                ..ScanOptions::default()
+            };
+            reports.push(self.scan(&targets, &opts, cancel, &mut |_| {})?);
+        }
+        Ok(reports)
+    }
+
+    /// Signature store (for the updater).
+    pub fn sigstore(&self) -> &SigStore {
+        &self.sigs
     }
 
     // ---- quarantine --------------------------------------------------------
@@ -762,7 +1013,7 @@ impl Agent {
     /// I/O, engine or vault errors.
     pub fn quarantine_reported(&self, path: &Path) -> Result<Option<String>> {
         let engine = self.engine.as_ref().ok_or(SigDbError::NotInstalled)?;
-        let out = engine.scanner().scan_file(path)?;
+        let out = scan_secure(&mut engine.scanner(), path)?;
         if !out.is_threat() {
             return Ok(None);
         }

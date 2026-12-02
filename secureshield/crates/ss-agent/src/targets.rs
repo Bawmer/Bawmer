@@ -51,6 +51,65 @@ pub fn quick_scan() -> Vec<PathBuf> {
     v
 }
 
+/// Folders watched by real-time protection: where downloads, attachments and
+/// persistence land, for **every** local user profile (the service runs as
+/// SYSTEM/root, not as the logged-in user). Only existing directories.
+pub fn realtime_roots() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    #[cfg(windows)]
+    {
+        let users = std::env::var_os("SystemDrive")
+            .map_or_else(
+                || PathBuf::from(r"C:\"),
+                |d| PathBuf::from(format!("{}\\", d.to_string_lossy())),
+            )
+            .join("Users");
+        if let Ok(rd) = std::fs::read_dir(&users) {
+            for e in rd.flatten() {
+                let home = e.path();
+                for sub in [
+                    "Downloads",
+                    "Desktop",
+                    "Documents",
+                    r"AppData\Local\Temp",
+                    r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup",
+                ] {
+                    v.push(home.join(sub));
+                }
+            }
+        }
+        v.extend(
+            env_path("ProgramData")
+                .map(|p| p.join(r"Microsoft\Windows\Start Menu\Programs\StartUp")),
+        );
+        v.extend(env_path("SystemRoot").map(|p| p.join("Temp")));
+    }
+    #[cfg(not(windows))]
+    {
+        for base in ["/home", "/Users"] {
+            if let Ok(rd) = std::fs::read_dir(base) {
+                for e in rd.flatten() {
+                    for sub in ["Downloads", "Desktop", ".config/autostart"] {
+                        v.push(e.path().join(sub));
+                    }
+                }
+            }
+        }
+        if let Some(home) = env_path("HOME") {
+            v.push(home.join("Downloads"));
+        }
+        for d in ["/tmp", "/var/tmp", "/dev/shm"] {
+            v.push(PathBuf::from(d));
+        }
+    }
+    v.retain(|p| p.is_dir());
+    v.sort();
+    v.dedup();
+    let all = v.clone();
+    v.retain(|p| !all.iter().any(|q| q != p && p.starts_with(q)));
+    v
+}
+
 /// Roots for a full scan: all fixed drive letters on Windows, `/` elsewhere.
 pub fn full_scan() -> Vec<PathBuf> {
     #[cfg(windows)]

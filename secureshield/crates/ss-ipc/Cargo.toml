@@ -1,0 +1,16 @@
+[package]
+name = "ss-ipc"
+description = "SecureShield service control protocol (newline-delimited JSON over the ss-platform IPC channel)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ss-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

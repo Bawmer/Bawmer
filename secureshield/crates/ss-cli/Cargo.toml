@@ -22,6 +22,9 @@ ss-store.workspace = true
 ss-sigdb.workspace = true
 ss-engine.workspace = true
 ss-agent.workspace = true
+ss-ipc.workspace = true
+ss-platform.workspace = true
+ss-update.workspace = true
 serde_json.workspace = true
 hex.workspace = true
 clap = { version = "4.5", features = ["derive", "env"] }

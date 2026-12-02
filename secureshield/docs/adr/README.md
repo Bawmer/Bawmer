@@ -8,3 +8,5 @@
 | [0005](0005-yara-x.md) | YARA-X as the rule engine | Accepted |
 | [0006](0006-engine-core.md) | Engine core: bundles, pipeline, quarantine, store | Accepted |
 | [0007](0007-windows-installer.md) | Windows x64 installer (preview) | Accepted |
+| [0008](0008-service-realtime.md) | Service, real-time protection, minifilter split | Accepted |
+| [0009](0009-signature-updates.md) | Signature updates (signed expiring manifest, deltas) | Accepted |

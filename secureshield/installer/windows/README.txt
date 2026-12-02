@@ -1,9 +1,19 @@
-SecureShield Premium 0.1 (Preview) - Quick start
+SecureShield Premium 0.2 (Preview) - Quick start
 ================================================
 
-This preview contains the SecureShield scan engine and the `ssctl` command-line
-tool. The dashboard app, real-time protection, firewall and VPN arrive in later
+This preview contains the SecureShield scan engine, the SecureShield Protection
+service (real-time protection, scheduled scans, signature updates) and the
+`ssctl` command-line tool. The dashboard app, firewall and VPN arrive in later
 releases.
+
+Real-time protection
+--------------------
+The "SecureShield Protection" Windows service starts automatically. It watches
+every user's Downloads, Desktop, Documents, Temp and Startup folders, plus
+C:\Windows\Temp. New or changed files are scanned within about a second, and
+dangerous ones are moved to the quarantine. In this preview, protection
+detects a file right after it is written; it does not block the write itself.
+Blocking before a program runs needs a kernel driver, which comes later.
 
 Run as administrator
 --------------------
@@ -14,7 +24,8 @@ The Start-menu shortcuts start elevated automatically. In a terminal, use
 
 Start menu > SecureShield
   Quick Scan             scans Downloads, Desktop, Documents, AppData, Temp, Startup
-  Protection Status      signature version, quarantine, last scan
+  Protection Status      service, real-time protection, signatures, updates
+  Pause Protection (15 min) / Resume Protection
   Quarantine             lists quarantined items
   SecureShield Command Prompt
                          elevated prompt in the install folder
@@ -31,6 +42,13 @@ Common commands (ssctl is on the PATH)
   ssctl history
   ssctl threats --csv > threats.csv
   ssctl status
+  ssctl service status                   real-time protection + service state
+  ssctl service pause --minutes 15       pauses, then resumes automatically
+  ssctl service resume
+  ssctl schedule list                    a weekly quick scan (Sun 12:00) is preset
+  ssctl schedule add --every daily --at 03:00 --full
+  ssctl update --set-source <folder or https URL>   automatic updates (every 4 h)
+  ssctl update                           check for signature updates now
 
 Exit codes: 0 = no threats, 1 = threats found, 2 = error.
 
@@ -53,8 +71,9 @@ Uninstall
 Known limitations of this preview
   * Unsigned installer: SmartScreen shows "Windows protected your PC".
     Choose "More info" > "Run anyway".
-  * On-demand scanning only; no real-time protection yet.
-  * The verdict cache is off on Windows (security audit A-01), so repeat scans
-    re-read every file.
+  * Real-time protection detects files after they are written (user mode). It
+    does not block execution yet; that needs the kernel driver (Phase 2b).
+  * There is no public update server yet. Updates work from a folder or an
+    HTTPS mirror that you set with `ssctl update --set-source`.
   * Detection uses a small demo rule set. It is not a substitute for Microsoft
     Defender, so keep Defender enabled.

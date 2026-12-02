@@ -12,10 +12,10 @@ end-to-end encrypted; server cannot read) · **Opt-in** (only with telemetry con
 
 | Entity | Key fields | Retention | Leaves device |
 |---|---|---|---|
-| **Setting** | key, value_json, updated_at | until changed | E2E (sync, Premium) |
+| **Setting** | key, value_json, updated_at. Keys in use: `update.source`, `update.interval_hours`, `update.last_check`, `update.last_success`, `update.last_error`, `update.manifest_version` | until changed | E2E (sync, Premium) |
 | **Exclusion** | id, kind (path/hash/process/publisher), value, created_at, created_by | until removed | E2E (sync) |
 | **ScanTask** | id, kind (quick/full/custom/scheduled), targets, started_at, finished_at, files_scanned, threats_found, status | 90 days | No |
-| **Schedule** | id, kind, cron, idle_only, low_cpu_only, enabled | until removed | E2E (sync) |
+| **Schedule** | id, kind (quick/full), cadence (daily/weekly), weekday, hour, minute (local time), enabled, created_at, last_run (migration 0003) | until removed | E2E (sync) |
 | **ThreatEvent** | id, ts, path, sha256, detection_name, layer, level, confidence, action (blocked/quarantined/allowed/ignored), process_path | 180 days | sha256 + detection_name: Opt-in |
 | **QuarantineItem** | id, original_path, sha256, size, detection_name, layer, quarantined_at, blob_ref, key_id | until restored/deleted; auto-purge after 30 days (configurable, scheduler in Phase 2) | No (file sample upload: explicit per-file consent only) |
 | **SignatureVersion** | version (monotonic u64), published_at, sha256, applied_at, previous_version | last 2 kept for rollback | No |

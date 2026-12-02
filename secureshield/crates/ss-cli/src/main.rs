@@ -58,6 +58,24 @@ enum Cmd {
         #[arg(long, default_value_t = 20)]
         limit: u32,
     },
+    /// Control the running service (real-time protection, schedules, updates).
+    #[command(subcommand)]
+    Service(ServiceCmd),
+    /// Check for and install signature updates now (without the service).
+    Update {
+        /// Update source for this run (directory, file:// or https:// URL).
+        #[arg(long)]
+        source: Option<String>,
+        /// Save this source for the service's automatic updates and exit.
+        #[arg(long, value_name = "SOURCE")]
+        set_source: Option<String>,
+        /// Automatic update interval in hours (1-168), saved for the service.
+        #[arg(long, value_name = "HOURS")]
+        set_interval: Option<u64>,
+    },
+    /// Scheduled scans (run by the service).
+    #[command(subcommand)]
+    Schedule(ScheduleCmd),
     /// Detection history.
     Threats {
         /// Number of events to show.
@@ -66,6 +84,53 @@ enum Cmd {
         /// Output CSV instead of a table.
         #[arg(long)]
         csv: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Service and real-time protection status.
+    Status,
+    /// Pause real-time protection; it resumes automatically.
+    Pause {
+        /// Minutes (1-1440).
+        #[arg(long, default_value_t = 15)]
+        minutes: u32,
+    },
+    /// Resume real-time protection now.
+    Resume,
+    /// Make the service reload signatures from disk.
+    Reload,
+    /// Ask the service to check for updates now.
+    Update,
+    /// Ask the service to run a scan now (in the background).
+    Scan {
+        /// Full scan instead of quick.
+        #[arg(long)]
+        full: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ScheduleCmd {
+    /// Add a scheduled scan.
+    Add {
+        /// `daily`, or a weekday for weekly scans (`mon` … `sun`).
+        #[arg(long)]
+        every: String,
+        /// Local time, HH:MM.
+        #[arg(long)]
+        at: String,
+        /// Full scan instead of quick.
+        #[arg(long)]
+        full: bool,
+    },
+    /// List schedules with their next run.
+    List,
+    /// Remove a schedule.
+    Remove {
+        /// Schedule id.
+        id: i64,
     },
 }
 
@@ -198,30 +263,35 @@ enum SigdbCmd {
     Rollback,
     /// Installed version and history.
     Status,
-}
-
-fn default_data_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        std::env::var_os("ProgramData")
-            .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
-            .join("SecureShield")
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-            .unwrap_or_else(|| PathBuf::from("/var/lib"))
-            .join("secureshield")
-    }
+    /// Publish a bundle into an update repository (publisher side): writes the
+    /// bundle, deltas from recent versions and a signed, expiring manifest.
+    Publish {
+        /// Repository directory (serve it over HTTPS, or use it as a file source).
+        #[arg(long)]
+        repo: PathBuf,
+        /// Signed bundle from `sigdb build`.
+        #[arg(long)]
+        bundle: PathBuf,
+        /// Secret key file.
+        #[arg(long)]
+        key: PathBuf,
+        /// Days until clients refuse the manifest as stale.
+        #[arg(long, default_value_t = 14)]
+        valid_days: u64,
+        /// Deltas to generate from previous versions.
+        #[arg(long, default_value_t = 3)]
+        deltas: usize,
+    },
 }
 
 type CmdResult = Result<ExitCode, Box<dyn std::error::Error>>;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let data_dir = cli.data_dir.clone().unwrap_or_else(default_data_dir);
+    let data_dir = cli
+        .data_dir
+        .clone()
+        .unwrap_or_else(ss_agent::default_data_dir);
     match run(cli.cmd, &data_dir) {
         Ok(code) => code,
         Err(e) => {
@@ -255,7 +325,235 @@ fn run(cmd: Cmd, data_dir: &Path) -> CmdResult {
         Cmd::Sigdb(s) => sigdb(data_dir, s),
         Cmd::History { limit } => history(&open(data_dir)?, limit),
         Cmd::Threats { limit, csv } => threats(&open(data_dir)?, limit, csv),
+        Cmd::Service(c) => service(data_dir, c),
+        Cmd::Update {
+            source,
+            set_source,
+            set_interval,
+        } => update(
+            data_dir,
+            source.as_deref(),
+            set_source.as_deref(),
+            set_interval,
+        ),
+        Cmd::Schedule(c) => schedule(&open(data_dir)?, c),
     }
+}
+
+fn endpoint(data_dir: &Path) -> ss_platform::ipc::Endpoint {
+    ss_platform::ipc::Endpoint::for_data_dir(data_dir, "default")
+}
+
+/// Tell a running service to reload signatures; silent if none is running.
+fn notify_service_reload(data_dir: &Path) {
+    if ss_ipc::call(&endpoint(data_dir), &ss_ipc::Request::Reload).is_ok() {
+        println!("Running service notified to reload signatures.");
+    }
+}
+
+fn fmt_opt_ts(ts: Option<i64>) -> String {
+    ts.map_or_else(|| "never".into(), fmt_ts)
+}
+
+#[allow(clippy::needless_pass_by_value)] // consumes the parsed subcommand
+fn service(data_dir: &Path, cmd: ServiceCmd) -> CmdResult {
+    use ss_ipc::Request;
+    let req = match cmd {
+        ServiceCmd::Status => Request::Status,
+        ServiceCmd::Pause { minutes } => Request::Pause { minutes },
+        ServiceCmd::Resume => Request::Resume,
+        ServiceCmd::Reload => Request::Reload,
+        ServiceCmd::Update => Request::Update,
+        ServiceCmd::Scan { full } => Request::ScanNow { full },
+    };
+    let resp = ss_ipc::call(&endpoint(data_dir), &req).map_err(|e| {
+        format!("cannot reach the SecureShield service ({e}). Is it running, and is this an elevated (administrator) prompt?")
+    })?;
+    if let Some(st) = resp.status {
+        let rt = &st.realtime;
+        let state = if !rt.enabled {
+            "OFF".to_owned()
+        } else if let Some(until) = rt.paused_until {
+            format!("PAUSED until {}", fmt_ts(until))
+        } else {
+            "on".to_owned()
+        };
+        println!(
+            "service       v{} (pid {}, up {} s)",
+            st.version, st.pid, st.uptime_secs
+        );
+        println!(
+            "real-time     {state} — {} folder(s), {} events, {} scanned, {} threats",
+            rt.watched.len(),
+            rt.events,
+            rt.scanned,
+            rt.threats
+        );
+        if let Some(t) = &rt.last_threat {
+            println!("last threat   {}", safe(t));
+        }
+        match st.signature_version {
+            Some(v) => println!(
+                "signatures    v{v}, published {}{}",
+                fmt_opt_ts(
+                    st.signature_published_at
+                        .and_then(|p| i64::try_from(p).ok())
+                ),
+                if st.signatures_stale {
+                    "  — STALE (older than 7 days)"
+                } else {
+                    ""
+                }
+            ),
+            None => println!("signatures    NOT INSTALLED"),
+        }
+        println!(
+            "updates       source {}; last check {}{}",
+            st.update_source
+                .as_deref()
+                .map_or_else(|| "not configured".into(), safe),
+            fmt_opt_ts(st.update_last_check),
+            st.update_last_error
+                .as_deref()
+                .map(|e| format!("; last error: {}", safe(e)))
+                .unwrap_or_default()
+        );
+        println!(
+            "schedules     {} enabled{}",
+            st.schedules,
+            if st.scan_running {
+                "; a scan is running"
+            } else {
+                ""
+            }
+        );
+        for w in &rt.watched {
+            println!("  watching    {}", safe(w));
+        }
+    } else if let Some(m) = &resp.message {
+        println!("{}", safe(m));
+    }
+    Ok(if resp.ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    })
+}
+
+fn update(
+    data_dir: &Path,
+    source: Option<&str>,
+    set_source: Option<&str>,
+    set_interval: Option<u64>,
+) -> CmdResult {
+    let mut a = open(data_dir)?;
+    if set_source.is_some() || set_interval.is_some() {
+        if let Some(src) = set_source {
+            a.set_update_source(src)?;
+            println!("Update source saved: {}", safe(src));
+        }
+        if let Some(h) = set_interval {
+            if !(1..=168).contains(&h) {
+                return Err("interval must be 1-168 hours".into());
+            }
+            a.store()
+                .set_setting("update.interval_hours", &h.to_string())?;
+            println!("Automatic update interval: every {h} h");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    match a.update(source)? {
+        ss_update::Outcome::UpToDate { version } => {
+            println!("Signatures are up to date (v{version}).");
+        }
+        ss_update::Outcome::Installed {
+            from,
+            to,
+            via_delta,
+            downloaded,
+            ..
+        } => {
+            println!(
+                "Updated signatures v{} -> v{to} ({downloaded} bytes, {}).",
+                from.map_or_else(|| "-".into(), |v| v.to_string()),
+                if via_delta { "delta" } else { "full bundle" }
+            );
+            notify_service_reload(data_dir);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn schedule(a: &Agent, cmd: ScheduleCmd) -> CmdResult {
+    const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    match cmd {
+        ScheduleCmd::Add { every, at, full } => {
+            let (h, m) = at
+                .split_once(':')
+                .and_then(|(h, m)| Some((h.parse::<u8>().ok()?, m.parse::<u8>().ok()?)))
+                .filter(|(h, m)| *h < 24 && *m < 60)
+                .ok_or("--at must be HH:MM (24-hour, local time)")?;
+            let every = every.to_ascii_lowercase();
+            let (cadence, weekday) = if every == "daily" {
+                ("daily", None)
+            } else {
+                let idx = DAYS
+                    .iter()
+                    .position(|d| every.starts_with(d))
+                    .ok_or("--every must be daily or mon..sun")?;
+                ("weekly", Some(u8::try_from(idx).unwrap_or(0)))
+            };
+            let id = a.store().add_schedule(
+                if full { "full" } else { "quick" },
+                cadence,
+                weekday,
+                h,
+                m,
+            )?;
+            println!(
+                "Schedule {id} added: {} scan {} at {h:02}:{m:02} (local time).",
+                if full { "full" } else { "quick" },
+                weekday.map_or("daily".into(), |w| format!(
+                    "every {}",
+                    DAYS[usize::from(w)]
+                ))
+            );
+        }
+        ScheduleCmd::List => {
+            let now = ss_agent::schedule::now_local();
+            let rows = a.store().schedules()?;
+            if rows.is_empty() {
+                println!("No schedules. Add one: ssctl schedule add --every mon --at 09:00");
+            }
+            for r in rows {
+                let when = r.weekday.map_or_else(
+                    || "daily".to_owned(),
+                    |w| DAYS[usize::from(w).min(6)].to_owned(),
+                );
+                let next = ss_agent::schedule::next_occurrence(&r, &now)
+                    .map(|t| {
+                        t.to_zoned(now.time_zone().clone())
+                            .strftime("%Y-%m-%d %H:%M %Z")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                println!(
+                    "{:>3}  {:<5} {:<5} {:02}:{:02}  next {next}  last {}",
+                    r.id,
+                    r.kind,
+                    when,
+                    r.hour,
+                    r.minute,
+                    fmt_opt_ts(r.last_run)
+                );
+            }
+        }
+        ScheduleCmd::Remove { id } => {
+            a.store().remove_schedule(id)?;
+            println!("Schedule {id} removed.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn features(filter: Option<TierArg>) -> ExitCode {
@@ -588,6 +886,7 @@ fn write_secret(path: &Path, contents: &str) -> std::io::Result<()> {
     opts.open(path)?.write_all(contents.as_bytes())
 }
 
+#[allow(clippy::too_many_lines)] // flat dispatcher over the sigdb subcommands
 fn sigdb(data_dir: &Path, cmd: SigdbCmd) -> CmdResult {
     match cmd {
         SigdbCmd::Keygen { out } => {
@@ -671,11 +970,20 @@ fn sigdb(data_dir: &Path, cmd: SigdbCmd) -> CmdResult {
             let v = a.install_signatures(&std::fs::read(file)?)?;
             let (rules, hashes) = a.engine().map_or((0, 0), ss_engine::Engine::counts);
             println!("Signatures v{v} active ({rules} rules, {hashes} hash signatures).");
+            notify_service_reload(data_dir);
         }
         SigdbCmd::Rollback => {
             let mut a = open(data_dir)?;
             println!("Rolled back to signatures v{}.", a.rollback_signatures()?);
+            notify_service_reload(data_dir);
         }
+        SigdbCmd::Publish {
+            repo,
+            bundle,
+            key,
+            valid_days,
+            deltas,
+        } => publish(&repo, &bundle, &key, valid_days, deltas)?,
         SigdbCmd::Status => {
             let a = open(data_dir)?;
             match a.engine() {
@@ -688,6 +996,35 @@ fn sigdb(data_dir: &Path, cmd: SigdbCmd) -> CmdResult {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn publish(
+    repo: &Path,
+    bundle: &Path,
+    key: &Path,
+    valid_days: u64,
+    deltas: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let sk = ss_sigdb::parse_secret_key(&std::fs::read_to_string(key)?)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let m = ss_update::publish(
+        repo,
+        &std::fs::read(bundle)?,
+        &sk,
+        now,
+        valid_days * 86_400,
+        deltas,
+    )?;
+    println!(
+        "Published v{} (manifest {}, {} delta(s)); clients refuse it after {}.",
+        m.latest_version,
+        m.manifest_version,
+        m.deltas.len(),
+        fmt_ts(i64::try_from(m.expires_at).unwrap_or(i64::MAX))
+    );
+    Ok(())
 }
 
 fn history(a: &Agent, limit: u32) -> CmdResult {

@@ -1,0 +1,38 @@
+[package]
+name = "ss-service"
+description = "SecureShield service (ssd): real-time protection, scheduled scans, signature updates, local control channel. Windows service or console daemon."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ssd"
+path = "src/main.rs"
+
+[features]
+default = ["dev-trust-store"]
+dev-trust-store = ["ss-agent/dev-trust-store"]
+
+[dependencies]
+ss-agent.workspace = true
+ss-engine.workspace = true
+ss-ipc.workspace = true
+ss-platform.workspace = true
+ss-store.workspace = true
+ss-update.workspace = true
+notify.workspace = true
+jiff = "0.2"
+ctrlc = "3.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+
+[dev-dependencies]
+tempfile.workspace = true
+ss-sigdb.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

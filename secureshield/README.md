@@ -3,17 +3,18 @@
 All-in-one consumer security suite: antivirus, ransomware shield, firewall, no-logs VPN,
 web/email shield, password vault, breach monitor, cleanup — one dashboard, one subscription.
 
-**Status: Phase 1 complete** — engine core: signed signature bundles, YARA-X + hash +
-heuristic scanning with archive recursion, encrypted quarantine, SQLite history, `ssctl`.
+**Status: Phase 2 complete** — Windows service with real-time protection (user-mode, post-write),
+scheduled scans, signed delta updates, and the audit's Phase 2 hardening (handle-based file
+operations, DPAPI, protected IPC, expiring update manifests). Kernel minifilter: Phase 2b.
 See [`docs/roadmap.md`](docs/roadmap.md).
 
 Decisions taken: **Windows first** (Android second) · **Free + Premium subscription** with
 30-day trial · **local-only MVP backend** (docker compose, mock gateways).
 
 ## Windows installer
-[`release/SecureShield-Setup-0.1.0-x64.exe`](release/SecureShield-Setup-0.1.0-x64.exe) (preview, ~6 MB, Windows 10/11 x64, unsigned):
-CLI engine + signed baseline signatures, data locked to Administrators, PATH, Start-menu
-shortcuts and an uninstaller. Silent: `/S`; silent uninstall keeps data.
+[`release/SecureShield-Setup-0.2.0-x64.exe`](release/SecureShield-Setup-0.2.0-x64.exe) (preview, ~13 MB, Windows 10/11 x64, unsigned):
+protection service (real-time, schedules, updates) + CLI + signed signatures v2, data locked to
+Administrators, PATH, Start-menu shortcuts and an uninstaller. Silent: `/S`; silent uninstall keeps data.
 Build: `SS_SIGNING_KEY=<release key> installer/windows/build.sh` (needs `mingw-w64`, `nsis`,
 and the rustup target `x86_64-pc-windows-gnu`). Design: [ADR-0007](docs/adr/0007-windows-installer.md).
 
@@ -24,7 +25,11 @@ crates/ss-sigdb       signed signature bundles (Ed25519 + zstd), atomic install,
 crates/ss-engine      scan pipeline: hash signatures, YARA-X, heuristics, ZIP recursion with bomb guards
 crates/ss-store       SQLite: scans, threats, quarantine index, exclusions, signature history, verdict cache
 crates/ss-quarantine  encrypted vault (XChaCha20-Poly1305 STREAM), verified restore
-crates/ss-agent       orchestration shared by ssctl and the Phase 2 Windows service
+crates/ss-platform    OS boundary (only crate with unsafe): DPAPI, handle-based file ops, change stamps, protected IPC
+crates/ss-update      signed expiring update manifests, zstd deltas, file/HTTPS sources, publisher
+crates/ss-agent       orchestration: scans, real-time single-file path, schedules, updates
+crates/ss-ipc         service control protocol
+crates/ss-service     `ssd`: Windows service / daemon (real-time protection, schedules, updates)
 crates/ss-cli         `ssctl` CLI
 signatures/           baseline YARA rules + hash list (demo content, not a production feed)
 scripts/              demo.sh (end-to-end walkthrough), bench.py (throughput benchmark)
@@ -39,7 +44,7 @@ in [ADR-0001](docs/adr/0001-architecture.md) and are created in the phase that f
 ## Build & run
 Requires Rust stable (≥ 1.89) and Node 22 (design tooling only).
 ```bash
-cargo test --workspace                  # 83 unit + integration tests
+cargo test --workspace                  # 123 unit + integration tests
 cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/demo.sh                       # keygen → sign → install → scan EICAR → quarantine → restore
 python3 scripts/bench.py                # 20k-file / ~1 GB throughput benchmark
@@ -59,6 +64,11 @@ ssctl quarantine list | restore <id> [--to P] [--exclude] | delete <id> | add <p
 ssctl exclude add path|hash <value> | list | remove <id>
 ssctl history | threats [--csv] | status | sigdb status | sigdb rollback
 ssctl features [free|premium] | pipeline
+ssctl service status | pause [--minutes N] | resume | reload | update | scan [--full]
+ssctl schedule add --every daily|mon..sun --at HH:MM [--full] | list | remove <id>
+ssctl update [--source S] | --set-source S | --set-interval HOURS
+ssctl sigdb publish --repo DIR --bundle F --key K [--valid-days 14] [--deltas 3]
+ssd run [--data-dir D]                               # service in console mode (dev/Linux)
 ```
 
 ### Design tooling
@@ -74,8 +84,8 @@ cargo-deny (licences, advisories, sources) · CycloneDX SBOM · line coverage (c
 design-token drift + contrast.
 
 ## Security
-Latest audit: [`docs/security-audit-2026-12-01.md`](docs/security-audit-2026-12-01.md) — 16 findings fixed, 8 Phase 2 design requirements open.
-Release builds: `cargo build --release --no-default-features` (compiles out the development trust store).
+Latest audit: [`docs/security-audit-2026-12-01.md`](docs/security-audit-2026-12-01.md) — 16 findings fixed; Phase 2 requirements P2-1…P2-7 fixed, P2-8 open.
+Release builds: `cargo build --release -p ss-cli -p ss-service --no-default-features` (compiles out the development trust store).
 
 ## Principles
 - Protection never drops below Free — an expired license degrades, it never disables AV.

@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_cache_stamp.sql"),
+    include_str!("../migrations/0003_schedules.sql"),
 ];
 
 /// Store errors.
@@ -261,6 +262,29 @@ pub struct CacheEntry {
     pub sha256: String,
     /// Level.
     pub level: ThreatLevel,
+}
+
+/// A scheduled scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleRow {
+    /// Row id.
+    pub id: i64,
+    /// `quick` or `full`.
+    pub kind: String,
+    /// `daily` or `weekly`.
+    pub cadence: String,
+    /// 0 = Monday … 6 = Sunday (weekly only).
+    pub weekday: Option<u8>,
+    /// Local hour.
+    pub hour: u8,
+    /// Local minute.
+    pub minute: u8,
+    /// Enabled flag.
+    pub enabled: bool,
+    /// Creation time (Unix seconds).
+    pub created_at: i64,
+    /// Last run (Unix seconds).
+    pub last_run: Option<i64>,
 }
 
 /// The database handle.
@@ -741,6 +765,114 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    // ---- settings ----------------------------------------------------------
+
+    /// Read a setting (raw JSON value).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value_json FROM setting WHERE key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Write a setting (raw JSON value).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn set_setting(&self, key: &str, value_json: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO setting (key, value_json, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![key, value_json, now()],
+        )?;
+        Ok(())
+    }
+
+    // ---- schedules ---------------------------------------------------------
+
+    /// Add a schedule; returns its id.
+    ///
+    /// # Errors
+    /// SQLite errors (including CHECK violations for invalid values).
+    pub fn add_schedule(
+        &self,
+        kind: &str,
+        cadence: &str,
+        weekday: Option<u8>,
+        hour: u8,
+        minute: u8,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO schedule (kind, cadence, weekday, hour, minute, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
+            params![kind, cadence, weekday, hour, minute, now()],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.audit(
+            "user",
+            "schedule.add",
+            &format!("{id} {kind} {cadence} {hour:02}:{minute:02}"),
+        )?;
+        Ok(id)
+    }
+
+    /// Remove a schedule.
+    ///
+    /// # Errors
+    /// [`StoreError::NotFound`] or SQLite errors.
+    pub fn remove_schedule(&self, id: i64) -> Result<()> {
+        if self
+            .conn
+            .execute("DELETE FROM schedule WHERE id = ?1", [id])?
+            == 0
+        {
+            return Err(StoreError::NotFound(format!("schedule {id}")));
+        }
+        self.audit("user", "schedule.remove", &id.to_string())
+    }
+
+    /// All schedules.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn schedules(&self) -> Result<Vec<ScheduleRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, kind, cadence, weekday, hour, minute, enabled, created_at, last_run FROM schedule ORDER BY id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(ScheduleRow {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                cadence: r.get(2)?,
+                weekday: r.get(3)?,
+                hour: r.get(4)?,
+                minute: r.get(5)?,
+                enabled: r.get::<_, i64>(6)? != 0,
+                created_at: r.get(7)?,
+                last_run: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Record that a schedule ran.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn mark_schedule_run(&self, id: i64, at: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE schedule SET last_run = ?2 WHERE id = ?1",
+            params![id, at],
+        )?;
+        Ok(())
+    }
+
     // ---- verdict cache -----------------------------------------------------
 
     /// Cached level for `path` if size, change stamp and signature version still match.
@@ -1080,6 +1212,35 @@ mod tests {
             assert!(s.quarantine_item(bad).is_err(), "{bad} matched");
         }
         assert!(s.quarantine_item("abcdef").is_ok());
+    }
+
+    #[test]
+    fn settings_and_schedules() {
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.get_setting("update.source").unwrap(), None);
+        s.set_setting("update.source", "\"file:///srv\"").unwrap();
+        s.set_setting("update.source", "\"https://x\"").unwrap();
+        assert_eq!(
+            s.get_setting("update.source").unwrap().as_deref(),
+            Some("\"https://x\"")
+        );
+        let id = s.add_schedule("quick", "weekly", Some(2), 9, 30).unwrap();
+        assert!(
+            s.add_schedule("quick", "hourly", None, 9, 30).is_err(),
+            "CHECK constraint"
+        );
+        assert!(
+            s.add_schedule("full", "daily", None, 24, 0).is_err(),
+            "hour range"
+        );
+        s.mark_schedule_run(id, 123).unwrap();
+        let rows = s.schedules().unwrap();
+        assert_eq!(
+            (rows[0].weekday, rows[0].hour, rows[0].last_run),
+            (Some(2), 9, Some(123))
+        );
+        s.remove_schedule(id).unwrap();
+        assert!(s.remove_schedule(id).is_err());
     }
 
     #[test]

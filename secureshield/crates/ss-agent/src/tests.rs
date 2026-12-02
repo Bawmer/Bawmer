@@ -373,3 +373,107 @@ fn progress_callback_and_unreadable_files() {
     assert_eq!(r.stats.files_skipped, 1);
     assert_eq!(r.errors.len(), 1);
 }
+
+#[test]
+fn update_from_repository_and_realtime_scan() {
+    let f = fixture();
+    let mut a = agent(&f);
+    // Publish v2 (adds a rule) into a local repository and update from it.
+    let repo = f.files.parent().unwrap().join("repo");
+    let rules = format!("{BASELINE}\nrule RT {{ meta: severity = \"malicious\" strings: $a = \"RT-MALWARE-MARKER\" condition: $a }}");
+    let now_s = u64::try_from(ss_store::now()).unwrap();
+    let fresh = |v: u64, r: &str| {
+        let hashes: Vec<HashSig> = serde_json::from_str(HASHES).unwrap();
+        ss_sigdb::encode(
+            &BundleBody {
+                yara_rules: r.into(),
+                hashes,
+            },
+            v,
+            now_s,
+            &f.key,
+        )
+        .unwrap()
+    };
+    assert!(a.signatures_stale(), "fixture bundle is published at t=0");
+    ss_update::publish(&repo, &fresh(1, BASELINE), &f.key, now_s, 86_400, 1).unwrap();
+    ss_update::publish(&repo, &fresh(2, &rules), &f.key, now_s, 86_400, 1).unwrap();
+    a.set_update_source(&repo.to_string_lossy()).unwrap();
+    let out = a.update(None).unwrap();
+    // The client's v1 is a different file than the repository's v1 (different
+    // timestamp), so the delta's output hash cannot match and the updater falls
+    // back to the full bundle; deltas themselves are covered in ss-update.
+    assert!(
+        matches!(
+            out,
+            ss_update::Outcome::Installed {
+                to: 2,
+                via_delta: false,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+    assert_eq!(a.engine().unwrap().sig_version(), 2);
+    let st = a.update_status().unwrap();
+    assert_eq!(st.manifest_version, Some(2));
+    assert!(st.last_error.is_none() && st.last_success.is_some());
+    assert!(matches!(
+        a.update(None).unwrap(),
+        ss_update::Outcome::UpToDate { version: 2 }
+    ));
+    assert!(!a.signatures_stale());
+
+    // Real-time single-file path: malicious -> quarantined; clean -> cached.
+    let mal = f.files.join("dropper.bin");
+    fs::write(&mal, b"xx RT-MALWARE-MARKER xx").unwrap();
+    let t = a
+        .scan_file_realtime(&mal, ActionPolicy::Auto)
+        .unwrap()
+        .expect("detected");
+    assert_eq!(t.action, ThreatAction::Quarantined);
+    assert!(!mal.exists());
+    let clean = f.files.join("ok.txt");
+    fs::write(&clean, b"fine").unwrap();
+    assert!(a
+        .scan_file_realtime(&clean, ActionPolicy::Auto)
+        .unwrap()
+        .is_none());
+    assert_eq!(a.store().threats(0, 10).unwrap()[0].scan_id, None);
+}
+
+#[test]
+fn failed_update_is_recorded_and_harmless() {
+    let f = fixture();
+    let mut a = agent(&f);
+    assert!(a.update(None).is_err(), "no source configured");
+    a.set_update_source("/nonexistent/repo").unwrap();
+    assert!(a.update(None).is_err());
+    let st = a.update_status().unwrap();
+    assert!(st.last_error.is_some());
+    assert_eq!(a.engine().unwrap().sig_version(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn realtime_refuses_symlinks() {
+    let f = fixture();
+    let a = agent(&f);
+    let target = f.files.join("eicar.com");
+    fs::write(&target, ss_engine::eicar()).unwrap();
+    let link = f.files.join("link.com");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    // A symlink event is ignored (not a regular file); the real file is handled on its own.
+    assert!(a
+        .scan_file_realtime(&link, ActionPolicy::Auto)
+        .unwrap()
+        .is_none());
+    assert!(target.exists());
+}
+
+#[test]
+fn realtime_roots_exist() {
+    for r in targets::realtime_roots() {
+        assert!(r.is_dir());
+    }
+}

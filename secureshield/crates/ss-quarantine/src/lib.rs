@@ -31,9 +31,12 @@ use chacha20poly1305::aead::{KeyInit, Payload};
 use chacha20poly1305::XChaCha20Poly1305;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use ss_platform::keyprotect;
+use ss_platform::securefile::{self, Access, SecureFile};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 
 const MAGIC: &[u8; 8] = b"SSQBLOB1";
 const FORMAT: u8 = 1;
@@ -91,6 +94,15 @@ pub enum QuarantineError {
     /// Destination exists and overwrite was not requested.
     #[error("destination {0} already exists")]
     DestinationExists(PathBuf),
+    /// The restore destination goes through a symlink or junction.
+    #[error("refusing to restore through a link or junction: {0}")]
+    Redirected(PathBuf),
+    /// Unsafe file (link, junction, redirected parent) or OS-level failure.
+    #[error(transparent)]
+    Platform(#[from] ss_platform::PlatformError),
+    /// The vault key could not be (un)wrapped.
+    #[error("vault key protection: {0}")]
+    KeyProtection(String),
     /// Item not found in the vault.
     #[error("quarantine blob {0} not found")]
     NotFound(String),
@@ -140,7 +152,8 @@ pub struct QuarantineRequest<'a> {
 /// The vault: a directory of blobs plus a key.
 pub struct Vault {
     dir: PathBuf,
-    key: [u8; 32],
+    /// Wiped from memory on drop (audit P2-7).
+    key: Zeroizing<[u8; 32]>,
     key_id: String,
 }
 
@@ -172,6 +185,7 @@ fn restrict(path: &Path, mode: u32) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // signature shared with the Unix variant
 fn restrict(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
 }
@@ -188,6 +202,64 @@ fn mode_of(_meta: &fs::Metadata) -> Option<u32> {
 }
 
 /// Read until `buf` is full or EOF; returns bytes read.
+/// Load the vault key, unwrapping it with the platform key protection
+/// (DPAPI on Windows, audit P2-5). Phase 1 key files (32 raw bytes) and keys
+/// wrapped with a non-preferred scheme are rewrapped in place, atomically.
+fn load_or_create_key(key_path: &Path) -> Result<Zeroizing<[u8; 32]>> {
+    let to_key = |v: &[u8]| -> Result<Zeroizing<[u8; 32]>> {
+        let arr: [u8; 32] = v
+            .try_into()
+            .map_err(|_| QuarantineError::Malformed("vault.key".into(), "key must be 32 bytes"))?;
+        Ok(Zeroizing::new(arr))
+    };
+    let write_wrapped = |key: &[u8; 32], create_new: bool| -> Result<()> {
+        let blob =
+            keyprotect::protect(key).map_err(|e| QuarantineError::KeyProtection(e.to_string()))?;
+        let tmp = key_path.with_extension("key.tmp");
+        let target = if create_new { key_path } else { tmp.as_path() };
+        if !create_new {
+            let _ = fs::remove_file(&tmp);
+        }
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)?;
+        restrict(target, 0o600)?;
+        f.write_all(&blob)?;
+        f.sync_all()?;
+        drop(f);
+        if !create_new {
+            fs::rename(&tmp, key_path)?;
+        }
+        Ok(())
+    };
+    match fs::read(key_path) {
+        Ok(raw) => {
+            restrict(key_path, 0o600)?;
+            let raw = Zeroizing::new(raw);
+            if raw.len() == 32 {
+                // Phase 1 format: raw key. Rewrap.
+                let key = to_key(&raw)?;
+                write_wrapped(&key, false)?;
+                return Ok(key);
+            }
+            let plain = keyprotect::unprotect(&raw)
+                .map_err(|e| QuarantineError::KeyProtection(e.to_string()))?;
+            let key = to_key(&plain)?;
+            if !keyprotect::is_preferred(&raw) {
+                write_wrapped(&key, false)?;
+            }
+            Ok(key)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let key = Zeroizing::new(random::<32>()?);
+            write_wrapped(&key, true)?;
+            Ok(key)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn read_full(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
     let mut n = 0;
     while n < buf.len() {
@@ -211,32 +283,7 @@ impl Vault {
         fs::create_dir_all(&dir)?;
         restrict(&dir, 0o700)?;
         let key_path = dir.join("vault.key");
-        let key: [u8; 32] = match fs::read(&key_path) {
-            Ok(k) if k.len() == 32 => {
-                // Re-assert owner-only permissions on every open in case they were loosened.
-                restrict(&key_path, 0o600)?;
-                k.try_into()
-                    .map_err(|_| QuarantineError::Malformed("vault.key".into(), "length"))?
-            }
-            Ok(_) => {
-                return Err(QuarantineError::Malformed(
-                    "vault.key".into(),
-                    "key must be 32 bytes",
-                ))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let k = random::<32>()?;
-                let mut f = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&key_path)?;
-                restrict(&key_path, 0o600)?;
-                f.write_all(&k)?;
-                f.sync_all()?;
-                k
-            }
-            Err(e) => return Err(e.into()),
-        };
+        let key = load_or_create_key(&key_path)?;
         let key_id = hex::encode(key_id_of(&key));
         Ok(Self { dir, key, key_id })
     }
@@ -267,7 +314,7 @@ impl Vault {
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new((&self.key).into())
+        XChaCha20Poly1305::new((&*self.key).into())
     }
 
     /// Encrypt `path` into the vault, verify, then delete the original.
@@ -277,10 +324,14 @@ impl Vault {
     /// `expected_sha256`, [`QuarantineError::RemoveFailed`] if the original
     /// cannot be deleted (the blob is then discarded), I/O errors.
     pub fn quarantine(&self, req: &QuarantineRequest<'_>) -> Result<BlobMeta> {
-        let src_meta = fs::metadata(req.path)?;
+        // Audit P2-1: open once, by verified handle (no symlink, no junction in
+        // the parent chain), read and delete through that handle only.
+        let location = securefile::canonical_location(req.path)?;
+        let mut src = SecureFile::open(&location, Access::ReadDelete)?;
+        let src_meta = src.file().metadata()?;
         // Pass 1: hash, so the metadata can be sealed in front of the content.
         let mut h = Sha256::new();
-        io::copy(&mut File::open(req.path)?, &mut h)?;
+        io::copy(src.file(), &mut h)?;
         let sha256 = hex::encode(h.finalize());
         if let Some(exp) = req.expected_sha256 {
             if !exp.eq_ignore_ascii_case(&sha256) {
@@ -301,9 +352,11 @@ impl Vault {
             mode: mode_of(&src_meta),
         };
 
-        // Pass 2: encrypt while re-hashing; abort if the file changed meanwhile.
+        // Pass 2: encrypt while re-hashing the same handle; abort if the content
+        // changed meanwhile.
+        src.file().seek(SeekFrom::Start(0))?;
         let tmp = self.dir.join(format!("{id}.tmp"));
-        let result = self.write_blob(&tmp, &meta, req.path);
+        let result = self.write_blob(&tmp, &meta, src.file());
         match result {
             Ok(second_hash) if second_hash == sha256 => {}
             Ok(found) => {
@@ -327,9 +380,11 @@ impl Vault {
             let _ = fs::remove_file(&blob);
             return Err(e);
         }
-        if let Err(e) = fs::remove_file(req.path) {
+        if let Err(e) = src.delete() {
             let _ = fs::remove_file(&blob);
-            return Err(QuarantineError::RemoveFailed(e));
+            return Err(QuarantineError::RemoveFailed(io::Error::other(
+                e.to_string(),
+            )));
         }
         Ok(meta)
     }
@@ -344,7 +399,7 @@ impl Vault {
     }
 
     /// Writes the blob; returns the SHA-256 of the content actually encrypted.
-    fn write_blob(&self, tmp: &Path, meta: &BlobMeta, src: &Path) -> Result<String> {
+    fn write_blob(&self, tmp: &Path, meta: &BlobMeta, src: &mut File) -> Result<String> {
         let nonce = random::<NONCE_LEN>()?;
         let header = self.header(&nonce);
         let mut out = OpenOptions::new().write(true).create_new(true).open(tmp)?;
@@ -356,7 +411,7 @@ impl Vault {
             .map_err(|_| QuarantineError::Malformed(meta.id.clone(), "meta too large"))?;
         let mut prefix = meta_len.to_le_bytes().to_vec();
         prefix.extend_from_slice(&meta_json);
-        let mut plain = prefix.chain(File::open(src)?);
+        let mut plain = prefix.chain(src);
 
         let mut enc = EncryptorBE32::from_aead(self.cipher(), (&nonce).into());
         let mut hasher = Sha256::new();
@@ -519,6 +574,13 @@ impl Vault {
         }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
+            // Never write through a symlink or junction in the destination chain.
+            if !securefile::is_unredirected_dir(parent)? {
+                return Err(QuarantineError::Redirected(parent.to_path_buf()));
+            }
+        }
+        if fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(QuarantineError::Redirected(dest));
         }
         let tmp = dest.with_file_name(format!(".{id}.restore.tmp"));
         let res = (|| -> Result<BlobMeta> {
@@ -752,6 +814,54 @@ mod tests {
             assert!(v.verify(bad).is_err());
         }
         assert!(d.path().join("victim.ssq").exists());
+    }
+
+    #[test]
+    fn phase1_raw_key_is_migrated_and_old_blobs_still_open() {
+        let d = tempfile::tempdir().unwrap();
+        let vdir = d.path().join("v");
+        fs::create_dir_all(&vdir).unwrap();
+        fs::write(vdir.join("vault.key"), [9u8; 32]).unwrap(); // Phase 1 format
+        let v = Vault::open(&vdir).unwrap();
+        let p = d.path().join("f");
+        fs::write(&p, b"data").unwrap();
+        let meta = v.quarantine(&req(&p, None)).unwrap();
+        let raw = fs::read(vdir.join("vault.key")).unwrap();
+        assert_ne!(raw.len(), 32, "key file rewrapped");
+        assert!(ss_platform::keyprotect::is_preferred(&raw));
+        drop(v);
+        let v2 = Vault::open(&vdir).unwrap();
+        assert_eq!(v2.verify(&meta.id).unwrap().sha256, meta.sha256);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_links_on_quarantine_and_restore() {
+        let (d, v) = setup();
+        let victim = d.path().join("victim.txt");
+        fs::write(&victim, b"precious").unwrap();
+        let link = d.path().join("evil.com");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        assert!(matches!(
+            v.quarantine(&req(&link, None)),
+            Err(QuarantineError::Platform(_))
+        ));
+        assert_eq!(fs::read(&victim).unwrap(), b"precious");
+
+        let p = d.path().join("q.bin");
+        fs::write(&p, b"x").unwrap();
+        let meta = v.quarantine(&req(&p, None)).unwrap();
+        let real = d.path().join("realdir");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, d.path().join("dirlink")).unwrap();
+        let r = v.restore(
+            &meta.id,
+            Some(&d.path().join("dirlink").join("q.bin")),
+            &meta.sha256,
+            false,
+        );
+        assert!(matches!(r, Err(QuarantineError::Redirected(_))), "{r:?}");
+        assert!(!real.join("q.bin").exists());
     }
 
     #[test]
