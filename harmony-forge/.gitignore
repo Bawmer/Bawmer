@@ -1,0 +1,10 @@
+build/
+build-*/
+cmake-build-*/
+.vs/
+.vscode/
+.idea/
+out/
+*.wav
+*.png
+!docs/*.png
