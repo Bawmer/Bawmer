@@ -5335,6 +5335,7 @@ dependencies = [
  "eframe",
  "jiff",
  "notify-rust",
+ "serde_json",
  "ss-ipc",
  "ss-platform",
  "tray-icon",

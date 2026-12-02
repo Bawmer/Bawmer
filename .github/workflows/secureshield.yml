@@ -78,9 +78,11 @@ jobs:
         with: { workspaces: secureshield }
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-llvm-cov@0.9.2 }
-      # Gate: >= 80 % line coverage on the engine-core crates (spec section 9).
+      # Gate: >= 80 % line coverage on the engine/service crates (spec section 9).
+      # ss-cli (argument plumbing) and ss-ui (egui drawing code) are excluded;
+      # their logic modules are unit-tested.
       - run: >
-          cargo llvm-cov --workspace --exclude ss-cli --summary-only
+          cargo llvm-cov --workspace --exclude ss-cli --exclude ss-ui --summary-only
           --fail-under-lines 80
 
   demo:

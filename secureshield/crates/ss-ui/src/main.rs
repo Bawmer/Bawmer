@@ -115,40 +115,39 @@ fn main() -> ExitCode {
 }
 
 /// Headless check used by CI and support: can this (unelevated) user reach the
-/// service, and what does it report?
+/// service, what does it report, and is an admin action refused on the user
+/// channel? Writes a JSON report to `out`.
 fn self_test(out: &str) -> ExitCode {
     let c = client::Client::new();
-    let res = c.call(&ss_ipc::Request::Status);
-    let (code, text) = match res {
-        Ok(r) if r.ok => (
-            0,
-            format!("{{\"reachable\":true,\"status\":{}}}", ss_ipc_json(&r)),
-        ),
-        Ok(r) => (
-            1,
-            format!(
-                "{{\"reachable\":true,\"error\":{:?}}}",
-                r.message.unwrap_or_default()
-            ),
-        ),
-        Err(e) => (
-            1,
-            format!("{{\"reachable\":false,\"error\":{:?}}}", e.to_string()),
-        ),
+    let mut report = serde_json::Map::new();
+    let code = match c.call(&ss_ipc::Request::Status) {
+        Ok(r) if r.ok => {
+            report.insert("reachable".into(), true.into());
+            report.insert(
+                "status".into(),
+                serde_json::to_value(&r.status).unwrap_or_default(),
+            );
+            0
+        }
+        Ok(r) => {
+            report.insert("reachable".into(), true.into());
+            report.insert("error".into(), r.message.unwrap_or_default().into());
+            1
+        }
+        Err(e) => {
+            report.insert("reachable".into(), false.into());
+            report.insert("error".into(), e.to_string().into());
+            1
+        }
     };
-    let admin = c.call(&ss_ipc::Request::Pause { minutes: 1 });
-    let refused = admin.map_or(true, |r| !r.ok);
-    let text =
-        text.trim_end_matches('}').to_owned() + &format!(",\"admin_action_refused\":{refused}}}");
+    let refused = c
+        .call(&ss_ipc::Request::Pause { minutes: 1 })
+        .map_or(true, |r| !r.ok);
+    report.insert("admin_action_refused".into(), refused.into());
+    let text = serde_json::Value::Object(report).to_string();
     let _ = std::fs::write(out, &text);
     println!("{text}");
     ExitCode::from(code)
-}
-
-fn ss_ipc_json(r: &ss_ipc::Response) -> String {
-    let mut buf = Vec::new();
-    let _ = ss_ipc::write_message(&mut buf, &r.status);
-    String::from_utf8_lossy(&buf).trim().to_owned()
 }
 
 /// One dashboard per user session: an exclusive lock file.
@@ -178,5 +177,23 @@ fn single_instance() -> Option<std::fs::File> {
             .truncate(false)
             .open(path)
             .ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn self_test_report_is_valid_json_even_without_a_service() {
+        let dir = std::env::temp_dir().join(format!("ss-ui-selftest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Point at an empty data dir: the service is unreachable.
+        std::env::set_var("SS_DATA_DIR", &dir);
+        let out = dir.join("r.json");
+        let _ = super::self_test(&out.to_string_lossy());
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(v["reachable"], false);
+        assert_eq!(v["admin_action_refused"], true);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
