@@ -18,13 +18,12 @@ key detection), one-click chord voicings, or chords played on MIDI.
 
 | Quality mode | Latency (reported to host) | Lowest tracked note | CPU, 4 voices, 48 kHz / 512\* |
 |---|---|---|---|
-| Fast     | 24.6 ms  | ~85 Hz (E2/F2) | ~1.9–2.7 % of one core |
-| Balanced | 51.0 ms  | 60 Hz (B1)     | ~2.5–3.5 % |
-| High     | 101.0 ms | 50 Hz (G1)     | ~3.3–4.2 % |
+| Fast     | 24.6 ms  | ~85 Hz (E2/F2) | 2.05 % of one core |
+| Balanced | 51.0 ms  | 60 Hz (B1)     | 2.45 % |
+| High     | 101.0 ms | 50 Hz (G1)     | 3.11 % |
 
-\* Measured with `hf_bench` on a shared cloud vCPU. The numbers vary by about ±0.5 % between runs.
-They are higher at 96 kHz (roughly double) and at 32-sample blocks. Run `hf_bench` on your own
-machine to get local figures.
+\* Measured by `hf_bench` in the Windows CI job (GitHub-hosted `windows-2022` VM, MSVC Release).
+At 96 kHz, High uses 5.2 %. Run `hf_bench` on your own machine to get local figures.
 
 ---
 

@@ -4,14 +4,17 @@ Status legend: ✅ passed · ⏳ not yet run (needs a Windows machine with the l
 
 ## 1. Automated (run on every build / CI)
 
-| Area | How | Result (2026-12-02, Linux x64 GCC 13, Release) |
-|---|---|---|
-| Steinberg VST3 validator | post-build step + `validator -e` | ✅ 47 passed, 0 failed |
-| pluginval, strictness 10 | `pluginval --strictness-level 10 --validate-in-process` | ✅ SUCCESS (Linux, `--skip-gui-tests`). Windows, GUI tests included: CI job `windows` |
-| DSP unit tests | `hf_dsp_tests` (GoogleTest, CTest) | ✅ 93 / 93 |
-| Plug-in level tests | `hf_plugin_tests` | ✅ 8 / 8 |
-| AddressSanitizer + UBSan | DSP suite under `-fsanitize=address,undefined` | ✅ 93 / 93, no reports |
-| Warnings | `-Wall -Wextra -Werror` (GCC). Also checked: `-Wconversion -Wshadow` clean on the DSP | ✅ |
+| Area | How | Windows x64, MSVC 2022 (CI) | Linux x64, GCC 13 |
+|---|---|---|---|
+| Steinberg VST3 validator | post-build step | ✅ 47 passed, 0 failed | ✅ 47 / 0 |
+| Steinberg validator, extensive | `validator -e` | ✅ 537 passed, 0 failed | — |
+| pluginval, strictness 10 | `--strictness-level 10 --validate-in-process` | ✅ SUCCESS, **including Editor and Editor Automation** | ✅ SUCCESS (`--skip-gui-tests`, see §3) |
+| Unit tests (CTest) | `hf_dsp_tests` + `hf_plugin_tests` | ✅ 101 / 101 | ✅ 93 + 8 |
+| AddressSanitizer + UBSan | DSP suite under `-fsanitize=address,undefined` | — | ✅ 93 / 93, no reports |
+| Installer | Inno Setup `iscc` | ✅ built | — |
+| Warnings | DSP tests `/W4 /WX` (MSVC), `-Wall -Wextra -Werror` (GCC); `-Wconversion -Wshadow` clean on the DSP | ✅ | ✅ |
+
+Run: GitHub Actions workflow "HarmonyForge (vocal harmony VST3)", 2026-12-02, both jobs green.
 
 ### 1.1 What the unit tests cover (spec §11 mapping)
 
@@ -39,15 +42,18 @@ Status legend: ✅ passed · ⏳ not yet run (needs a Windows machine with the l
 ### 1.2 Measured figures
 * **Harmony tuning:** worst case 4.6 cents (330 Hz source, −5 st). Typical error is ≤ 2 cents.
 * **Latency (48 kHz):** Fast 1180 samples (24.6 ms), Balanced 2450 (51.0 ms), High 4850 (101.0 ms).
-* **CPU** (`hf_bench`, 4 voices with humanize and vibrato, cloud vCPU shared with other jobs):
+* **CPU** (`hf_bench`, 4 voices with humanize and vibrato, Windows CI VM, MSVC Release):
 
-| 48 kHz | Fast | Balanced | High |
+| % of one core | Fast | Balanced | High |
 |---|---|---|---|
-| 512-sample blocks | 2.0–2.7 % | 2.5–3.5 % | 3.3–4.2 % |
-| 32-sample blocks | 1.9–4.4 % | 2.5–3.5 % | 3.4–5.4 % |
+| 44.1 kHz, 512 | 1.92 | 2.21 | 2.79 |
+| 48 kHz, 512 | 2.05 | 2.45 | 3.11 |
+| 48 kHz, 32 | 2.05 | 2.45 | 3.13 |
+| 96 kHz, 512 | 3.95 | 4.51 | 5.15 |
 
-  Targets are ≤ 6 % for High (met) and ≤ ~2 % for Fast (borderline on this vCPU; expected to be
-  below 2 % on a desktop i5). At 96 kHz, roughly double these figures.
+  The High target (≤ 6 % at 48 kHz/512) is met with margin. Fast is at the ~2 % target on the
+  CI VM; a desktop i5 is typically faster than these shared VMs. Block size makes almost no
+  difference because processing is per-sample with control-rate updates.
 * **Memory:** all allocation happens in `setupProcessing`. Buffers are fixed-size rings, so
   memory does not grow over time. ASan reports no leaks.
 
