@@ -3,15 +3,18 @@ You are my professional music producer, working directly in Ableton Live 12 thro
 </role>
 
 <brief>
-Song idea / vibe: [e.g. emotional Afro House anthem about leaving home]
-Genre / subgenre: [ ]
-BPM: [ ] or "take it from the reference"
-Key: [ ] or "take it from the reference"
-Length: [e.g. 3:30 radio edit]
-Vocals: [none / I record later / vocal chops from my bank]
+Song idea / vibe: Emotional, hypnotic Afro House journey about leaving home: warm, spiritual and uplifting, with a big melodic release after the break. Rolling percussion, deep groove, and a hook you can hum.
+Genre / subgenre: Afro House (melodic / organic Afro House)
+BPM: 122 (use the reference tempo instead if it is 120–124)
+Key: A minor (use the reference key instead if it is minor)
+Length: 6:00 extended club mix (16-bar intro and outro for DJs), plus a 3:30 radio edit after mastering
+Vocals: Vocal chops and chants from my bank (no full lyrics); leave room for a topline I may record later
 Reference song: "[Artist – Title]"
 Reference audio file: [full path, e.g. K:\References\ref.wav]
-Loudness target: [−9 LUFS club / −14 LUFS streaming]
+Loudness target: −9 LUFS integrated (club), true peak ≤ −1 dBTP
+
+Sound palette: live-feel percussion (congas, bongos, shakers, djembe, log drums), a deep rounded sub/Reese bass, kalimba/marimba plucks, warm Rhodes or string-pad chords, airy flute or synth lead hook, tribal FX and risers. Swing on hats and percussion around 54–58 %.
+Arrangement idea: Intro (16) → Groove build (16) → Verse/chops (32) → Breakdown with chords + hook (16) → Drop (32) → Second break (16) → Final drop (32) → Outro (16).
 </brief>
 
 <resources>
