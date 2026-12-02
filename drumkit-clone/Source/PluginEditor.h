@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "GrooveView.h"
 
 class DrumkitCloneEditor : public juce::AudioProcessorEditor,
                            public juce::FileDragAndDropTarget,
@@ -28,6 +29,8 @@ public:
     /** Opens the sample editor over the pads (pad < 0 closes it). */
     void editPad (int pad);
     void replacePadFromChooser (int pad);
+    /** Switches the pad area between the pads and the groove sequencer. */
+    void showGroove (bool);
 
     static juce::Colour padColour (int pad);
 
@@ -53,6 +56,8 @@ private:
 
     std::unique_ptr<MidiDragHandle> midiHandle;
     std::unique_ptr<SamplePanel> samplePanel;
+    std::unique_ptr<GrooveView> grooveView;
+    juce::TextButton padsTab { "PADS" }, grooveTab { "GROOVE" };
     juce::TextButton editButton { "Edit sample" };
     juce::Rectangle<int> padArea;
 

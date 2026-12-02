@@ -56,7 +56,12 @@ juce::MidiMessageSequence MidiExport::padSequence (const Kit& kit, int pad, cons
             continue;
         int tick = (int) std::lround (h.seconds * ticksPerSecond);
         if (grid > 0)
-            tick = (int) std::lround ((double) tick / grid) * grid;
+        {
+            const auto cell = (juce::int64) std::llround ((double) tick / grid);
+            tick = (int) (cell * grid);
+            if ((cell & 1) != 0)    // swing pushes every second grid step late
+                tick += (int) std::lround ((juce::jlimit (0.5f, 0.75f, options.swing) - 0.5f) * 2.0f * (float) grid);
+        }
         if (! notes.empty() && notes.back().first == tick)
             notes.back().second = juce::jmax (notes.back().second, h.velocity);
         else

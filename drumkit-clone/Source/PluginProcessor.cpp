@@ -3,6 +3,24 @@
 
 using namespace dkc;
 
+/** Note-ons for one block (MIDI in + groove steps), fixed size so the audio thread never allocates. */
+struct EventList
+{
+    struct Event { int sample; int pad; float velocity; };
+    std::array<Event, 512> items;
+    int count = 0;
+
+    void add (int sample, int pad, float velocity)
+    {
+        if (count < (int) items.size())
+            items[(size_t) count++] = { sample, pad, velocity };
+    }
+    void sort()
+    {
+        std::stable_sort (items.begin(), items.begin() + count, [] (const Event& a, const Event& b) { return a.sample < b.sample; });
+    }
+};
+
 //==============================================================================
 class DrumkitCloneProcessor::AnalysisThread : public juce::Thread
 {
@@ -52,6 +70,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout DrumkitCloneProcessor::creat
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout layout;
 
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "swing", 1 }, "Swing",
+                                                       NormalisableRange<float> (50.0f, 75.0f, 0.1f), 50.0f,
+                                                       AudioParameterFloatAttributes().withLabel ("%")));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "master", 1 }, "Master",
                                                        NormalisableRange<float> (-36.0f, 6.0f, 0.1f), 0.0f,
                                                        AudioParameterFloatAttributes().withLabel ("dB")));
@@ -75,6 +96,7 @@ DrumkitCloneProcessor::DrumkitCloneProcessor()
       apvts (*this, nullptr, "DrumkitClone", createLayout())
 {
     masterParam = apvts.getRawParameterValue ("master");
+    swingParam = apvts.getRawParameterValue ("swing");
     for (int i = 0; i < kMaxPads; ++i)
     {
         gainParams[(size_t) i] = apvts.getRawParameterValue (gainId (i));
@@ -212,19 +234,73 @@ void DrumkitCloneProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
             if (triggers & (1u << pad))
                 startVoice (pad, 0.9f);
 
-    int position = 0;
+    // MIDI notes and groove steps, in time order
+    EventList events;
     for (const auto metadata : midi)
     {
         const auto msg = metadata.getMessage();
-        if (! msg.isNoteOn())
-            continue;       // one-shots: note-offs are ignored
+        if (msg.isNoteOn())     // one-shots: note-offs are ignored
+            events.add (juce::jlimit (0, numSamples, metadata.samplePosition), msg.getNoteNumber() - firstNote, msg.getFloatVelocity());
+    }
+    collectGrooveHits (numSamples, events);
+    events.sort();
 
-        const int at = juce::jlimit (position, numSamples, metadata.samplePosition);
-        render (buffer, position, at - position);
-        position = at;
-        startVoice (msg.getNoteNumber() - firstNote, msg.getFloatVelocity());
+    int position = 0;
+    for (int i = 0; i < events.count; ++i)
+    {
+        const auto& e = events.items[(size_t) i];
+        render (buffer, position, e.sample - position);
+        position = e.sample;
+        startVoice (e.pad, e.velocity);
     }
     render (buffer, position, numSamples - position);
+}
+
+void DrumkitCloneProcessor::collectGrooveHits (int numSamples, EventList& events)
+{
+    if (previewRestart.exchange (false))
+    {
+        previewPpq = 0.0;
+        lastGrooveEnd = -1.0;
+    }
+
+    double bpm = grooveBpm.load(), hostPpq = 0.0;
+    bool hostPlaying = false;
+    if (auto* playHead = getPlayHead())
+        if (auto pos = playHead->getPosition())
+        {
+            if (auto b = pos->getBpm()) bpm = *b;
+            if (auto p = pos->getPpqPosition()) { hostPpq = *p; hostPlaying = pos->getIsPlaying(); }
+        }
+
+    const double ppqPerSample = juce::jlimit (20.0, 400.0, bpm) / 60.0 / hostSampleRate;
+    double start;
+    if (grooveSync.load() && hostPlaying)
+        start = hostPpq;
+    else if (groovePreview.load())
+        start = previewPpq;
+    else
+    {
+        grooveStep.store (-1, std::memory_order_relaxed);
+        lastGrooveEnd = -1.0;
+        return;
+    }
+    if (groovePreview.load())
+        previewPpq += numSamples * ppqPerSample;
+
+    // hosts report positions with rounding: continue exactly where the last block ended
+    if (lastGrooveEnd >= 0.0 && std::abs (start - lastGrooveEnd) < 1.0e-6)
+        start = lastGrooveEnd;
+    const double end = start + numSamples * ppqPerSample;
+    lastGrooveEnd = end;
+
+    const double loop = audioGroove.loopLengthPpq();
+    audioGroove.forEachHit (getSwing(), [&] (const Groove::Hit& h)
+    {
+        for (double t = h.ppq + std::ceil ((start - h.ppq) / loop) * loop; t < end; t += loop)
+            events.add (juce::jlimit (0, numSamples - 1, (int) ((t - start) / ppqPerSample)), h.pad, h.velocity);
+    });
+    grooveStep.store ((int) (std::fmod (juce::jmax (0.0, end), loop) / 0.25), std::memory_order_relaxed);
 }
 
 //==============================================================================
@@ -358,7 +434,13 @@ void DrumkitCloneProcessor::handleAsyncUpdate()
         }
     }
     if (got)
+    {
         setKit (incoming);
+        // a new analysis brings its groove
+        grooveBpm.store (getMidiBpm());
+        originalGroove = incoming != nullptr ? GrooveMaker::fromKit (*incoming, getMidiBpm(), groove.length) : Groove {};
+        setGroove (originalGroove);
+    }
     sendChangeMessage();
 }
 
@@ -496,6 +578,83 @@ bool DrumkitCloneProcessor::exportKit (const juce::File& folder, juce::String& e
 }
 
 //==============================================================================
+void DrumkitCloneProcessor::setGroove (const Groove& g)
+{
+    groove = g;
+    const juce::SpinLock::ScopedLockType al (audioLock);
+    audioGroove = g;
+}
+
+Groove DrumkitCloneProcessor::getGroove() const          { return groove; }
+Groove DrumkitCloneProcessor::getOriginalGroove() const  { return originalGroove; }
+void DrumkitCloneProcessor::restoreOriginalGroove()      { setGroove (originalGroove); sendChangeMessage(); }
+
+void DrumkitCloneProcessor::rollNewGroove()
+{
+    const auto current = getKit();
+    if (current == nullptr)
+        return;
+    // each roll starts from the found groove, so rolling again gives a fresh take rather than drifting further away
+    const auto base = originalGroove.isEmpty() ? groove : originalGroove;
+    setGroove (GrooveMaker::roll (*current, base, grooveVariation.load(), grooveRolls.load(), juce::Random::getSystemRandom().nextInt64()));
+    sendChangeMessage();
+}
+
+void DrumkitCloneProcessor::setGrooveLength (int steps)
+{
+    steps = steps == 32 ? 32 : 16;
+    if (steps == groove.length)
+        return;
+    auto g = groove;
+    if (steps == 32)
+        for (int pad = 0; pad < kMaxPads; ++pad)      // the new bar starts as a copy of the first
+            for (int s = 0; s < 16; ++s)
+            {
+                g.velocity[(size_t) pad][(size_t) s + 16] = g.velocity[(size_t) pad][(size_t) s];
+                g.roll[(size_t) pad][(size_t) s + 16] = g.roll[(size_t) pad][(size_t) s];
+            }
+    g.length = steps;
+    if (const auto current = getKit())
+        originalGroove = GrooveMaker::fromKit (*current, getMidiBpm(), steps);
+    setGroove (g);
+    sendChangeMessage();
+}
+
+void DrumkitCloneProcessor::setGroovePreview (bool shouldPlay)
+{
+    if (shouldPlay && ! groovePreview.load())
+        previewRestart.store (true);
+    groovePreview.store (shouldPlay);
+}
+
+juce::StringArray DrumkitCloneProcessor::writeGrooveMidiForDrag() const
+{
+    const auto current = getKit();
+    if (current == nullptr || current->pads.empty() || groove.isEmpty())
+        return {};
+    auto options = getMidiOptions();
+    options.swing = getSwing();
+    auto root = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Drumkit Clone").getChildFile ("Groove");
+    for (auto& old : root.findChildFiles (juce::File::findDirectories, false))
+        if (old.getLastModificationTime() < juce::Time::getCurrentTime() - juce::RelativeTime::days (1))
+            old.deleteRecursively();
+    return GrooveMaker::writeForDrag (*current, groove, options, root.getNonexistentChildFile ("Groove", {}, false));
+}
+
+void DrumkitCloneProcessor::setMidiTempo (double bpm)
+{
+    midiBpmOverride.store (bpm);
+    grooveBpm.store (bpm);
+    if (const auto current = getKit())
+    {
+        const bool unedited = groove == originalGroove;
+        originalGroove = GrooveMaker::fromKit (*current, bpm, groove.length);
+        if (unedited)
+            setGroove (originalGroove);
+    }
+}
+
+//==============================================================================
 double DrumkitCloneProcessor::getMidiBpm() const
 {
     const double manual = midiBpmOverride.load();
@@ -512,6 +671,7 @@ MidiOptions DrumkitCloneProcessor::getMidiOptions() const
     o.quantize = midiQuantize.load();
     o.noteMap = midiNoteMap.load();
     o.layout = midiLayout.load();
+    o.swing = getSwing();
     return o;
 }
 
@@ -540,6 +700,11 @@ void DrumkitCloneProcessor::getStateInformation (juce::MemoryBlock& dest)
     root.setProperty ("sensitivity", sensitivity.load(), nullptr);
     root.setProperty ("separation", separation.load(), nullptr);
     root.setProperty ("aiIsolation", aiIsolation.load(), nullptr);
+    root.setProperty ("groove", groove.toString(), nullptr);
+    root.setProperty ("grooveOriginal", originalGroove.toString(), nullptr);
+    root.setProperty ("grooveSync", grooveSync.load(), nullptr);
+    root.setProperty ("grooveVariation", grooveVariation.load(), nullptr);
+    root.setProperty ("grooveRolls", grooveRolls.load(), nullptr);
     root.setProperty ("midiBpm", midiBpmOverride.load(), nullptr);
     root.setProperty ("midiQuantize", midiQuantize.load(), nullptr);
     root.setProperty ("midiNoteMap", midiNoteMap.load(), nullptr);
@@ -623,6 +788,13 @@ void DrumkitCloneProcessor::setStateInformation (const void* data, int size)
     separation.store ((float) root.getProperty ("separation", 0.5f));
     aiIsolation.store ((int) root.getProperty ("aiIsolation", (int) AnalysisSettings::aiAuto));
     root.removeProperty ("aiIsolation", nullptr);
+    grooveSync.store ((bool) root.getProperty ("grooveSync", false));
+    grooveVariation.store ((float) root.getProperty ("grooveVariation", 0.6f));
+    grooveRolls.store ((float) root.getProperty ("grooveRolls", 0.3f));
+    const auto savedGroove = Groove::fromString (root.getProperty ("groove").toString());
+    originalGroove = Groove::fromString (root.getProperty ("grooveOriginal").toString());
+    for (auto id : { "groove", "grooveOriginal", "grooveSync", "grooveVariation", "grooveRolls" })
+        root.removeProperty (id, nullptr);
     midiBpmOverride.store ((double) root.getProperty ("midiBpm", 0.0));
     midiQuantize.store ((int) root.getProperty ("midiQuantize", 0));
     midiNoteMap.store ((int) root.getProperty ("midiNoteMap", (int) MidiOptions::padNotes));
@@ -710,6 +882,8 @@ void DrumkitCloneProcessor::setStateInformation (const void* data, int size)
     root.removeProperty ("sourcePath", nullptr);
     apvts.replaceState (root);
     setKit (restored);
+    setGroove (savedGroove);
+    grooveBpm.store (getMidiBpm());
     sendChangeMessage();
 }
 

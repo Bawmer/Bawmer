@@ -718,6 +718,23 @@ DrumkitCloneEditor::DrumkitCloneEditor (DrumkitCloneProcessor& p)
 
     samplePanel = std::make_unique<SamplePanel> (*this);
     addChildComponent (*samplePanel);
+
+    grooveView = std::make_unique<GrooveView> (processor, [] (int pad) { return padColour (pad); });
+    addChildComponent (*grooveView);
+    for (auto* t : { &padsTab, &grooveTab })
+    {
+        addAndMakeVisible (*t);
+        t->setRadioGroupId (1001);
+        t->setClickingTogglesState (true);
+        t->setColour (juce::TextButton::buttonOnColourId, kAccent);
+        t->setColour (juce::TextButton::textColourOnId, kBackground);
+    }
+    padsTab.setToggleState (true, juce::dontSendNotification);
+    padsTab.setConnectedEdges (juce::Button::ConnectedOnRight);
+    grooveTab.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    padsTab.onClick = [this] { showGroove (false); };
+    grooveTab.onClick = [this] { showGroove (true); };
+    grooveTab.setTooltip ("Step sequencer: the loop's groove, swing, rolls, and new grooves at the roll of a dice");
     addAndMakeVisible (editButton);
     editButton.onClick = [this] { editPad (samplePanel->isVisible() ? -1 : selectedPad); };
     editButton.setTooltip ("Trim, fade, reverse or replace this pad's sample (or double-click the pad)");
@@ -768,7 +785,7 @@ DrumkitCloneEditor::DrumkitCloneEditor (DrumkitCloneProcessor& p)
     bpm.setRange (40.0, 300.0, 0.01);
     bpm.setNumDecimalPlacesToDisplay (1);
     bpm.setIncDecButtonsMode (juce::Slider::incDecButtonsDraggable_Vertical);
-    bpm.onValueChange = [this] { processor.midiBpmOverride.store (bpm.getValue()); };
+    bpm.onValueChange = [this] { processor.setMidiTempo (bpm.getValue()); if (grooveView != nullptr) grooveView->refresh(); };
     addAndMakeVisible (bpm);
 
     quantizeBox.addItemList ({ "Off", "1/8", "1/16", "1/32" }, 1);
@@ -812,8 +829,8 @@ DrumkitCloneEditor::DrumkitCloneEditor (DrumkitCloneProcessor& p)
 
     processor.addChangeListener (this);
     setResizable (true, true);
-    setResizeLimits (700, 560, 1400, 1100);
-    setSize (840, 680);
+    setResizeLimits (700, 620, 1400, 1150);
+    setSize (840, 740);
 
     refresh();
     selectPad (0);
@@ -885,6 +902,11 @@ void DrumkitCloneEditor::resized()
     option (layoutLabel, layoutBox, 42);
     area.removeFromTop (8);
 
+    auto tabs = area.removeFromTop (24);
+    padsTab.setBounds (tabs.removeFromLeft (84));
+    grooveTab.setBounds (tabs.removeFromLeft (84));
+    area.removeFromTop (6);
+
     auto padRow = area.removeFromBottom (58);
     auto labelRow = padRow.removeFromTop (24);
     editButton.setBounds (labelRow.removeFromRight (110).reduced (0, 1));
@@ -908,6 +930,7 @@ void DrumkitCloneEditor::resized()
         pads[i]->setBounds (area.getX() + (i % 4) * cw, area.getY() + (3 - i / 4) * ch, cw, ch);
     padArea = area;
     samplePanel->setBounds (area.reduced (3));
+    grooveView->setBounds (area.reduced (3));
 }
 
 //==============================================================================
@@ -923,6 +946,8 @@ void DrumkitCloneEditor::refresh()
         infoLabel.setText ({}, juce::dontSendNotification);
 
     exportButton.setEnabled (hasKit);
+    if (grooveView != nullptr)
+        grooveView->refresh();
     aiBox.setSelectedItemIndex (processor.aiIsolation.load(), juce::dontSendNotification);
     if (hasKit && kit->isolation == dkc::Isolation::isolated)
         infoLabel.setText (infoLabel.getText() + "  -  AI-isolated", juce::dontSendNotification);
@@ -1100,8 +1125,26 @@ void DrumkitCloneEditor::filesDropped (const juce::StringArray& files, int x, in
     repaint();
 }
 
+void DrumkitCloneEditor::showGroove (bool show)
+{
+    if (show)
+        editPad (-1);
+    padsTab.setToggleState (! show, juce::dontSendNotification);
+    grooveTab.setToggleState (show, juce::dontSendNotification);
+    grooveView->setVisible (show);
+    for (auto* pad : pads)
+        pad->setVisible (! show);
+    if (show)
+    {
+        grooveView->refresh();
+        grooveView->toFront (false);
+    }
+}
+
 void DrumkitCloneEditor::editPad (int pad)
 {
+    if (pad >= 0 && grooveView->isVisible())
+        showGroove (false);
     if (pad >= 0 && samplePanel->load (pad))
     {
         selectPad (pad);
@@ -1134,6 +1177,8 @@ void DrumkitCloneEditor::changeListenerCallback (juce::ChangeBroadcaster*)     {
 
 void DrumkitCloneEditor::timerCallback()
 {
+    if (grooveView->isVisible())
+        grooveView->tick();
     for (int i = 0; i < pads.size(); ++i)
         pads[i]->tick (processor.getPadTriggerCount (i));
 

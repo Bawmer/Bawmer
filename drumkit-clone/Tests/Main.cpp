@@ -5,6 +5,7 @@
 #include "MidiExport.h"
 #include "DrumSeparator.h"
 #include "TimeStretch.h"
+#include "Groove.h"
 #include <iostream>
 
 using namespace dkc;
@@ -415,6 +416,27 @@ int main (int argc, char** argv)
                 juce::FileOutputStream eos (editPng);
                 juce::PNGImageFormat().writeImageToStream (editImage, eos);
                 std::cout << "  sample editor snapshot: " << editPng.getFullPathName() << "\n";
+
+                // the groove view with a rolled groove, a bit of swing and the playhead running
+                proc.grooveRolls.store (0.8f);
+                proc.setGrooveLength (32);
+                proc.rollNewGroove();
+                proc.apvts.getParameter ("swing")->setValueNotifyingHost (0.32f);   // 58 %
+                proc.setGroovePreview (true);
+                {
+                    juce::AudioBuffer<float> out (2, 512);
+                    for (int b = 0; b < 140; ++b) { juce::MidiBuffer none; proc.processBlock (out, none); }
+                }
+                auto* ed = static_cast<DrumkitCloneEditor*> (editor.get());
+                ed->showGroove (true);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+                auto grooveImage = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+                auto groovePng = png.getSiblingFile (png.getFileNameWithoutExtension() + "-groove.png");
+                groovePng.deleteFile();
+                juce::FileOutputStream gos (groovePng);
+                juce::PNGImageFormat().writeImageToStream (grooveImage, gos);
+                proc.setGroovePreview (false);
+                std::cout << "  groove snapshot: " << groovePng.getFullPathName() << "\n";
             }
         }
         wavFile.deleteFile();
@@ -708,6 +730,162 @@ int main (int argc, char** argv)
         other.setStateInformation (state.getData(), (int) state.getSize());
         CHECK (other.getKit() != nullptr && other.getKit()->pads[0].edit == e
                && other.getKit()->pads[0].audio.getNumSamples() == proc.getKit()->pads[0].audio.getNumSamples(), "pitch/stretch should be saved");
+    }
+
+    std::cout << "12. groove: found groove, rolling, swing, rolls, playback, MIDI\n";
+    {
+        auto loop = makeLoop (4, false);
+        auto kit = KitAnalyzer::analyse (loop.buffer, loop.sr, settings, noProgress);
+        auto padOfType = [&] (int type) { for (int i = 0; i < (int) kit->pads.size(); ++i) if (kit->pads[(size_t) i].type == type) return i; return -1; };
+        const int kick = padOfType (Kick), snare = padOfType (Snare), hat = padOfType (Hat);
+
+        auto found = GrooveMaker::fromKit (*kit, kit->bpm, 16);
+        auto stepsOf = [] (const Groove& g, int pad) { std::vector<int> v; for (int s = 0; s < g.length; ++s) if (g.isOn (pad, s)) v.push_back (s); return v; };
+        CHECK (stepsOf (found, kick) == std::vector<int> ({ 0, 10 }), "kick steps wrong");
+        CHECK (stepsOf (found, snare) == std::vector<int> ({ 4, 12 }), "snare steps wrong");
+        CHECK (stepsOf (found, hat) == std::vector<int> ({ 2, 6, 8, 14 }), "hat steps wrong");
+        CHECK (Groove::fromString (found.toString()) == found, "groove text round trip");
+
+        // rolling
+        CHECK (GrooveMaker::roll (*kit, found, 0.0f, 0.0f, 1) == found, "variation 0 keeps the groove");
+        int differing = 0, withRolls = 0;
+        for (int seed = 1; seed <= 20; ++seed)
+        {
+            auto g = GrooveMaker::roll (*kit, found, 0.8f, 1.0f, seed);
+            CHECK (g.isOn (kick, 0) && g.isOn (snare, 4) && g.isOn (snare, 12), "the backbone (kick on 1, snare on 2 and 4) stays");
+            differing += (g == found) ? 0 : 1;
+            bool rolled = false;
+            for (int pad = 0; pad < (int) kit->pads.size(); ++pad)
+                for (int st = 0; st < 16; ++st)
+                    rolled |= g.isOn (pad, st) && g.repeats (pad, st) > 1;
+            withRolls += rolled ? 1 : 0;
+        }
+        CHECK (differing == 20 && withRolls >= 15, "rolls should give new grooves with drum rolls (" << differing << ", " << withRolls << ")");
+        CHECK (! (GrooveMaker::roll (*kit, found, 0.8f, 0.5f, 7) == GrooveMaker::roll (*kit, found, 0.8f, 0.5f, 8)), "different seeds, different grooves");
+
+        // swing and roll timing
+        Groove t;
+        t.velocity[0][1] = 100; t.roll[0][1] = 1;      // an odd 16th
+        t.velocity[0][4] = 100; t.roll[0][4] = 3;      // a triplet roll on beat 2
+        std::vector<double> times;
+        t.forEachHit (0.75f, [&] (const Groove::Hit& h) { times.push_back (h.ppq); });
+        std::sort (times.begin(), times.end());
+        CHECK (times.size() == 4 && std::abs (times[0] - 0.375) < 1e-9 && std::abs (times[1] - 1.0) < 1e-9
+               && std::abs (times[2] - 1.0 - 0.375 / 3) < 1e-9, "swing/roll timing wrong");   // an on-beat step lasts 0.375 under 75 % swing
+
+        // swing in the loop MIDI export (quantised)
+        MidiOptions mo;
+        mo.bpm = kit->bpm; mo.quantize = 4; mo.swing = 0.6f;
+        Groove odd;
+        odd.velocity[(size_t) hat][3] = 90; odd.roll[(size_t) hat][3] = 1;
+        auto seq = GrooveMaker::padSequence (*kit, odd, hat, mo);
+        CHECK (seq.getNumEvents() == 2 && (int) seq.getEventPointer (0)->message.getTimeStamp() == 720 + 48, "groove MIDI swing tick wrong");
+
+        // playback through the processor, driven by a fake DAW transport
+        struct FakeHost : juce::AudioPlayHead
+        {
+            double ppq = 0.0, bpm = 120.0; bool playing = true;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo p; p.setPpqPosition (ppq); p.setBpm (bpm); p.setIsPlaying (playing); return p;
+            }
+        } host;
+        DrumkitCloneProcessor proc;
+        proc.setPlayConfigDetails (0, 2, 48000.0, 512);
+        proc.prepareToPlay (48000.0, 512);
+        proc.setKit (kit);
+        Groove one;
+        one.velocity[(size_t) kick][0] = 120; one.roll[(size_t) kick][0] = 1;
+        proc.setGroove (one);
+        proc.setPlayHead (&host);
+        auto firstSound = [&] (double startPpq, int blocks)
+        {
+            proc.prepareToPlay (48000.0, 512);      // silence anything still ringing
+            host.ppq = startPpq;
+            juce::AudioBuffer<float> out (2, 512);
+            for (int b = 0; b < blocks; ++b)
+            {
+                juce::MidiBuffer none;
+                proc.processBlock (out, none);
+                for (int i = 0; i < 512; ++i)
+                    if (std::abs (out.getSample (0, i)) > 1.0e-4f) return b * 512 + i;
+                host.ppq += 512 * host.bpm / 60.0 / 48000.0;
+            }
+            return -1;
+        };
+        // how long after its trigger a pad's sample becomes audible (the 2 ms lead-in fades from silence)
+        auto latencyOf = [&] (int pad)
+        {
+            proc.prepareToPlay (48000.0, 512);
+            const bool sync = proc.grooveSync.load();
+            proc.grooveSync.store (false);
+            juce::AudioBuffer<float> out (2, 512);
+            juce::MidiBuffer m;
+            m.addEvent (juce::MidiMessage::noteOn (10, DrumkitCloneProcessor::firstNote + pad, (juce::uint8) 120), 0);
+            proc.processBlock (out, m);
+            proc.grooveSync.store (sync);
+            for (int i = 0; i < 512; ++i)
+                if (std::abs (out.getSample (0, i)) > 1.0e-4f) return i;
+            return -1;
+        };
+        CHECK (firstSound (3.75, 40) == -1, "groove must not play when sync is off");
+        proc.grooveSync.store (true);
+        // from 3.75 quarter notes the next bar starts 0.25 ppq later = 6000 samples at 120 bpm / 48 kHz
+        const int at = firstSound (3.75, 40);
+        const int kickLatency = latencyOf (kick);
+        std::cout << "  synced to the DAW: kick at sample " << at - kickLatency << " (expected 6000)\n";
+        CHECK (std::abs (at - kickLatency - 6000) <= 1, "groove not locked to the host's bars");
+        host.playing = false;
+        CHECK (firstSound (0.0, 40) == -1, "groove stops when the DAW stops");
+
+        // preview with swing: a hat on step 1 at 75 % swing sits at 0.375 ppq = 9000 samples
+        Groove sw;
+        sw.velocity[(size_t) hat][1] = 120; sw.roll[(size_t) hat][1] = 1;
+        proc.setGroove (sw);
+        proc.apvts.getParameter ("swing")->setValueNotifyingHost (1.0f);    // 75 %
+        proc.setPlayHead (nullptr);
+        proc.grooveBpm.store (120.0);
+        proc.setGroovePreview (true);
+        const int hatLatency = latencyOf (hat);
+        proc.setGroovePreview (false);
+        proc.setGroovePreview (true);       // restart from the top
+        const int swungAt = firstSound (0.0, 40) - hatLatency;
+        std::cout << "  preview, 75 % swing: hat at sample " << swungAt << " (expected 9000)\n";
+        CHECK (std::abs (swungAt - 9000) <= 1, "swing not applied in playback");
+        proc.setGroovePreview (false);
+
+        // state
+        proc.grooveVariation.store (0.25f);
+        juce::MemoryBlock state;
+        proc.getStateInformation (state);
+        DrumkitCloneProcessor other;
+        other.setStateInformation (state.getData(), (int) state.getSize());
+        CHECK (other.getGroove() == sw && other.grooveSync.load() && std::abs (other.getSwing() - 0.75f) < 1e-4f
+               && std::abs (other.grooveVariation.load() - 0.25f) < 1e-6f, "groove settings should be saved");
+
+        // every note of a groove with rolls on the last step stays inside the loop
+        for (int seed = 1; seed <= 30; ++seed)
+        {
+            auto g = GrooveMaker::roll (*kit, found, 0.8f, 1.0f, seed);
+            for (int pad = 0; pad < (int) kit->pads.size(); ++pad)
+            {
+                auto sq = GrooveMaker::padSequence (*kit, g, pad, mo);
+                for (auto* ev : sq)
+                    CHECK (ev->message.getTimeStamp() < 16 * 240, "a note runs past the end of the loop (seed " << seed << ")");
+            }
+        }
+
+        // roll + drag MIDI through the processor
+        proc.setGroove (found);
+        proc.rollNewGroove();
+        auto files = proc.writeGrooveMidiForDrag();
+        CHECK (files.size() >= 3, "groove MIDI should have a file per drum used, got " << files.size());
+        for (auto& f : files)
+        {
+            juce::FileInputStream in ((juce::File (f)));
+            juce::MidiFile mf;
+            CHECK (mf.readFrom (in) && mf.getLastTimestamp() <= 16 * 240, "groove MIDI should be one bar long");
+        }
     }
 
     std::cout << (failures == 0 ? "ALL PASSED" : "FAILED") << " (" << failures << " failures)\n";

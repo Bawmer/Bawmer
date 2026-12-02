@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "KitAnalyzer.h"
 #include "MidiExport.h"
+#include "Groove.h"
 #include <array>
 #include <atomic>
 
@@ -75,6 +76,28 @@ public:
     std::atomic<int> midiQuantize { 0 }, midiNoteMap { dkc::MidiOptions::padNotes }, midiLayout { dkc::MidiOptions::filePerDrum };
 
     double getMidiBpm() const;
+    /** Sets the tempo used for MIDI and the groove; an unedited groove is re-read at the new tempo. */
+    void setMidiTempo (double bpm);
+
+    //==============================================================================
+    // Groove: a step sequencer over the pads, with swing and rolls
+    void setGroove (const dkc::Groove&);
+    dkc::Groove getGroove() const;
+    dkc::Groove getOriginalGroove() const;          // what the analysis found
+    void restoreOriginalGroove();
+    void rollNewGroove();
+    void setGrooveLength (int steps);
+    juce::StringArray writeGrooveMidiForDrag() const;
+
+    std::atomic<bool> grooveSync { false };          // play the groove when the DAW plays
+    std::atomic<float> grooveVariation { 0.6f }, grooveRolls { 0.3f };
+    void setGroovePreview (bool shouldPlay);
+    bool isGroovePreviewing() const                  { return groovePreview.load(); }
+    /** The step being played (for the UI), or -1. */
+    int getGrooveStep() const                        { return grooveStep.load (std::memory_order_relaxed); }
+    float getSwing() const                           { return swingParam->load() / 100.0f; }
+    /** Tempo the groove previews at when the host gives none. */
+    std::atomic<double> grooveBpm { 120.0 };
     dkc::MidiOptions getMidiOptions() const;
     /** Writes MIDI files to a temp folder for dragging; pad = -1 for all pads. */
     juce::StringArray writeMidiForDrag (int pad = -1) const;
@@ -117,6 +140,14 @@ private:
     std::array<std::atomic<int>, dkc::kMaxPads> padTriggerCount;
     std::array<std::atomic<float>*, dkc::kMaxPads> gainParams {}, tuneParams {}, panParams {};
     std::atomic<float>* masterParam = nullptr;
+    std::atomic<float>* swingParam = nullptr;
+
+    // groove: message-thread copy plus the audio thread's copy (swapped under audioLock)
+    dkc::Groove groove, originalGroove, audioGroove;
+    std::atomic<bool> groovePreview { false }, previewRestart { false };
+    std::atomic<int> grooveStep { -1 };
+    double previewPpq = 0.0, lastGrooveEnd = -1.0;
+    void collectGrooveHits (int numSamples, struct EventList&);
 
     // kit ownership / analysis
     juce::CriticalSection kitLock;

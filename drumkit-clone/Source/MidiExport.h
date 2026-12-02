@@ -15,6 +15,7 @@ struct MidiOptions
     int quantize = 0;                 // 0 = off, otherwise grid steps per beat (2 = 1/8, 4 = 1/16, 8 = 1/32)
     int noteMap = padNotes;
     int layout = filePerDrum;
+    float swing = 0.5f;               // 0.5 = straight .. 0.75; applied to quantised notes and grooves
 };
 
 class MidiExport

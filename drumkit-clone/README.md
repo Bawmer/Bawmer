@@ -63,6 +63,27 @@ You can also drop an audio file straight onto a pad to replace that pad's sound,
 or onto an empty pad to add it - a kit can be built from your own one-shots
 without analysing anything.
 
+## Groove: swing, rolls and new grooves
+
+Click **GROOVE** (above the pads) for a step sequencer over the kit. It starts with
+the groove found in the loop (its first bar, or two), quantised to 16ths.
+
+![Groove](docs/groove.png)
+
+| Control | What it does |
+| --- | --- |
+| Steps | Click to add or remove a hit; drag up/down on a hit for its velocity. Right-click (or shift-click) a hit for a **roll**: x2, x3, x4 strokes within the step. Click a drum's name to hear it. |
+| Swing | 50 % is straight, ~58 % a light shuffle, 66 % triplet swing, 75 % hard. Pushes every second 16th late. It is a plug-in parameter, so it can be automated, and it also swings the quantised **DRAG MIDI TO DAW** export. |
+| Roll new groove | A new groove from this kit, built on the one in the loop: the kick on 1 and snare/clap on 2 and 4 stay, everything else is re-dealt with weights that suit each drum (busy hats, syncopated kicks, ghost notes, open hats on the off-beats, tom fills at the end). Click again for another take; **Original** brings back the loop's groove. |
+| Variation | How far a new groove moves from the original (0 % = same). |
+| Rolls | How many drum rolls a new groove gets: crescendo snare/tom rolls into the next loop, hi-hat ratchets, the odd kick double. |
+| Length | 1 or 2 bars. |
+| Preview | Plays the groove on its own, at the BPM box's tempo (or the DAW's). |
+| Sync to DAW | Plays the groove whenever the DAW plays, locked to its bars and tempo. |
+| Drag groove MIDI | Drops the groove - swing and rolls included - into the DAW, one MIDI track per drum (per the Notes / Files settings), exactly one or two bars long so it loops cleanly. |
+
+The groove, swing and settings are saved with the project.
+
 ## Loop to MIDI tracks
 
 After a loop is analysed, hold **DRAG MIDI TO DAW** and drop it on your DAW's track

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
 
-project(DrumkitClone VERSION 1.0.0 LANGUAGES C CXX)
+project(DrumkitClone VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,6 +49,8 @@ target_sources(DrumkitClone PRIVATE
         Source/MidiExport.cpp
         Source/DrumSeparator.cpp
         Source/TimeStretch.cpp
+        Source/Groove.cpp
+        Source/GrooveView.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
@@ -92,6 +94,8 @@ if(DKC_BUILD_TESTS)
         Source/MidiExport.cpp
         Source/DrumSeparator.cpp
         Source/TimeStretch.cpp
+        Source/Groove.cpp
+        Source/GrooveView.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp)
     target_include_directories(DrumkitCloneTests PRIVATE Source)
