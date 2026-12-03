@@ -21,6 +21,10 @@ pub struct LeakReport {
     pub gateway: Option<String>,
     /// Tunnel address the gateway saw.
     pub tunnel_ip: Option<String>,
+    /// Address the encrypted packets arrived from (this device's public
+    /// address as seen by the gateway).
+    #[serde(default)]
+    pub outer_ip: Option<String>,
     /// The system resolver's query reached the gateway through the tunnel.
     pub dns_ok: bool,
     /// What went wrong, if anything.
@@ -65,6 +69,7 @@ pub fn run(gw: Ipv4Addr, expect_ip: Ipv4Addr) -> LeakReport {
         tunnel_ok: false,
         gateway: None,
         tunnel_ip: None,
+        outer_ip: None,
         dns_ok: false,
         problems: Vec::new(),
     };
@@ -72,6 +77,7 @@ pub fn run(gw: Ipv4Addr, expect_ip: Ipv4Addr) -> LeakReport {
         Ok(ans) => {
             r.gateway = field(&ans, "gw");
             r.tunnel_ip = field(&ans, "tun");
+            r.outer_ip = field(&ans, "ip");
             r.tunnel_ok = r.tunnel_ip.as_deref() == Some(&expect_ip.to_string());
             if !r.tunnel_ok {
                 r.problems.push(format!(

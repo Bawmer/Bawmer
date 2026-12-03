@@ -268,6 +268,16 @@ impl Drop for Client {
     }
 }
 
+impl PacketIo for ss_platform::tun::Tun {
+    fn recv(&self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<usize>> {
+        ss_platform::tun::Tun::recv(self, buf, timeout)
+    }
+
+    fn send(&self, pkt: &[u8]) -> io::Result<()> {
+        ss_platform::tun::Tun::send(self, pkt)
+    }
+}
+
 /// In-memory packet device: the test side reads what the tunnel delivers and
 /// injects packets as if the OS had sent them.
 #[derive(Default)]

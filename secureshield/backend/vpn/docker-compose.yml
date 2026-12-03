@@ -1,0 +1,38 @@
+# Three SecureShield demo VPN gateways (ADR-0012).
+#
+#   docker compose -f backend/vpn/docker-compose.yml up --build
+#
+# Ports 51821-51823/udp are published on 127.0.0.1 only. To serve other
+# machines, change the host IP below and point clients at this host with
+#   ssctl vpn gateway demo-host <this-host-ip>
+#
+# Demo keys are derived from public seeds: anyone can impersonate these
+# gateways. They are for trying the product, not for privacy.
+x-gateway: &gateway
+  build:
+    context: ../..
+    dockerfile: backend/vpn/Dockerfile
+  image: secureshield/ss-gateway:dev
+  restart: unless-stopped
+  # NAT: real internet access through the gateway (needs NET_ADMIN + TUN).
+  cap_add: [NET_ADMIN]
+  devices: ["/dev/net/tun:/dev/net/tun"]
+  sysctls:
+    net.ipv4.ip_forward: "1"
+  environment:
+    SS_GW_UPSTREAM_DNS: "1.1.1.1:53"
+    SS_GW_NAT: "eth0"
+
+services:
+  demo-fra:
+    <<: *gateway
+    command: ["--demo", "1"]
+    ports: ["127.0.0.1:51821:51821/udp"]
+  demo-ams:
+    <<: *gateway
+    command: ["--demo", "2"]
+    ports: ["127.0.0.1:51822:51822/udp"]
+  demo-nyc:
+    <<: *gateway
+    command: ["--demo", "3"]
+    ports: ["127.0.0.1:51823:51823/udp"]

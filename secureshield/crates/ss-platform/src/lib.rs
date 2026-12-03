@@ -19,6 +19,9 @@
 //!   unprivileged user cannot forge (audit A-01). Windows: volume serial +
 //!   NTFS file ID + USN. Unix: ctime + device + inode.
 //!
+//! * [`tun`] — layer-3 TUN adapters for the VPN (Linux `/dev/net/tun`,
+//!   Windows Wintun loaded from an absolute path).
+//!
 //! This is the only crate where `unsafe` is permitted. Every unsafe block
 //! carries a `SAFETY:` comment, enforced by `clippy::undocumented_unsafe_blocks`.
 
@@ -27,6 +30,7 @@ pub mod ipc;
 pub mod keyprotect;
 pub mod securefile;
 pub mod stamp;
+pub mod tun;
 
 /// Default data directory: `%ProgramData%\\SecureShield` on Windows,
 /// `$XDG_DATA_HOME/secureshield` (or `~/.local/share/secureshield`) elsewhere.

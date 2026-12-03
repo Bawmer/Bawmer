@@ -1,0 +1,22 @@
+[package]
+name = "ss-gateway"
+description = "SecureShield demo VPN gateway (userspace WireGuard responder, optional NAT on Linux)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ss-gateway"
+path = "src/main.rs"
+
+[dependencies]
+ss-vpn.workspace = true
+ss-platform.workspace = true
+serde_json.workspace = true
+clap = { version = "4.5", features = ["derive", "env"] }
+ctrlc = "3.4"
+
+[lints]
+workspace = true

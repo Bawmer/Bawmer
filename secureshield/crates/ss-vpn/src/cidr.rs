@@ -103,6 +103,19 @@ impl FromStr for Cidr4 {
     }
 }
 
+impl serde::Serialize for Cidr4 {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Cidr4 {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 /// `base` minus every network in `remove`, as a minimal list of networks.
 pub fn subtract(base: &[Cidr4], remove: &[Cidr4]) -> Vec<Cidr4> {
     fn go(n: Cidr4, remove: &[Cidr4], out: &mut Vec<Cidr4>) {
