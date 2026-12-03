@@ -22,6 +22,7 @@ end-to-end encrypted; server cannot read) · **Opt-in** (only with telemetry con
 | **RuleVersion / ModelVersion** | id, kind, version, sha256, applied_at | last 2 kept | No |
 | **VerdictCache** | path, size, mtime_ns, sig_version, sha256, level (non-threats only). Phase 2 switches the key to NTFS file ID + USN | invalidated on sigdb change, rollback, exclusion change | No |
 | **VpnSession** | id, location_id, protocol, started_at, ended_at, bytes_up, bytes_down | 30 days (local stats only) | bytes total only, for Free quota: Server (no timestamps/IPs) |
+| **WebEvent** | id, ts, source (dns/browser/email), host, url (≤ 1000 chars), category, action (block/warn/proceed), reason (migration 0005; deduplicated 60 s, ≤ 120/min) | 30 days | No (aggregate block counts for cloud reputation: Opt-in, Phase 9) |
 | **VaultEntry** | id, ciphertext (XChaCha20-Poly1305), nonce, updated_at, revision | until deleted | E2E (sync) |
 | **AuditLog** | id, ts, actor (user/service/policy), action, target | 1 year | No |
 | **License (cache)** | status, paid_until / started_at, last_verified_at, signed_token | until replaced | — (comes from server) |

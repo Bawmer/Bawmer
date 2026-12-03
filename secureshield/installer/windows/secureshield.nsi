@@ -21,6 +21,10 @@
 ;     sign-in (minimized to the tray); admin actions in it trigger UAC.
 ;   * Activates the bundled signatures (`ssctl sigdb install`) — a scan never runs without them.
 ;   * Adds the program directory to the machine PATH; Start-menu shortcuts run elevated.
+;   * Web shield: native messaging host (ss-webhost.exe) registered for Chrome, Edge,
+;     Chromium, Firefox and Thunderbird; the extension / add-in builds are copied to
+;     <InstallDir>\extensions. The service's DNS filter adds an NRPT rule that it
+;     removes on stop; uninstall removes it again in any case (`ssctl web reset`).
 ;   * Registers in Settings > Apps with an uninstaller that can keep or remove data.
 
 Unicode true
@@ -145,6 +149,12 @@ Function un.onInit
   StrCpy $DataDir "$APPDATA\SecureShield"
 FunctionEnd
 
+; Register the native messaging host for one browser family (HKLM, 64-bit view;
+; Chrome and Firefox read both views).
+!macro NativeHost BASE MANIFEST
+  WriteRegStr HKLM "${BASE}\NativeMessagingHosts\com.secureshield.webhost" "" "$INSTDIR\${MANIFEST}"
+!macroend
+
 Section "SecureShield" SecMain
   SectionIn RO
 
@@ -191,6 +201,9 @@ Section "SecureShield" SecMain
   File "${STAGE}\SecureShield.exe"
   File "${STAGE}\wintun.dll"
   File "${STAGE}\wintun-LICENSE.txt"
+  File "${STAGE}\ss-webhost.exe"
+  File "${STAGE}\webhost-chrome.json"
+  File "${STAGE}\webhost-mozilla.json"
   File "${STAGE}\README.txt"
   File "${STAGE}\LICENSE.txt"
   File "${STAGE}\THIRD-PARTY-NOTICES.txt"
@@ -199,6 +212,10 @@ Section "SecureShield" SecMain
   File "${STAGE}\licenses\*.txt"
   SetOutPath "$INSTDIR\signatures"
   File "${STAGE}\baseline.ssdb"
+  RMDir /r "$INSTDIR\extensions"
+  SetOutPath "$INSTDIR\extensions"
+  File /r "${STAGE}\extensions\*.*"
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   ; ---- activate signatures (verified against the key pinned in ssctl.exe) -
@@ -246,6 +263,12 @@ Section "SecureShield" SecMain
   nsExec::ExecToLog 'sc.exe start ${SVC}'
   Pop $0
 
+  ; ---- native messaging host (browser extension, Thunderbird add-in) --------
+  !insertmacro NativeHost "Software\Google\Chrome" "webhost-chrome.json"
+  !insertmacro NativeHost "Software\Microsoft\Edge" "webhost-chrome.json"
+  !insertmacro NativeHost "Software\Chromium" "webhost-chrome.json"
+  !insertmacro NativeHost "Software\Mozilla" "webhost-mozilla.json"
+
   ; ---- PATH ----------------------------------------------------------------
   InitPluginsDir
   File "/oname=$PLUGINSDIR\path-tool.ps1" "path-tool.ps1"
@@ -267,6 +290,7 @@ Section "SecureShield" SecMain
     '/k "cd /d "$INSTDIR" && ssctl --help"' "$INSTDIR\secureshield.ico" 0
   !insertmacro RunAsAdminLink "$SMPROGRAMS\SecureShield\SecureShield Command Prompt.lnk"
   CreateShortcut "$SMPROGRAMS\SecureShield\Quick-start guide.lnk" "$INSTDIR\README.txt"
+  CreateShortcut "$SMPROGRAMS\SecureShield\Browser extension.lnk" "$INSTDIR\extensions\README.txt"
   CreateShortcut "$SMPROGRAMS\SecureShield\Uninstall SecureShield.lnk" "$INSTDIR\uninstall.exe"
 
   ; ---- Settings > Apps -----------------------------------------------------
@@ -299,6 +323,9 @@ Section "Uninstall"
   ; VPN: kill-switch rules, routes, NRPT entries left by a crash.
   nsExec::ExecToLog '"$INSTDIR\ssctl.exe" --data-dir "$DataDir" vpn reset'
   Pop $0
+  ; Web shield: the DNS filter's NRPT rule (removed on service stop; again here).
+  nsExec::ExecToLog '"$INSTDIR\ssctl.exe" --data-dir "$DataDir" web reset'
+  Pop $0
   nsExec::ExecToLog '"$INSTDIR\ssctl.exe" --data-dir "$DataDir" shield remove-decoys'
   Pop $0
 
@@ -324,6 +351,14 @@ Section "Uninstall"
   Delete "$INSTDIR\SecureShield.exe"
   Delete "$INSTDIR\wintun.dll"
   Delete "$INSTDIR\wintun-LICENSE.txt"
+  Delete "$INSTDIR\ss-webhost.exe"
+  Delete "$INSTDIR\webhost-chrome.json"
+  Delete "$INSTDIR\webhost-mozilla.json"
+  RMDir /r "$INSTDIR\extensions"
+  DeleteRegKey HKLM "Software\Google\Chrome\NativeMessagingHosts\com.secureshield.webhost"
+  DeleteRegKey HKLM "Software\Microsoft\Edge\NativeMessagingHosts\com.secureshield.webhost"
+  DeleteRegKey HKLM "Software\Chromium\NativeMessagingHosts\com.secureshield.webhost"
+  DeleteRegKey HKLM "Software\Mozilla\NativeMessagingHosts\com.secureshield.webhost"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"

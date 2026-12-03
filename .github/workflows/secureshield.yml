@@ -126,6 +126,24 @@ jobs:
       - run: node design/build-tokens.mjs --check
       - run: node design/check-contrast.mjs
 
+  # Browser extension: unit tests, then Chromium end to end against ssd and
+  # ss-webhost (native messaging), offline and with the app.
+  extension:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: secureshield/extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: secureshield }
+      - run: npm test
+      - run: npm install --no-save --no-package-lock playwright@1.49.1 && npx playwright install --with-deps chromium
+      - run: npm run e2e
+
   # Builds the Windows installer with an ephemeral signing key that is pinned
   # into this CI build only (SS_TEST_PINNED_KEY). Release installers are built
   # with the offline release key and refuse that variable.
@@ -137,6 +155,8 @@ jobs:
         with: { targets: x86_64-pc-windows-gnu }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: secureshield }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
       - run: sudo apt-get update && sudo apt-get install -y nsis mingw-w64
       - name: Build installer (CI key)
         run: |
@@ -385,6 +405,43 @@ jobs:
             & $ss vpn reset
             Stop-Process -Id $gw.Id -Force -ErrorAction SilentlyContinue
           }
+      - name: "Web shield: checks, DNS filter (NRPT), native host, e-mail scan"
+        run: |
+          $ss = "$env:ProgramFiles\SecureShield\ssctl.exe"
+          for ($i = 0; $i -lt 30; $i++) { $st = & $ss web status; if ($st -match 'web shield\s+on' -and $st -match 'DNS filter\s+on .*listening') { break }; Start-Sleep 1 }
+          $st
+          if ($st -notmatch 'web shield\s+on') { throw 'web shield not on (trial = Premium)' }
+          & $ss web check http://malware.secureshield.test/x; if ($LASTEXITCODE -ne 3) { throw "malware check exit $LASTEXITCODE" }
+          & $ss web check https://suspicious.secureshield.test/; if ($LASTEXITCODE -ne 2) { throw "suspicious check exit $LASTEXITCODE" }
+          & $ss web check https://www.microsoft.com/; if ($LASTEXITCODE -ne 0) { throw "clean check exit $LASTEXITCODE" }
+          $rule = Get-DnsClientNrptRule | Where-Object Comment -eq 'SecureShield Web'
+          if (-not $rule) { throw 'DNS filter NRPT rule missing' }
+          $rule | Format-List Namespace, NameServers, Comment
+          Clear-DnsClientCache
+          $a = Resolve-DnsName -Type A -DnsOnly c2.secureshield.test -ErrorAction SilentlyContinue
+          if (($a | Where-Object IPAddress).IPAddress -ne '0.0.0.0') { throw "blocked name resolved to $($a.IPAddress)" }
+          $ok = Resolve-DnsName -Type A -DnsOnly www.microsoft.com -ErrorAction Stop
+          if (-not ($ok | Where-Object IPAddress)) { throw 'normal names do not resolve through the filter' }
+          & $ss web block blocked.example.com
+          Clear-DnsClientCache
+          $b = Resolve-DnsName -Type A -DnsOnly blocked.example.com -ErrorAction SilentlyContinue
+          if (($b | Where-Object IPAddress).IPAddress -ne '0.0.0.0') { throw 'user block list not applied to DNS' }
+          & $ss web unlist blocked.example.com
+          foreach ($k in 'Google\Chrome', 'Microsoft\Edge', 'Chromium', 'Mozilla') {
+            $m = (Get-ItemProperty "HKLM:\SOFTWARE\$k\NativeMessagingHosts\com.secureshield.webhost").'(default)'
+            if (!(Test-Path $m)) { throw "native host manifest for $k missing: $m" }
+          }
+          $j = Get-Content "$env:ProgramFiles\SecureShield\webhost-chrome.json" -Raw | ConvertFrom-Json
+          if ($j.allowed_origins[0] -ne 'chrome-extension://ninmakhkmlbhlfjkknemgebialkhmibm/') { throw 'wrong allowed origin' }
+          foreach ($e in 'chrome\manifest.json', 'firefox\manifest.json', 'thunderbird\manifest.json', 'README.txt') {
+            if (!(Test-Path "$env:ProgramFiles\SecureShield\extensions\$e")) { throw "extensions\$e missing" }
+          }
+          # A link to a malware address makes the mail dangerous (no attachment, so Defender stays out of it).
+          $eml = "$env:RUNNER_TEMP\mail.eml"
+          [IO.File]::WriteAllText($eml, "From: a@example.com`r`nTo: b@example.com`r`nSubject: invoice`r`nContent-Type: text/plain`r`n`r`nPay here: http://malware.secureshield.test/pay`r`n")
+          & $ss email scan $eml; if ($LASTEXITCODE -ne 3) { throw "email scan exit $LASTEXITCODE" }
+          $ev = & $ss web events; $ev
+          if (-not ($ev -match 'c2\.secureshield\.test')) { throw 'DNS block not in the event log' }
       - name: Dashboard as a non-admin user (user channel yes, admin actions no)
         run: |
           $ui = "$env:ProgramFiles\SecureShield\SecureShield.exe"
@@ -420,6 +477,9 @@ jobs:
           if (Get-Service SecureShield -ErrorAction SilentlyContinue) { throw 'service not removed by uninstall' }
           if (Get-NetFirewallRule -Group 'SecureShield VPN' -ErrorAction SilentlyContinue) { throw 'VPN firewall rules left' }
           if (Get-DnsClientNrptRule | Where-Object Comment -eq 'SecureShield VPN') { throw 'VPN NRPT rules left' }
+          if (Get-DnsClientNrptRule | Where-Object Comment -eq 'SecureShield Web') { throw 'web shield NRPT rule left' }
+          if (Test-Path 'HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.secureshield.webhost') { throw 'native host registration left' }
+          if (Test-Path "$env:ProgramFiles\SecureShield\extensions") { throw 'extensions folder left' }
           if (Test-Path "$env:ProgramFiles\SecureShield\wintun.dll") { throw 'wintun.dll not removed' }
           $setup = (Get-ChildItem SecureShield-Setup-*-x64.exe).FullName
           Start-Process $setup -ArgumentList '/S' -Wait

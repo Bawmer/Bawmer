@@ -4,7 +4,7 @@
 #   without the development trust store), signs the baseline signature bundle,
 #   proves the bundle is accepted by the pinned key, then runs makensis.
 #
-# Requirements: rustup target x86_64-pc-windows-gnu, mingw-w64, nsis, unzip.
+# Requirements: rustup target x86_64-pc-windows-gnu, mingw-w64, nsis, unzip, node (>= 20).
 # Usage: SS_SIGNING_KEY=/path/to/signing.key [SIG_VERSION=1] [WINTUN_ZIP=/path/wintun-0.14.1.zip] \
 #          installer/windows/build.sh
 # Without WINTUN_ZIP the Wintun driver package is downloaded from wintun.net.
@@ -29,8 +29,8 @@ DIST="$ROOT/dist"
 rm -rf "$STAGE"; mkdir -p "$STAGE" "$DIST"
 
 echo "==> ssctl.exe + ssd.exe + SecureShield.exe ($TARGET, release configuration)"
-cargo build --release --locked --target "$TARGET" -p ss-cli -p ss-service -p ss-ui --no-default-features
-cp "target/$TARGET/release/ssctl.exe" "target/$TARGET/release/ssd.exe" "$STAGE/"
+cargo build --release --locked --target "$TARGET" -p ss-cli -p ss-service -p ss-ui -p ss-webhost --no-default-features
+cp "target/$TARGET/release/ssctl.exe" "target/$TARGET/release/ssd.exe" "target/$TARGET/release/ss-webhost.exe" "$STAGE/"
 cp "target/$TARGET/release/secureshield.exe" "$STAGE/SecureShield.exe"
 
 echo "==> Wintun driver (VPN adapter), pinned"
@@ -50,6 +50,29 @@ fi
 echo "$WINTUN_DLL_SHA256  $WINTUN_DIR/bin/amd64/wintun.dll" | sha256sum -c -
 cp "$WINTUN_DIR/bin/amd64/wintun.dll" "$STAGE/wintun.dll"
 sed 's/\r*$/\r/' "$WINTUN_DIR/LICENSE.txt" > "$STAGE/wintun-LICENSE.txt"
+
+echo "==> browser extension + Thunderbird add-in, native messaging host manifests"
+node extension/build.mjs --out "$STAGE/extensions" --web signatures/web.json
+CHROME_ID="$(sed -n 's/^pub const CHROME_ID: &str = "\(.*\)";/\1/p' crates/ss-webhost/src/main.rs)"
+cat > "$STAGE/webhost-chrome.json" <<JSON
+{
+  "name": "com.secureshield.webhost",
+  "description": "SecureShield Web Shield",
+  "path": "ss-webhost.exe",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://$CHROME_ID/"]
+}
+JSON
+cat > "$STAGE/webhost-mozilla.json" <<JSON
+{
+  "name": "com.secureshield.webhost",
+  "description": "SecureShield Web Shield",
+  "path": "ss-webhost.exe",
+  "type": "stdio",
+  "allowed_extensions": ["webshield@secureshield.test", "mailshield@secureshield.test"]
+}
+JSON
+sed 's/\r*$/\r/' "$HERE/EXTENSIONS.txt" > "$STAGE/extensions/README.txt"
 
 echo "==> host ssctl (release configuration) for signing + verification"
 cargo build --release --locked -p ss-cli --no-default-features
@@ -76,7 +99,7 @@ cp "$HERE/README.txt" "$HERE/LICENSE.txt" "$STAGE/"
   echo "wintun.dll: Wintun $WINTUN_VERSION by WireGuard LLC, unmodified prebuilt and signed"
   echo "binary, redistributed under its licence (wintun-LICENSE.txt)."
   echo
-  cargo tree --locked -p ss-cli -p ss-service -p ss-ui --no-default-features --target "$TARGET" -e normal,build \
+  cargo tree --locked -p ss-cli -p ss-service -p ss-ui -p ss-webhost --no-default-features --target "$TARGET" -e normal,build \
       --prefix none --format '{p} | {l}' 2>/dev/null \
     | sed 's/ (proc-macro)//; s/ (\*)//; s/ ([^)]*)//' | grep -v '^ss-' | sort -u
 } | sed 's/$/\r/' > "$STAGE/THIRD-PARTY-NOTICES.txt"

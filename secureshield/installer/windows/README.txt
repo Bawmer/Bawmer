@@ -1,10 +1,11 @@
-SecureShield Premium 0.3 (Preview) - Quick start
+SecureShield Premium 0.6 (Preview) - Quick start
 ================================================
 
 This preview contains the SecureShield dashboard app, the SecureShield Protection
-service (real-time protection, scheduled scans, signature updates), the scan
-engine and the `ssctl` command-line tool. Firewall, VPN, web shield and the
-password vault arrive in later releases; the dashboard marks them as such.
+service (real-time protection, scheduled scans, signature updates, firewall,
+VPN, web and e-mail shield), the scan engine, the browser extension and the
+`ssctl` command-line tool. The password vault and the other features marked
+"Coming soon" in the dashboard arrive in later releases.
 
 Dashboard
 ---------
@@ -62,6 +63,28 @@ Common commands (ssctl is on the PATH)
   ssctl update --set-source <folder or https URL>   automatic updates (every 4 h)
   ssctl update                           check for signature updates now
 
+Web shield (Premium; included in the trial)
+-------------------------------------------
+The service filters DNS for the whole PC: known malware, phishing and malware
+control server addresses resolve to nothing in every program. Turning the web
+shield off in the dashboard (Web page) removes the filter again.
+  ssctl web status                       shield, DNS filter, counters
+  ssctl web check <url>                  0 = allowed, 2 = warning, 3 = blocked
+  ssctl web events                       recent blocks and warnings
+  ssctl web category trackers block      categories: malware phishing c2
+                                         suspicious trackers ads (block|warn|allow)
+  ssctl web allow <domain> / block <domain> / unlist <domain>
+  ssctl web dns off                      keep the browser extension, no DNS filter
+  ssctl email scan <file.eml> [--quarantine]
+                                         attachments and links of a saved e-mail
+
+Browser extension (Chrome, Edge, Firefox) and Thunderbird add-in
+  Start menu > SecureShield > Browser extension explains how to add them from
+  C:\Program Files\SecureShield\extensions. The extension warns before phishing
+  and malware pages, blocks trackers and ads, upgrades to HTTPS, reduces
+  fingerprinting and cancels dangerous downloads. It also works without the app
+  (basic lists); with the app it uses the full lists and your settings.
+
 Exit codes: 0 = no threats, 1 = threats found, 2 = error.
 
 What gets quarantined automatically
@@ -87,5 +110,8 @@ Known limitations of this preview
     does not block execution yet; that needs the kernel driver (Phase 2b).
   * There is no public update server yet. Updates work from a folder or an
     HTTPS mirror that you set with `ssctl update --set-source`.
+  * HTTPS traffic is not decrypted: the web shield judges addresses (DNS and
+    browser extension), not page content. The extension is not in the browser
+    stores yet, so it is added in developer mode (see the extension guide).
   * Detection uses a small demo rule set. It is not a substitute for Microsoft
     Defender, so keep Defender enabled.

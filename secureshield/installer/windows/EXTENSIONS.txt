@@ -1,0 +1,41 @@
+SecureShield browser extension and Thunderbird add-in
+=====================================================
+
+This folder contains:
+  chrome\        Google Chrome and Microsoft Edge (Manifest V3)
+  firefox\       Mozilla Firefox (128 or later)
+  thunderbird\   Mozilla Thunderbird (128 or later), e-mail shield add-in
+
+The extension is not published in the browser stores yet, so you add it once by
+hand. It connects to the SecureShield app automatically (the installer already
+registered the link "com.secureshield.webhost"). Without the app, it still
+protects with its built-in basic lists.
+
+Google Chrome / Microsoft Edge
+  1. Open chrome://extensions (Edge: edge://extensions).
+  2. Turn on "Developer mode".
+  3. Click "Load unpacked" and choose
+     C:\Program Files\SecureShield\extensions\chrome
+  4. Pin the SecureShield icon. The popup shows "App" when the link works.
+
+Mozilla Firefox (temporary until the add-on is signed by Mozilla)
+  1. Open about:debugging#/runtime/this-firefox
+  2. "Load Temporary Add-on..." and choose
+     C:\Program Files\SecureShield\extensions\firefox\manifest.json
+  Firefox removes temporary add-ons when it closes.
+
+Mozilla Thunderbird
+  1. Tools > Developer Tools > Debug Add-ons.
+  2. "Load Temporary Add-on..." and choose
+     C:\Program Files\SecureShield\extensions\thunderbird\manifest.json
+  3. Open an e-mail and click the SecureShield button to scan its attachments
+     and links; dangerous attachments can be moved to the quarantine.
+
+What the extension does
+  * Warning page before phishing, malware and malware control server sites
+    (look-alike domains too); leaving is the default, continuing needs a click
+    (for dangerous sites, after ticking "I understand the risk")
+  * Blocks trackers and ads, upgrades http:// to https:// (falls back if a
+    site has no HTTPS), reduces browser fingerprinting
+  * Cancels downloads from dangerous addresses
+  * Badge on the toolbar icon: "!" = warning, "x" = blocked page

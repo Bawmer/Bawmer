@@ -2,7 +2,7 @@
 // (all test domains map to 127.0.0.1). First without the SecureShield app
 // (bundled lists), then with ssd + ss-webhost (native messaging).
 //
-//   node build.mjs && node --test test/e2e/
+//   npm run e2e
 //
 // SS_BIN_DIR: directory with ssd, ssctl and ss-webhost (default: cargo build).
 

@@ -3,11 +3,14 @@
 All-in-one consumer security suite: antivirus, ransomware shield, firewall, no-logs VPN,
 web/email shield, password vault, breach monitor, cleanup — one dashboard, one subscription.
 
-**Status: Phase 4 complete** — ransomware shield (file versioning, decoys, automatic freeze and
-one-click rollback), behaviour shield (stops shadow-copy deletion, macro droppers, disguised
-programs, reverse shells) and Windows Firewall management (app rules, stealth mode, connections),
-on top of the dashboard, real-time protection, schedules and signed updates. All user mode
-([ADR-0011](docs/adr/0011-ransomware-behavior-firewall.md)); kernel minifilter/WFP callout: Phase 2b.
+**Status: Phase 6 complete** — web shield (signed category lists, phishing heuristics, a DNS
+filter that blocks for every application, allow/block lists), e-mail shield (attachments, links,
+sender spoofing, quarantine, Thunderbird add-in) and a browser extension for Chrome, Edge and
+Firefox (warning page, tracker/ad blocking, anti-fingerprinting, HTTPS upgrade, download
+protection, works offline), without TLS interception ([ADR-0013](docs/adr/0013-web-email-shield.md)).
+Earlier phases: WireGuard VPN with kill switch and split tunnel ([ADR-0012](docs/adr/0012-vpn.md)),
+ransomware/behaviour shield and firewall ([ADR-0011](docs/adr/0011-ransomware-behavior-firewall.md)),
+dashboard, real-time protection, schedules and signed updates. Kernel minifilter/WFP: Phase 2b.
 See [`docs/roadmap.md`](docs/roadmap.md).
 
 Decisions taken: **Windows first** (Android second) · **Free + Premium subscription** with
@@ -25,11 +28,12 @@ Decisions taken: **Windows first** (Android second) · **Free + Premium subscrip
 Screenshots of the real app (`ss-ui`) rendering live data from a running `ssd`.
 
 ## Windows installer
-[`release/SecureShield-Setup-0.4.0-x64.exe`](release/SecureShield-Setup-0.4.0-x64.exe) (preview, Windows 10/11 x64, unsigned):
-dashboard + protection service (real-time, ransomware shield, behaviour shield, firewall, schedules, updates) + CLI + signed signatures v2,
+[`release/SecureShield-Setup-0.6.0-x64.exe`](release/SecureShield-Setup-0.6.0-x64.exe) (preview, Windows 10/11 x64, unsigned):
+dashboard + protection service (real-time, ransomware shield, behaviour shield, firewall, VPN, web/e-mail shield, schedules, updates)
++ CLI + browser extension / Thunderbird add-in with native messaging host + signed signatures v2,
 data locked to Administrators, autostart tray, Start-menu shortcuts and an uninstaller. Silent: `/S`; silent uninstall keeps data.
 Build: `SS_SIGNING_KEY=<release key> installer/windows/build.sh` (needs `mingw-w64`, `nsis`,
-and the rustup target `x86_64-pc-windows-gnu`). Design: [ADR-0007](docs/adr/0007-windows-installer.md).
+Node ≥ 20, and the rustup target `x86_64-pc-windows-gnu`). Design: [ADR-0007](docs/adr/0007-windows-installer.md).
 
 ## Layout
 ```
@@ -44,13 +48,16 @@ crates/ss-shield      ransomware shield: versioning, content analysis, burst + d
 crates/ss-behavior    behaviour rules on new processes, ransomware suspect termination, autostart watch
 crates/ss-firewall    Windows Firewall management (rules, stealth, connections)
 crates/ss-vpn         WireGuard VPN: tunnel (boringtun), split-tunnel routes, OS routes/DNS/kill switch, leak test
+crates/ss-web         web/e-mail shield: URL targets (PSL), signed lists, heuristics, policy, DNS filter, mail analysis
+crates/ss-webhost     `ss-webhost`: native messaging host between the browser extension and the service
 crates/ss-gateway     `ss-gateway`: demo/self-hosted WireGuard gateway (responder or NAT mode)
 crates/ss-agent       orchestration: scans, real-time single-file path, schedules, updates
 crates/ss-ipc         service control protocol
 crates/ss-service     `ssd`: Windows service / daemon (real-time protection, schedules, updates)
 crates/ss-ui          `SecureShield.exe`: dashboard (egui), tray, notifications
 crates/ss-cli         `ssctl` CLI
-signatures/           baseline YARA rules + hash list (demo content, not a production feed)
+signatures/           baseline YARA rules, hash list, web lists (demo content, not a production feed)
+extension/            browser extension (MV3: Chrome/Edge/Firefox) + Thunderbird add-in, build script, tests
 scripts/              demo.sh (end-to-end walkthrough), bench.py (throughput benchmark)
 installer/windows/    NSIS installer, build script, icon, shipped README/licence
 backend/vpn/          Dockerfile + compose file for the three demo gateways in NAT mode
@@ -64,7 +71,7 @@ in [ADR-0001](docs/adr/0001-architecture.md) and are created in the phase that f
 ## Build & run
 Requires Rust stable (≥ 1.89) and Node 22 (design tooling only).
 ```bash
-cargo test --workspace                  # 214 unit + integration tests (VPN namespace/TUN tests: SS_NETNS_TESTS=1 SS_TUN_TESTS=1 as root)
+cargo test --workspace                  # 241 Rust unit + integration tests (VPN namespace/TUN tests: SS_NETNS_TESTS=1 SS_TUN_TESTS=1 as root)
 cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/demo.sh                       # keygen → sign → install → scan EICAR → quarantine → restore
 python3 scripts/bench.py                # 20k-file / ~1 GB throughput benchmark
@@ -76,7 +83,7 @@ export SS_DATA_DIR=~/.local/share/secureshield      # default; Windows: %Program
 ssctl sigdb keygen --out ./dev-keys                  # publisher side (keep signing.key offline)
 ssctl sigdb trust ./dev-keys/signing.pub
 ssctl sigdb build --rules signatures/baseline.yar --hashes signatures/hashes.json \
-                  --version 1 --key ./dev-keys/signing.key --out baseline.ssdb
+                  --web signatures/web.json --version 1 --key ./dev-keys/signing.key --out baseline.ssdb
 ssctl sigdb install baseline.ssdb                    # verify, compile-check, activate
 ssctl scan ~/Downloads                               # exit 0 clean, 1 threats, 2 error
 ssctl scan --quick | --full | --report-only | --json | --no-cache
@@ -94,10 +101,14 @@ ssctl behavior rules
 ssctl vpn status | gateways | connect [ID] | disconnect | leaktest
 ssctl vpn killswitch on|off | lan on|off | split all|exclude|include NETS... | reset
 ssctl vpn gateway add --id .. --name .. --endpoint .. --key .. --subnet .. | gateway remove ID | demo-host HOST
+ssctl web status | check <url> | events | shield|dns|heuristics on|off | reset
+ssctl web category <malware|phishing|c2|suspicious|trackers|ads> block|warn|allow
+ssctl web allow|block|unlist <domain>
+ssctl email scan <file.eml> [--quarantine] | email shield on|off
 ssctl license show | set free|trial|premium [--days N]
 ss-gateway --demo all [--bind 0.0.0.0] [--upstream-dns 1.1.1.1:53] [--nat eth0]   # 3 demo gateways
-ssd run [--data-dir D]                               # service in console mode (dev/Linux)
-secureshield [--page dashboard|protection|shield|firewall|vpn|quarantine|history|settings] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
+ssd run [--data-dir D] [--dns-listen ADDR]           # service in console mode (dev/Linux)
+secureshield [--page dashboard|protection|shield|firewall|vpn|web|quarantine|history|settings] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
 ```
 
 ### Design tooling
@@ -111,7 +122,18 @@ open design/ui-kit.html                 # dashboard / component preview
 fmt · clippy `-D warnings` · tests on Ubuntu + Windows · release build artifacts ·
 cargo-deny (licences, advisories, sources) · CycloneDX SBOM · line coverage (cargo-llvm-cov) ·
 design-token drift + contrast · VPN end to end as root in network namespaces (`vpn-netns`) ·
-Windows installer e2e incl. VPN with Wintun, kill switch and leak test (`installer-test`).
+browser extension unit + Chromium e2e with native messaging (`extension`) ·
+Windows installer e2e incl. VPN with Wintun, kill switch and leak test, web shield DNS filter
+(NRPT), native host registration and e-mail scan (`installer-test`).
+
+### Browser extension
+```bash
+cd extension && npm test                  # unit tests (node --test)
+node build.mjs                            # dist/{chrome,firefox,thunderbird}
+npm run e2e                               # Chromium e2e (needs playwright), offline + with ssd/ss-webhost
+```
+Load `dist/chrome` via chrome://extensions → Developer mode → Load unpacked. The installer
+registers the native messaging host for Chrome, Edge, Chromium, Firefox and Thunderbird.
 
 ### VPN quick start
 ```bash
