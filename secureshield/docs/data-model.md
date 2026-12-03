@@ -23,7 +23,9 @@ end-to-end encrypted; server cannot read) · **Opt-in** (only with telemetry con
 | **VerdictCache** | path, size, mtime_ns, sig_version, sha256, level (non-threats only). Phase 2 switches the key to NTFS file ID + USN | invalidated on sigdb change, rollback, exclusion change | No |
 | **VpnSession** | id, location_id, protocol, started_at, ended_at, bytes_up, bytes_down | 30 days (local stats only) | bytes total only, for Free quota: Server (no timestamps/IPs) |
 | **WebEvent** | id, ts, source (dns/browser/email), host, url (≤ 1000 chars), category, action (block/warn/proceed), reason (migration 0005; deduplicated 60 s, ≤ 120/min) | 30 days | No (aggregate block counts for cloud reputation: Opt-in, Phase 9) |
-| **VaultEntry** | id, ciphertext (XChaCha20-Poly1305), nonce, updated_at, revision | until deleted | E2E (sync) |
+| **VaultEntry** | In the user's `vault.ssv`, not in SQLite (ADR-0014): id, rev, updated, nonce, ct (AES-256-GCM under the data key; AAD binds vault id, entry id, revision). Header: vault_id, Argon2id params + salt, wrapped data key | until deleted | E2E (sync, Phase 9) |
+| **BreachWatch** | In the user's `monitor.json`: watched addresses (normalised), findings (breach id, name, date, exposed fields, first_seen, resolved), last check + data version, last report month | until removed | No (lookups send salted address keys to the local service only) |
+| **TrackerDaily** | `tracker_daily` (migration 0006): day, owner (company on the signed list or "Other"), count | 400 days | No |
 | **AuditLog** | id, ts, actor (user/service/policy), action, target | 1 year | No |
 | **License (cache)** | status, paid_until / started_at, last_verified_at, signed_token | until replaced | — (comes from server) |
 
@@ -37,8 +39,8 @@ end-to-end encrypted; server cannot read) · **Opt-in** (only with telemetry con
 | **VpnLocation** | id, country, city, flags (streaming/p2p), gateway_pool | static |
 | **VpnAccountKey** | device_id, wg_public_key, issued_at, expires_at (≤24 h) | deleted on expiry |
 | **VpnUsage** | device_id, month, bytes_total | 2 months (Free quota only) |
-| **BreachSubscription** | id, user_id, email_hash (SHA-256), verified_at | until removed |
-| **BreachRecord** | id, source_name, breach_date, exposed_fields[], email_hash_prefix | per source licence |
+| **BreachSubscription** | id, user_id, address key (same salted SHA-256 as the bundle), verified_at — Phase 9; in the MVP the watch list stays on the device | until removed |
+| **BreachRecord** | id, source_name, breach_date, exposed_fields[], address keys `sha256("ss-breach-v1\|" + normalised address)`; shipped to clients in the signed bundle (`BundleBody.breaches`) | per source licence |
 | **ReputationHash** | sha256, level, first_seen, last_seen, source | indefinite (no personal data) |
 | **SignatureBundle** | version, url, sha256, signature, published_at | indefinite |
 | **TelemetryEvent** | random install_id (rotated monthly), event, props_json, day | 90 days, opt-in only |

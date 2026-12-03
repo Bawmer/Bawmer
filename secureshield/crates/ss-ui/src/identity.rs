@@ -246,7 +246,11 @@ impl Identity {
             // The first round waits (up to a minute) for the service status,
             // which says whether breach monitoring is licensed.
             let waiting = status.is_none() && started.elapsed() < Duration::from_secs(60);
-            let kick = if waiting { None } else { lock(&self.kick).take() };
+            let kick = if waiting {
+                None
+            } else {
+                lock(&self.kick).take()
+            };
             if !waiting && (kick.is_some() || last_slow.elapsed() >= Duration::from_secs(60)) {
                 last_slow = Instant::now();
                 self.slow_round(lang, status.as_ref(), kick == Some(true));

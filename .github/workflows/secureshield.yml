@@ -450,6 +450,27 @@ jobs:
           & $ss email scan $eml; if ($LASTEXITCODE -ne 3) { throw "email scan exit $LASTEXITCODE" }
           $ev = & $ss web events; $ev
           if (-not ($ev -match 'c2\.secureshield\.test')) { throw 'DNS block not in the event log' }
+      - name: "Identity: password vault, breach monitor, privacy"
+        run: |
+          $ss = "$env:ProgramFiles\SecureShield\ssctl.exe"
+          $env:SS_VAULT = "$env:RUNNER_TEMP\ci-vault.ssv"
+          $env:SS_MONITOR = "$env:RUNNER_TEMP\ci-monitor.json"
+          $m = 'correct horse battery staple 42'
+          $m | & $ss vault --password-stdin init; if ($LASTEXITCODE -ne 0) { throw "vault init exit $LASTEXITCODE" }
+          $m | & $ss vault --password-stdin add --title CI --user ci@example.com --url https://ci.example --generate
+          if ($LASTEXITCODE -ne 0) { throw "vault add exit $LASTEXITCODE" }
+          $l = $m | & $ss vault --password-stdin list; $l
+          if (-not ($l -match 'ci@example\.com')) { throw 'entry not listed' }
+          $h = (Get-Content $env:SS_VAULT -Raw)
+          if ($h -match 'ci@example') { throw 'vault file contains plaintext' }
+          & $ss breach add breached@secureshield.test; if ($LASTEXITCODE -ne 1) { throw "breach add exit $LASTEXITCODE (expected 1: found)" }
+          $b = & $ss breach list; $b
+          if (-not ($b -match 'Change the password')) { throw 'no guidance' }
+          & $ss privacy permissions; if ($LASTEXITCODE -ne 0) { throw "privacy permissions exit $LASTEXITCODE" }
+          & $ss privacy usage; if ($LASTEXITCODE -ne 0) { throw "privacy usage exit $LASTEXITCODE" }
+          $r = & $ss privacy report --json | ConvertFrom-Json
+          if ($r.monitored -ne 1 -or $r.open_breaches -lt 1) { throw "report: $($r | ConvertTo-Json -Compress)" }
+          if ($null -eq $r.camera_apps) { throw 'camera usage not read on Windows' }
       - name: Dashboard as a non-admin user (user channel yes, admin actions no)
         run: |
           $ui = "$env:ProgramFiles\SecureShield\SecureShield.exe"

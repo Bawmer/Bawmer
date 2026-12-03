@@ -1001,9 +1001,10 @@ fn data(req: &Request, store: Option<&ss_store::Store>, shared: &Shared) -> Opti
         }),
         Request::WebEvents { limit } => Ok(crate::web::events_response(store, limit)),
         Request::TrackerStats { days } => crate::breach::tracker_stats(store, days),
-        Request::TrackerReport { ref day, ref counts } => {
-            crate::breach::tracker_report(store, shared, day, counts)
-        }
+        Request::TrackerReport {
+            ref day,
+            ref counts,
+        } => crate::breach::tracker_report(store, shared, day, counts),
         _ => return None,
     };
     Some(r.unwrap_or_else(|e| Response::err(format!("database: {e}"))))
@@ -1042,7 +1043,9 @@ fn ipc_loop(mut server: Server, user: bool, db: &std::path::Path, cmds: &Cmds, s
             Ok(req) if user && !req.allowed_for_user() => Response::err(
                 "this action needs administrator rights (use the admin channel / UAC)",
             ),
-            Ok(req) => data(&req, store.as_ref(), shared).unwrap_or_else(|| handle(&req, cmds, shared)),
+            Ok(req) => {
+                data(&req, store.as_ref(), shared).unwrap_or_else(|| handle(&req, cmds, shared))
+            }
             Err(e) => Response::err(format!("bad request: {e}")),
         };
         let _deadline = ss_platform::ipc::IoDeadline::new(Duration::from_secs(10));

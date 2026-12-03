@@ -79,7 +79,7 @@ cargo build --release --locked -p ss-cli --no-default-features
 HOST="$ROOT/target/release/ssctl"
 
 echo "==> sign baseline bundle v$SIG_VERSION"
-"$HOST" sigdb build --rules signatures/baseline.yar --hashes signatures/hashes.json --web signatures/web.json \
+"$HOST" sigdb build --rules signatures/baseline.yar --hashes signatures/hashes.json --web signatures/web.json --breaches signatures/breaches.json \
   --version "$SIG_VERSION" --key "$SS_SIGNING_KEY" --out "$STAGE/baseline.ssdb"
 
 echo "==> verify the bundle against the key pinned in the binary"

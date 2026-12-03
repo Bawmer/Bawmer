@@ -744,7 +744,10 @@ impl Store {
                 rusqlite::params![day, owner.chars().take(64).collect::<String>(), to_i64(*n).min(1_000_000)],
             )?;
         }
-        tx.execute("DELETE FROM tracker_daily WHERE day < date('now', '-400 days')", [])?;
+        tx.execute(
+            "DELETE FROM tracker_daily WHERE day < date('now', '-400 days')",
+            [],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -757,7 +760,9 @@ impl Store {
         let mut st = self
             .conn
             .prepare("SELECT day, owner, count FROM tracker_daily WHERE day >= ?1 ORDER BY day, count DESC LIMIT 20000")?;
-        let rows = st.query_map([since_day], |r| Ok((r.get(0)?, r.get(1)?, to_u64(r.get(2)?))))?;
+        let rows = st.query_map([since_day], |r| {
+            Ok((r.get(0)?, r.get(1)?, to_u64(r.get(2)?)))
+        })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -1354,15 +1359,23 @@ mod tests {
     fn tracker_counts_add_up() {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path().join("t.db")).unwrap();
-        s.add_tracker_counts("2026-12-01", &[("Google".into(), 3), ("Meta".into(), 1)]).unwrap();
-        s.add_tracker_counts("2026-12-01", &[("Google".into(), 2)]).unwrap();
-        s.add_tracker_counts("2026-12-02", &[("Google".into(), u64::MAX)]).unwrap();
-        s.add_tracker_counts("2001-01-01", &[("Old".into(), 1)]).unwrap();
+        s.add_tracker_counts("2026-12-01", &[("Google".into(), 3), ("Meta".into(), 1)])
+            .unwrap();
+        s.add_tracker_counts("2026-12-01", &[("Google".into(), 2)])
+            .unwrap();
+        s.add_tracker_counts("2026-12-02", &[("Google".into(), u64::MAX)])
+            .unwrap();
+        s.add_tracker_counts("2001-01-01", &[("Old".into(), 1)])
+            .unwrap();
         let rows = s.tracker_counts("2026-01-01").unwrap();
         assert_eq!(rows[0], ("2026-12-01".into(), "Google".into(), 5));
         assert_eq!(rows[1], ("2026-12-01".into(), "Meta".into(), 1));
         assert_eq!(rows[2].2, 1_000_000, "capped");
-        assert!(s.tracker_counts("2000-01-01").unwrap().iter().all(|r| r.0 != "2001-01-01"));
+        assert!(s
+            .tracker_counts("2000-01-01")
+            .unwrap()
+            .iter()
+            .all(|r| r.0 != "2001-01-01"));
     }
 
     #[test]

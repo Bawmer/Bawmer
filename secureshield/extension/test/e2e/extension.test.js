@@ -205,7 +205,7 @@ test('with the SecureShield app: service verdicts, user block list, reports', as
   ssctl('sigdb', 'keygen', '--out', join(work, 'keys'));
   ssctl('sigdb', 'trust', join(work, 'keys', 'signing.pub'));
   ssctl('sigdb', 'build', '--rules', join(root, 'signatures/baseline.yar'), '--hashes', join(root, 'signatures/hashes.json'),
-    '--web', join(root, 'signatures/web.json'), '--version', '1', '--key', join(work, 'keys', 'signing.key'), '--out', join(work, 'b.ssdb'));
+    '--web', join(root, 'signatures/web.json'), '--breaches', join(root, 'signatures/breaches.json'), '--version', '1', '--key', join(work, 'keys', 'signing.key'), '--out', join(work, 'b.ssdb'));
   ssctl('sigdb', 'install', join(work, 'b.ssdb'));
   ssctl('web', 'block', 'blocked-by-user.example.test');
   // Password vault: trial licence, a vault with one login, the agent unlocked.

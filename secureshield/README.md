@@ -3,7 +3,11 @@
 All-in-one consumer security suite: antivirus, ransomware shield, firewall, no-logs VPN,
 web/email shield, password vault, breach monitor, cleanup — one dashboard, one subscription.
 
-**Status: Phase 6 complete** — web shield (signed category lists, phishing heuristics, a DNS
+**Status: Phase 7 complete** — password vault (AES-256-GCM, Argon2id, auto-lock, browser
+autofill, TOTP, secure notes, password health, imports from browsers/Bitwarden/1Password/LastPass),
+breach monitor (salted local address index, guidance, notifications, monthly privacy report) and
+privacy dashboard (camera/microphone use with alerts, app permissions, tracker networks), all
+local-first ([ADR-0014](docs/adr/0014-identity-privacy.md)). Phase 6: web shield (signed category lists, phishing heuristics, a DNS
 filter that blocks for every application, allow/block lists), e-mail shield (attachments, links,
 sender spoofing, quarantine, Thunderbird add-in) and a browser extension for Chrome, Edge and
 Firefox (warning page, tracker/ad blocking, anti-fingerprinting, HTTPS upgrade, download
@@ -25,12 +29,16 @@ Decisions taken: **Windows first** (Android second) · **Free + Premium subscrip
 |---|---|
 | ![Dashboard incident](docs/screenshots/dashboard-incident-dark.png) | ![Shield incident](docs/screenshots/shield-incident-dark.png) |
 
+| Password vault | Breach monitor |
+|---|---|
+| ![Passwords](docs/screenshots/passwords-light.png) | ![Breach monitor](docs/screenshots/breach-light.png) |
+
 Screenshots of the real app (`ss-ui`) rendering live data from a running `ssd`.
 
 ## Windows installer
-[`release/SecureShield-Setup-0.6.0-x64.exe`](release/SecureShield-Setup-0.6.0-x64.exe) (preview, Windows 10/11 x64, unsigned):
-dashboard + protection service (real-time, ransomware shield, behaviour shield, firewall, VPN, web/e-mail shield, schedules, updates)
-+ CLI + browser extension / Thunderbird add-in with native messaging host + signed signatures v2,
+[`release/SecureShield-Setup-0.7.0-x64.exe`](release/SecureShield-Setup-0.7.0-x64.exe) (preview, Windows 10/11 x64, unsigned):
+dashboard (with password vault, breach monitor, privacy) + protection service (real-time, ransomware shield, behaviour shield, firewall, VPN, web/e-mail shield, schedules, updates)
++ CLI + browser extension / Thunderbird add-in with native messaging host + signed signatures v3 (incl. demo breach data),
 data locked to Administrators, autostart tray, Start-menu shortcuts and an uninstaller. Silent: `/S`; silent uninstall keeps data.
 Build: `SS_SIGNING_KEY=<release key> installer/windows/build.sh` (needs `mingw-w64`, `nsis`,
 Node ≥ 20, and the rustup target `x86_64-pc-windows-gnu`). Design: [ADR-0007](docs/adr/0007-windows-installer.md).
@@ -49,7 +57,8 @@ crates/ss-behavior    behaviour rules on new processes, ransomware suspect termi
 crates/ss-firewall    Windows Firewall management (rules, stealth, connections)
 crates/ss-vpn         WireGuard VPN: tunnel (boringtun), split-tunnel routes, OS routes/DNS/kill switch, leak test
 crates/ss-web         web/e-mail shield: URL targets (PSL), signed lists, heuristics, policy, DNS filter, mail analysis
-crates/ss-webhost     `ss-webhost`: native messaging host between the browser extension and the service
+crates/ss-webhost     `ss-webhost`: native messaging host between the browser extension, the service and the vault agent
+crates/ss-vault       password vault: file format + crypto, agent, TOTP, strength, health audit, import/export, breach monitor state
 crates/ss-gateway     `ss-gateway`: demo/self-hosted WireGuard gateway (responder or NAT mode)
 crates/ss-agent       orchestration: scans, real-time single-file path, schedules, updates
 crates/ss-ipc         service control protocol
@@ -83,7 +92,7 @@ export SS_DATA_DIR=~/.local/share/secureshield      # default; Windows: %Program
 ssctl sigdb keygen --out ./dev-keys                  # publisher side (keep signing.key offline)
 ssctl sigdb trust ./dev-keys/signing.pub
 ssctl sigdb build --rules signatures/baseline.yar --hashes signatures/hashes.json \
-                  --web signatures/web.json --version 1 --key ./dev-keys/signing.key --out baseline.ssdb
+                  --web signatures/web.json --breaches signatures/breaches.json --version 1 --key ./dev-keys/signing.key --out baseline.ssdb
 ssctl sigdb install baseline.ssdb                    # verify, compile-check, activate
 ssctl scan ~/Downloads                               # exit 0 clean, 1 threats, 2 error
 ssctl scan --quick | --full | --report-only | --json | --no-cache
@@ -106,9 +115,13 @@ ssctl web category <malware|phishing|c2|suspicious|trackers|ads> block|warn|allo
 ssctl web allow|block|unlist <domain>
 ssctl email scan <file.eml> [--quarantine] | email shield on|off
 ssctl license show | set free|trial|premium [--days N]
+ssctl vault init | unlock | lock | status | list [Q] | show ID [--reveal] | add|edit … [--generate] | rm ID | totp ID
+ssctl vault generate | strength | audit [--online] | import FILE | export --format csv|json | passwd | serve
+ssctl breach status | add|remove EMAIL | check | list [--all] | resolve ID [--email E]
+ssctl privacy usage [--watch] | permissions | trackers [--days N] | report [--month YYYY-MM] [--json]
 ss-gateway --demo all [--bind 0.0.0.0] [--upstream-dns 1.1.1.1:53] [--nat eth0]   # 3 demo gateways
 ssd run [--data-dir D] [--dns-listen ADDR]           # service in console mode (dev/Linux)
-secureshield [--page dashboard|protection|shield|firewall|vpn|web|quarantine|history|settings] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
+secureshield [--page dashboard|protection|shield|firewall|vpn|web|passwords|breach|privacy|quarantine|history|settings] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
 ```
 
 ### Design tooling

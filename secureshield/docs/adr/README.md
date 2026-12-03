@@ -14,3 +14,4 @@
 | [0011](0011-ransomware-behavior-firewall.md) | Ransomware shield, behaviour shield and firewall in user mode | Accepted |
 | [0012](0012-vpn.md) | WireGuard VPN: userspace data plane, kill switch, split tunnel, demo gateways | Accepted |
 | [0013](0013-web-email-shield.md) | Web/e-mail shield and browser extension without TLS interception | Accepted |
+| [0014](0014-identity-privacy.md) | Password vault, breach monitor and privacy dashboard (local-first) | Accepted |

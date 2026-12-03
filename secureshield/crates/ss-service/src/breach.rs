@@ -113,7 +113,11 @@ pub(crate) fn tracker_report(
         .iter()
         .filter(|c| c.count > 0)
         .map(|c| {
-            let owner = if known.contains(&c.owner) { c.owner.clone() } else { "Other".into() };
+            let owner = if known.contains(&c.owner) {
+                c.owner.clone()
+            } else {
+                "Other".into()
+            };
             (owner, c.count.min(100_000))
         })
         .collect();
@@ -122,7 +126,10 @@ pub(crate) fn tracker_report(
 }
 
 /// `tracker_stats`.
-pub(crate) fn tracker_stats(store: &ss_store::Store, days: u32) -> Result<Response, ss_store::StoreError> {
+pub(crate) fn tracker_stats(
+    store: &ss_store::Store,
+    days: u32,
+) -> Result<Response, ss_store::StoreError> {
     let since = day_of(ss_store::now() - i64::from(days.clamp(1, 400) - 1) * 86_400);
     let rows = store.tracker_counts(&since)?;
     Ok(Response {

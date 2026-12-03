@@ -1,11 +1,12 @@
-SecureShield Premium 0.6 (Preview) - Quick start
+SecureShield Premium 0.7 (Preview) - Quick start
 ================================================
 
 This preview contains the SecureShield dashboard app, the SecureShield Protection
 service (real-time protection, scheduled scans, signature updates, firewall,
-VPN, web and e-mail shield), the scan engine, the browser extension and the
-`ssctl` command-line tool. The password vault and the other features marked
-"Coming soon" in the dashboard arrive in later releases.
+VPN, web and e-mail shield), the password vault, breach monitor and privacy
+dashboard, the scan engine, the browser extension and the `ssctl`
+command-line tool. Cleanup tools and the secure browser arrive in a later
+release.
 
 Dashboard
 ---------
@@ -98,12 +99,37 @@ Test it safely
   Microsoft Defender detects it as well and may remove it before SecureShield
   sees it.
 
+Password vault, breach monitor, privacy (Premium; included in the trial)
+--------------------------------------------------------------------------
+Dashboard > Passwords: create a vault with a master password. It is encrypted
+on this PC (AES-256-GCM, key from Argon2id) and locks itself after 15 minutes
+without use. The master password cannot be recovered - write it down.
+- Copy user names and passwords (the clipboard is cleared after 30 seconds),
+  2FA codes, password generator, health check (weak, reused, old, leaked).
+- Import: CSV exports of Chrome, Edge, Firefox, Bitwarden, LastPass,
+  1Password, or Bitwarden JSON. Delete the export file afterwards.
+- Autofill: with the browser extension installed, the popup lists the logins
+  for the site you are on; click one to fill it (the dashboard must be
+  running and the vault unlocked). Logins are only filled on their own site.
+- The vault file is %APPDATA%\SecureShield\vault.ssv. Back it up, or export.
+Dashboard > Breach Monitor: add your e-mail addresses. SecureShield checks
+them against known breaches on this PC (this preview ships demo data; try
+breached@secureshield.test) and tells you what to do.
+Dashboard > Privacy: which apps use the camera or microphone right now (you
+get a notification), which apps may use them, which tracker networks the
+extension blocked, and the monthly privacy report.
+  ssctl vault status | list | audit | import <file>
+  ssctl breach add <email> | list
+  ssctl privacy usage | permissions | trackers | report
+
 Uninstall
   Settings > Apps > SecureShield Premium (Preview), or the Start-menu entry.
   You are asked whether to keep the quarantine and history (default: keep).
   Silent: "C:\Program Files\SecureShield\uninstall.exe" /S   (keeps data)
 
 Known limitations of this preview
+  * Breach data is a small demo set; the live feed comes with the account
+    backend. Vault sync between devices comes with it as well.
   * Unsigned installer: SmartScreen shows "Windows protected your PC".
     Choose "More info" > "Run anyway".
   * Real-time protection detects files after they are written (user mode). It
