@@ -24,19 +24,25 @@ struct Args {
     mode: String,
     data_dir: PathBuf,
     instance: String,
+    dns_listen: Option<std::net::SocketAddr>,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
-    let mode = it
-        .next()
-        .ok_or("usage: ssd run|service [--data-dir DIR] [--instance NAME]")?;
+    let mode = it.next().ok_or(
+        "usage: ssd run|service [--data-dir DIR] [--instance NAME] [--dns-listen ADDR:PORT]",
+    )?;
     let mut data_dir = ss_agent::default_data_dir();
     let mut instance = "default".to_owned();
+    let mut dns_listen = None;
     while let Some(a) = it.next() {
         match a.as_str() {
             "--data-dir" => data_dir = PathBuf::from(it.next().ok_or("--data-dir needs a value")?),
             "--instance" => instance = it.next().ok_or("--instance needs a value")?,
+            "--dns-listen" => {
+                let v = it.next().ok_or("--dns-listen needs a value")?;
+                dns_listen = Some(v.parse().map_err(|_| format!("bad --dns-listen {v}"))?);
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -44,6 +50,7 @@ fn parse_args() -> Result<Args, String> {
         mode,
         data_dir,
         instance,
+        dns_listen,
     })
 }
 
@@ -81,6 +88,11 @@ fn main() -> ExitCode {
 fn config(args: &Args) -> service::Config {
     let mut cfg = service::Config::new(args.data_dir.clone());
     cfg.instance.clone_from(&args.instance);
+    if let Some(l) = args.dns_listen {
+        // A non-standard port cannot serve the system resolver.
+        cfg.dns.apply_os &= l.port() == 53;
+        cfg.dns.listen = l;
+    }
     cfg
 }
 

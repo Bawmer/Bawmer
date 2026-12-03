@@ -6,6 +6,7 @@
 
 mod protect;
 mod vpn;
+mod web;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ss_agent::{ActionPolicy, Agent, ScanOptions, ScanReport};
@@ -94,6 +95,12 @@ enum Cmd {
     /// Local license (Free / Trial / Premium).
     #[command(subcommand)]
     License(vpn::LicenseCmd),
+    /// Web shield: check addresses, categories, allow/block lists, DNS filter.
+    #[command(subcommand)]
+    Web(web::WebCmd),
+    /// E-mail shield: analyse messages, on/off.
+    #[command(subcommand)]
+    Email(web::EmailCmd),
     /// Detection history.
     Threats {
         /// Number of events to show.
@@ -372,6 +379,16 @@ fn run(cmd: Cmd, data_dir: &Path) -> CmdResult {
             open(data_dir)?;
             vpn::license(data_dir, &c)
         }
+        Cmd::Web(c) => {
+            if !matches!(
+                c,
+                web::WebCmd::Check { .. } | web::WebCmd::Status | web::WebCmd::Events { .. }
+            ) {
+                open(data_dir)?;
+            }
+            web::web(data_dir, c)
+        }
+        Cmd::Email(c) => web::email(data_dir, c),
     }
 }
 

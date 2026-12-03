@@ -125,7 +125,7 @@ fn endpoint(data_dir: &Path) -> ss_platform::ipc::Endpoint {
 }
 
 /// Call the service; user-level requests fall back to the user channel.
-fn call(data_dir: &Path, req: &Request) -> Result<Response, Box<dyn std::error::Error>> {
+pub(crate) fn call(data_dir: &Path, req: &Request) -> Result<Response, Box<dyn std::error::Error>> {
     let r = match ss_ipc::call(&endpoint(data_dir), req) {
         Err(_) if req.allowed_for_user() => ss_ipc::call(
             &ss_platform::ipc::Endpoint::user_for_data_dir(data_dir, "default"),
@@ -136,7 +136,7 @@ fn call(data_dir: &Path, req: &Request) -> Result<Response, Box<dyn std::error::
     Ok(r.map_err(|e| format!("cannot reach the SecureShield service ({e}). Is it running?"))?)
 }
 
-fn finish(r: &Response) -> ExitCode {
+pub(crate) fn finish(r: &Response) -> ExitCode {
     if let Some(m) = &r.message {
         if r.ok {
             println!("{m}");
