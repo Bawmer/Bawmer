@@ -251,6 +251,9 @@ pub struct Config {
     pub kdf: KdfParams,
     /// Offline breach hash list (`HASH[:count]` lines), if present.
     pub pwned_list: Option<PathBuf>,
+    /// The service's user endpoint (offline exposure check against the
+    /// signature bundle's list).
+    pub service: Option<Endpoint>,
     /// Range API base URL.
     pub range_api: String,
     /// Allow cheap KDF parameters (tests only).
@@ -264,6 +267,7 @@ impl Default for Config {
             auto_lock: DEFAULT_AUTO_LOCK,
             kdf: KdfParams::default(),
             pwned_list: None,
+            service: None,
             range_api: audit::RANGE_API.into(),
             allow_weak_kdf: false,
         }
@@ -592,6 +596,9 @@ impl Agent {
                     .map(|t| LocalList::parse(&t))
                 {
                     audit::audit(v.entries(), Some(&mut list), now)
+                } else if let Some(ep) = &cfg.service {
+                    let mut src = audit::ServiceRange::new(ep.clone());
+                    audit::audit(v.entries(), Some(&mut src), now)
                 } else {
                     audit::audit(v.entries(), None, now)
                 };

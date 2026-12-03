@@ -24,6 +24,7 @@ fn bundle(key: &SigningKey, version: u64) -> Vec<u8> {
             level: SigLevel::Malicious,
         }],
         web: ss_sigdb::WebLists::default(),
+        breaches: ss_sigdb::BreachData::default(),
     };
     ss_sigdb::encode(&body, version, T0, key).unwrap()
 }

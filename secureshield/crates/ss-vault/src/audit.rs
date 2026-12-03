@@ -130,6 +130,53 @@ impl ExposureSource for RangeApi {
     }
 }
 
+/// The SecureShield service's local list (signature bundle), asked the
+/// same k-anonymous way over the user channel.
+#[derive(Debug)]
+pub struct ServiceRange {
+    ep: ss_platform::ipc::Endpoint,
+    cache: HashMap<String, HashMap<String, u64>>,
+}
+
+impl ServiceRange {
+    /// Client for the service's user endpoint.
+    #[must_use]
+    pub fn new(ep: ss_platform::ipc::Endpoint) -> Self {
+        Self {
+            ep,
+            cache: HashMap::new(),
+        }
+    }
+}
+
+impl ExposureSource for ServiceRange {
+    fn count(&mut self, sha1_upper: &str) -> Result<u64, Error> {
+        if sha1_upper.len() != 40 {
+            return Err(Error::Invalid("bad hash".into()));
+        }
+        let (prefix, suffix) = sha1_upper.split_at(5);
+        if !self.cache.contains_key(prefix) {
+            let r = ss_ipc::call(
+                &self.ep,
+                &ss_ipc::Request::PwnedRange {
+                    prefix: prefix.into(),
+                },
+            )
+            .map_err(|e| Error::Network(format!("SecureShield service: {e}")))?;
+            let lines = r
+                .pwned
+                .ok_or_else(|| Error::Network(r.message.unwrap_or_else(|| "no answer".into())))?;
+            let m = lines
+                .iter()
+                .filter_map(|l| l.split_once(':'))
+                .map(|(s, c)| (s.to_ascii_uppercase(), c.parse().unwrap_or(1)))
+                .collect();
+            self.cache.insert(prefix.to_owned(), m);
+        }
+        Ok(self.cache[prefix].get(suffix).copied().unwrap_or(0))
+    }
+}
+
 /// One finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Item {

@@ -8,6 +8,7 @@
 //! The installer registers `ssd.exe service` as the auto-start Windows service
 //! `SecureShield` running as `LocalSystem`, with restart-on-failure recovery.
 
+mod breach;
 mod log;
 mod protect;
 mod service;

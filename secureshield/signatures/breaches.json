@@ -1,0 +1,44 @@
+{
+  "_comment": "Breach monitor demo data (fictional breaches, reserved example domains). Built into the signature bundle with `ssctl sigdb build --breaches`; addresses become salted SHA-256 keys and passwords SHA-1 hashes at build time. Real data comes from the Phase 9 backend.",
+  "breaches": [
+    {
+      "id": "shopmart-2025",
+      "name": "ShopMart",
+      "domain": "shopmart.example",
+      "date": "2025-03-14",
+      "added": "2025-04-02",
+      "fields": ["email", "password", "name", "address", "phone"],
+      "accounts": 12400000,
+      "description": "Customer database of an online retailer, passwords stored as unsalted MD5."
+    },
+    {
+      "id": "fitlog-2024",
+      "name": "FitLog",
+      "domain": "fitlog.example",
+      "date": "2024-08-30",
+      "added": "2024-10-11",
+      "fields": ["email", "username", "date_of_birth", "location"],
+      "accounts": 3100000,
+      "description": "Fitness tracking app; profile data and approximate locations."
+    },
+    {
+      "id": "gamehub-2023",
+      "name": "GameHub",
+      "domain": "gamehub.example",
+      "date": "2023-11-05",
+      "added": "2024-01-20",
+      "fields": ["email", "username", "password", "ip_address"],
+      "accounts": 48000000,
+      "description": "Gaming forum; bcrypt password hashes and sign-in IP addresses."
+    }
+  ],
+  "exposures": [
+    { "email": "alice@example.com", "breaches": ["shopmart-2025", "gamehub-2023"] },
+    { "email": "bob@example.org", "breaches": ["fitlog-2024"] },
+    { "email": "breached@secureshield.test", "breaches": ["shopmart-2025", "fitlog-2024", "gamehub-2023"] }
+  ],
+  "passwords": [
+    "password", "password1", "123456", "12345678", "qwerty", "letmein", "iloveyou",
+    "admin", "welcome", "monkey", "dragon", "football", "sunshine", "Passw0rd!", "hunter2"
+  ]
+}

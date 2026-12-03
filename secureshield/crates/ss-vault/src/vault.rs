@@ -470,7 +470,7 @@ impl Unlocked {
 }
 
 /// Atomic owner-only write.
-fn write_private(path: &Path, data: &[u8]) -> Result<(), Error> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), Error> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

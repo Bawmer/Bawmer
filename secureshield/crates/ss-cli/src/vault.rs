@@ -201,7 +201,7 @@ impl Conn {
                 .vault
                 .clone()
                 .unwrap_or_else(ss_vault::vault::default_path),
-            pwned_list: Some(data_dir.join("sigdb").join("pwned.txt")).filter(|p| p.exists()),
+            service: Some(Endpoint::user_for_data_dir(data_dir, "default")),
             ..Config::default()
         };
         let ag = Agent::new(cfg);
@@ -561,7 +561,9 @@ pub fn vault(data_dir: &Path, a: VaultArgs) -> CmdResult {
             if let Some(e) = d["exposure_error"].as_str() {
                 out!("exposure check failed: {e}");
             } else if !online {
-                println!("(exposure: local list only; add --online for the full check)");
+                println!(
+                    "(exposure: SecureShield's local list only; add --online for the full check)"
+                );
             }
         }
         VaultCmd::Import { file } => {
@@ -651,7 +653,7 @@ fn serve(a: &VaultArgs, data_dir: &Path) -> CmdResult {
             .vault
             .clone()
             .unwrap_or_else(ss_vault::vault::default_path),
-        pwned_list: Some(data_dir.join("sigdb").join("pwned.txt")).filter(|p| p.exists()),
+        service: Some(Endpoint::user_for_data_dir(data_dir, "default")),
         ..Config::default()
     };
     let ag = Agent::new(cfg);

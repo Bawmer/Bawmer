@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 const BASELINE: &str = include_str!("../../../signatures/baseline.yar");
 const HASHES: &str = include_str!("../../../signatures/hashes.json");
 const WEB: &str = include_str!("../../../signatures/web.json");
+const BREACHES: &str = include_str!("../../../signatures/breaches.json");
 
 fn hex_key(b: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -50,6 +51,9 @@ fn fixture(name: &str) -> (Fx, Config) {
             yara_rules: BASELINE.into(),
             hashes,
             web: serde_json::from_str(WEB).unwrap(),
+            breaches: serde_json::from_str::<ss_sigdb::BreachSource>(BREACHES)
+                .unwrap()
+                .compile(),
         },
         1,
         now,
@@ -751,6 +755,77 @@ fn dns_filter_fails_open_without_working_upstreams() {
             .web_dns_os
             .load(std::sync::atomic::Ordering::SeqCst),
         "system DNS must stay unchanged"
+    );
+    h.shutdown();
+}
+
+#[test]
+fn breach_lookups_and_password_ranges() {
+    let (_fx, cfg) = fixture("breach");
+    let h = service::start(&cfg).unwrap();
+    assert!(wait_until(Duration::from_secs(10), || h
+        .shared()
+        .status()
+        .breach
+        .catalog
+        == 3));
+    let st = h.shared().status().breach;
+    assert!(
+        st.available && st.passwords > 10 && st.data_version.is_some(),
+        "{st:?}"
+    );
+    let alice = ss_sigdb::email_key("Alice@Example.com").unwrap();
+    let nobody = ss_sigdb::email_key("nobody@example.net").unwrap();
+    let r = call(
+        &h,
+        &Request::BreachCheck {
+            keys: vec![alice.clone(), nobody],
+        },
+    );
+    let hits = r.breaches.unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|b| b.key == alice));
+    assert!(hits
+        .iter()
+        .any(|b| b.name == "ShopMart" && b.fields.contains(&"password".to_owned())));
+    assert!(
+        !call(
+            &h,
+            &Request::BreachCheck {
+                keys: vec!["alice@example.com".into()]
+            }
+        )
+        .ok
+    );
+    assert!(
+        !call(
+            &h,
+            &Request::BreachCheck {
+                keys: vec![alice; 40]
+            }
+        )
+        .ok
+    );
+    // "password" = 5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8
+    let p = call(
+        &h,
+        &Request::PwnedRange {
+            prefix: "5baa6".into(),
+        },
+    )
+    .pwned
+    .unwrap();
+    assert!(p
+        .iter()
+        .any(|l| l.starts_with("1E4C9B93F3F0682250B6CF8331B7EE68FD8:")));
+    assert!(
+        !call(
+            &h,
+            &Request::PwnedRange {
+                prefix: "xyz".into()
+            }
+        )
+        .ok
     );
     h.shutdown();
 }

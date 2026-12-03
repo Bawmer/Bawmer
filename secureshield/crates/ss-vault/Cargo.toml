@@ -24,6 +24,8 @@ thiserror.workspace = true
 zeroize.workspace = true
 ureq.workspace = true
 ss-platform.workspace = true
+ss-sigdb.workspace = true
+ss-ipc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

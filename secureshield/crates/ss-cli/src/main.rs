@@ -4,6 +4,7 @@
 //! Data directory: `--data-dir`, else `SS_DATA_DIR`, else
 //! `%ProgramData%\SecureShield` (Windows) / `$XDG_DATA_HOME/secureshield`.
 
+mod breach;
 mod protect;
 mod vault;
 mod vpn;
@@ -104,6 +105,9 @@ enum Cmd {
     Email(web::EmailCmd),
     /// Password manager: entries, TOTP, generator, health audit, import/export.
     Vault(vault::VaultArgs),
+    /// Breach monitoring of your e-mail addresses.
+    #[command(subcommand)]
+    Breach(breach::BreachCmd),
     /// Detection history.
     Threats {
         /// Number of events to show.
@@ -275,6 +279,9 @@ enum SigdbCmd {
         /// JSON web shield lists (domains, URL prefixes, protected brands).
         #[arg(long)]
         web: Option<PathBuf>,
+        /// JSON breach source (catalogue, exposed addresses, exposed passwords).
+        #[arg(long)]
+        breaches: Option<PathBuf>,
         /// Bundle version (must increase with every release).
         #[arg(long)]
         version: u64,
@@ -393,6 +400,7 @@ fn run(cmd: Cmd, data_dir: &Path) -> CmdResult {
         }
         Cmd::Email(c) => web::email(data_dir, c),
         Cmd::Vault(a) => vault::vault(data_dir, a),
+        Cmd::Breach(c) => breach::breach(data_dir, c),
     }
 }
 
@@ -997,6 +1005,7 @@ fn sigdb(data_dir: &Path, cmd: SigdbCmd) -> CmdResult {
             rules,
             hashes,
             web,
+            breaches,
             version,
             key,
             out,
@@ -1014,10 +1023,18 @@ fn sigdb(data_dir: &Path, cmd: SigdbCmd) -> CmdResult {
                 Some(p) => serde_json::from_str(&std::fs::read_to_string(p)?)?,
                 None => ss_sigdb::WebLists::default(),
             };
+            let breaches = match breaches {
+                Some(p) => {
+                    serde_json::from_str::<ss_sigdb::BreachSource>(&std::fs::read_to_string(p)?)?
+                        .compile()
+                }
+                None => ss_sigdb::BreachData::default(),
+            };
             let body = BundleBody {
                 yara_rules,
                 hashes,
                 web,
+                breaches,
             };
             let probe = ss_sigdb::Bundle {
                 version,

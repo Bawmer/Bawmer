@@ -130,6 +130,10 @@ pub struct BundleBody {
     /// Web shield reputation lists (absent in bundles before Phase 6).
     #[serde(default)]
     pub web: WebLists,
+    /// Breach catalogue, exposed e-mail keys and exposed password hashes
+    /// (absent in bundles before Phase 7).
+    #[serde(default)]
+    pub breaches: BreachData,
 }
 
 /// Web reputation category.
@@ -216,6 +220,200 @@ pub struct WebLists {
     pub urls: Vec<WebUrl>,
     /// Protected brands.
     pub brands: Vec<WebBrand>,
+}
+
+/// One known data breach.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Breach {
+    /// Stable id (`examplecorp-2024`).
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Site the accounts belong to (for "change password" guidance).
+    pub domain: String,
+    /// Date of the breach (`YYYY-MM-DD`).
+    pub date: String,
+    /// When it became known / was added (`YYYY-MM-DD`).
+    pub added: String,
+    /// Exposed data classes (`email`, `password`, `name`, `phone`, …).
+    pub fields: Vec<String>,
+    /// Number of affected accounts.
+    pub accounts: u64,
+    /// Short description.
+    pub description: String,
+}
+
+/// E-mail addresses found in breaches, as [`email_key`]s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Exposure {
+    /// [`email_key`] of the address.
+    pub key: String,
+    /// Breach ids.
+    pub breaches: Vec<String>,
+}
+
+/// Breach monitoring data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct BreachData {
+    /// Catalogue.
+    pub breaches: Vec<Breach>,
+    /// Exposed addresses.
+    pub exposures: Vec<Exposure>,
+    /// Exposed passwords: upper-case SHA-1 hex, optionally `:count`.
+    pub pwned: Vec<String>,
+}
+
+/// Lower-case, trimmed e-mail address; `None` if it does not look like one.
+pub fn normalize_email(email: &str) -> Option<String> {
+    let e = email.trim().to_lowercase();
+    let (local, domain) = e.rsplit_once('@')?;
+    (!local.is_empty()
+        && domain.contains('.')
+        && e.len() <= 254
+        && !e.chars().any(|c| c.is_whitespace() || c.is_control()))
+    .then_some(e)
+}
+
+/// Lookup key of an e-mail address: hex SHA-256 of
+/// `"ss-breach-v1|" + normalised address`. Only keys are shipped and sent to
+/// the service, never addresses (a key is not secret against someone who
+/// guesses the address, but it is no plain list either).
+pub fn email_key(email: &str) -> Option<String> {
+    use sha2::Digest;
+    let e = normalize_email(email)?;
+    Some(hex::encode(sha2::Sha256::digest(
+        format!("ss-breach-v1|{e}").as_bytes(),
+    )))
+}
+
+/// Publisher-side source of [`BreachData`] (`signatures/breaches.json`):
+/// plain addresses and passwords, turned into keys and hashes by
+/// [`BreachSource::compile`] when the bundle is built.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct BreachSource {
+    /// Catalogue.
+    pub breaches: Vec<Breach>,
+    /// Exposed addresses in plain text.
+    pub exposures: Vec<SourceExposure>,
+    /// Exposed passwords: plain text, or `sha1:<hex>[:count]`.
+    pub passwords: Vec<String>,
+}
+
+/// One exposed address in a [`BreachSource`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SourceExposure {
+    /// Address.
+    pub email: String,
+    /// Breach ids.
+    pub breaches: Vec<String>,
+}
+
+impl BreachSource {
+    /// Hash addresses and passwords; drops invalid addresses and unknown
+    /// breach ids.
+    pub fn compile(&self) -> BreachData {
+        use sha1::Digest;
+        let known: std::collections::HashSet<&str> =
+            self.breaches.iter().map(|b| b.id.as_str()).collect();
+        let mut by_key: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for e in &self.exposures {
+            if let Some(k) = email_key(&e.email) {
+                let v = by_key.entry(k).or_default();
+                for b in &e.breaches {
+                    if known.contains(b.as_str()) && !v.contains(b) {
+                        v.push(b.clone());
+                    }
+                }
+            }
+        }
+        BreachData {
+            breaches: self.breaches.clone(),
+            exposures: by_key
+                .into_iter()
+                .filter(|(_, b)| !b.is_empty())
+                .map(|(key, breaches)| Exposure { key, breaches })
+                .collect(),
+            pwned: self
+                .passwords
+                .iter()
+                .map(|p| match p.strip_prefix("sha1:") {
+                    Some(h) => h.to_ascii_uppercase(),
+                    None => hex::encode_upper(sha1::Sha1::digest(p.as_bytes())),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Fast lookups over [`BreachData`].
+#[derive(Debug, Clone, Default)]
+pub struct BreachIndex {
+    breaches: std::collections::HashMap<String, Breach>,
+    exposures: std::collections::HashMap<String, Vec<String>>,
+    pwned: std::collections::HashMap<String, Vec<(String, u64)>>,
+}
+
+impl BreachIndex {
+    /// Build the index.
+    pub fn new(data: &BreachData) -> Self {
+        let mut pwned: std::collections::HashMap<String, Vec<(String, u64)>> =
+            std::collections::HashMap::new();
+        for line in &data.pwned {
+            let (hash, count) = line.split_once(':').unwrap_or((line, "1"));
+            let hash = hash.trim().to_ascii_uppercase();
+            if hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let (prefix, suffix) = hash.split_at(5);
+                pwned
+                    .entry(prefix.to_owned())
+                    .or_default()
+                    .push((suffix.to_owned(), count.trim().parse().unwrap_or(1).max(1)));
+            }
+        }
+        Self {
+            breaches: data
+                .breaches
+                .iter()
+                .map(|b| (b.id.clone(), b.clone()))
+                .collect(),
+            exposures: data
+                .exposures
+                .iter()
+                .map(|e| (e.key.to_ascii_lowercase(), e.breaches.clone()))
+                .collect(),
+            pwned,
+        }
+    }
+
+    /// Number of breaches in the catalogue.
+    pub fn catalog_len(&self) -> usize {
+        self.breaches.len()
+    }
+
+    /// Breaches an address key appears in.
+    pub fn lookup(&self, key: &str) -> Vec<&Breach> {
+        self.exposures
+            .get(&key.to_ascii_lowercase())
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.breaches.get(id))
+            .collect()
+    }
+
+    /// k-anonymity range: `SUFFIX:count` lines for a 5-hex-digit SHA-1 prefix.
+    pub fn pwned_range(&self, prefix: &str) -> Vec<String> {
+        self.pwned
+            .get(&prefix.to_ascii_uppercase())
+            .into_iter()
+            .flatten()
+            .map(|(s, c)| format!("{s}:{c}"))
+            .collect()
+    }
 }
 
 /// A verified bundle.
@@ -566,6 +764,43 @@ fn sync_dir(_dir: &Path) {}
 mod tests {
     use super::*;
 
+    #[test]
+    fn breach_index_and_email_keys() {
+        assert_eq!(
+            normalize_email("  Alice@Example.COM "),
+            Some("alice@example.com".into())
+        );
+        assert_eq!(normalize_email("no-at-sign"), None);
+        assert_eq!(normalize_email("a@localhost"), None);
+        assert_eq!(
+            email_key("ALICE@example.com"),
+            email_key("alice@example.com")
+        );
+        let d = BreachData {
+            breaches: vec![Breach {
+                id: "b1".into(),
+                name: "B1".into(),
+                ..Breach::default()
+            }],
+            exposures: vec![Exposure {
+                key: email_key("alice@example.com").unwrap(),
+                breaches: vec!["b1".into(), "gone".into()],
+            }],
+            pwned: vec![
+                "5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8:3861493".into(),
+                "bad".into(),
+            ],
+        };
+        let i = BreachIndex::new(&d);
+        assert_eq!(i.lookup(&email_key("alice@example.com").unwrap()).len(), 1);
+        assert_eq!(i.lookup(&email_key("bob@example.com").unwrap()).len(), 0);
+        assert_eq!(
+            i.pwned_range("5baa6"),
+            vec!["1E4C9B93F3F0682250B6CF8331B7EE68FD8:3861493".to_owned()]
+        );
+        assert_eq!(i.pwned_range("00000").len(), 0);
+    }
+
     fn body(rule: &str) -> BundleBody {
         BundleBody {
             yara_rules: rule.into(),
@@ -575,6 +810,7 @@ mod tests {
                 level: SigLevel::Malicious,
             }],
             web: WebLists::default(),
+            breaches: BreachData::default(),
         }
     }
 

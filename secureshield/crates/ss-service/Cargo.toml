@@ -24,6 +24,7 @@ ss-shield.workspace = true
 serde_json.workspace = true
 ss-engine.workspace = true
 ss-ipc.workspace = true
+ss-sigdb.workspace = true
 ss-platform.workspace = true
 ss-store.workspace = true
 ss-update.workspace = true

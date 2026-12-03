@@ -16,6 +16,7 @@ fn bundle(rules: &str) -> Bundle {
             yara_rules: rules.into(),
             hashes,
             web: ss_sigdb::WebLists::default(),
+            breaches: ss_sigdb::BreachData::default(),
         },
     }
 }

@@ -101,7 +101,22 @@ pub enum Request {
     },
     /// Re-read web shield settings (after `ssctl web …`).
     WebReload,
+    /// Which breaches these address keys (`ss_sigdb::email_key`) appear in.
+    /// The service keeps no record of the keys asked for.
+    BreachCheck {
+        /// Up to [`MAX_BREACH_KEYS`] keys (64 hex digits each).
+        keys: Vec<String>,
+    },
+    /// Exposed-password hash suffixes for a 5-hex-digit SHA-1 prefix
+    /// (k-anonymity, as the online range API).
+    PwnedRange {
+        /// First 5 hex digits of the SHA-1.
+        prefix: String,
+    },
 }
+
+/// Most keys in one [`Request::BreachCheck`].
+pub const MAX_BREACH_KEYS: usize = 32;
 
 impl Request {
     /// Whether an unelevated user may send this on the user channel. Anything
@@ -125,6 +140,8 @@ impl Request {
                 | Self::WebEvents { .. }
                 | Self::WebReport { .. }
                 | Self::EmailScan { .. }
+                | Self::BreachCheck { .. }
+                | Self::PwnedRange { .. }
                 | Self::Update
                 | Self::ScanNow { full: false }
         )
@@ -464,6 +481,45 @@ pub struct ServiceStatus {
     /// Web / e-mail shield.
     #[serde(default)]
     pub web: WebStatus,
+    /// Breach monitor data.
+    #[serde(default)]
+    pub breach: BreachStatus,
+}
+
+/// Breach monitor data in the service.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreachStatus {
+    /// Included in the licence tier.
+    pub available: bool,
+    /// Breaches in the catalogue.
+    pub catalog: usize,
+    /// Exposed passwords in the local list.
+    pub passwords: usize,
+    /// Signature version the data came from (clients re-check when it changes).
+    pub data_version: Option<u64>,
+}
+
+/// One breach an address appears in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreachHitItem {
+    /// The address key asked for.
+    pub key: String,
+    /// Breach id.
+    pub id: String,
+    /// Name.
+    pub name: String,
+    /// Site.
+    pub domain: String,
+    /// Breach date (`YYYY-MM-DD`).
+    pub date: String,
+    /// Date added (`YYYY-MM-DD`).
+    pub added: String,
+    /// Exposed data classes.
+    pub fields: Vec<String>,
+    /// Affected accounts.
+    pub accounts: u64,
+    /// Description.
+    pub description: String,
 }
 
 /// Responses.
@@ -510,6 +566,12 @@ pub struct Response {
     /// Payload for [`Request::EmailScan`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail: Option<MailItem>,
+    /// Payload for [`Request::BreachCheck`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaches: Option<Vec<BreachHitItem>>,
+    /// Payload for [`Request::PwnedRange`] (`SUFFIX:count`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pwned: Option<Vec<String>>,
 }
 
 /// Web shield verdict.
@@ -730,6 +792,11 @@ mod tests {
         assert!(Request::VpnConnect { gateway: None }.allowed_for_user());
         assert!(Request::VpnDisconnect.allowed_for_user());
         assert!(Request::WebCheck { url: "x".into() }.allowed_for_user());
+        assert!(Request::BreachCheck { keys: vec![] }.allowed_for_user());
+        assert!(Request::PwnedRange {
+            prefix: "ABCDE".into()
+        }
+        .allowed_for_user());
         assert!(Request::EmailScan {
             raw_b64: String::new()
         }

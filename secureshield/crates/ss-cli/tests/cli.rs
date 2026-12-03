@@ -223,3 +223,108 @@ fn full_cli_workflow() {
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("cannot reach the SecureShield service"));
 }
+
+fn vault_cmd(data: &Path, dir: &Path, stdin: &str, args: &[&str]) -> Output {
+    use std::io::Write;
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ssctl"))
+        .arg("--data-dir")
+        .arg(data)
+        .args(["vault", "--password-stdin"])
+        .args(args)
+        .env("SS_VAULT", dir.join("v.ssv"))
+        .env("SS_VAULT_AGENT", dir.join("no-agent.sock"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run ssctl");
+    c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    c.wait_with_output().unwrap()
+}
+
+#[test]
+fn vault_one_shot_workflow() {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+    let m = "correct horse battery staple 42\n";
+    // Free tier: no vault creation.
+    ok(&ssctl(&data, &["license", "set", "free"]));
+    let free = vault_cmd(&data, d.path(), m, &["init"]);
+    assert!(!free.status.success());
+    assert!(String::from_utf8_lossy(&free.stderr).contains("Premium"));
+    ok(&ssctl(&data, &["license", "set", "trial"]));
+    ok(&vault_cmd(&data, d.path(), m, &["init"]));
+    let added = ok(&vault_cmd(
+        &data,
+        d.path(),
+        &format!("{m}S3cret-entry-pw!\n"),
+        &[
+            "add",
+            "--title",
+            "Mail",
+            "--user",
+            "me@example.com",
+            "--url",
+            "https://mail.example.com",
+            "--password",
+        ],
+    ));
+    assert!(added.starts_with("Added "), "{added}");
+    std::fs::write(
+        d.path().join("in.csv"),
+        "name,url,username,password\nOld,https://old.test,u,password1\n",
+    )
+    .unwrap();
+    let imp = ok(&vault_cmd(
+        &data,
+        d.path(),
+        m,
+        &["import", d.path().join("in.csv").to_str().unwrap()],
+    ));
+    assert!(imp.contains("1 added"), "{imp}");
+    let list = ok(&vault_cmd(&data, d.path(), m, &["list"]));
+    assert!(
+        list.contains("Mail") && list.contains("Old") && !list.contains("S3cret"),
+        "{list}"
+    );
+    let show = ok(&vault_cmd(
+        &data,
+        d.path(),
+        m,
+        &[
+            "show",
+            "--reveal",
+            list.lines()
+                .find(|l| l.contains("Mail"))
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap(),
+        ],
+    ));
+    assert!(show.contains("S3cret-entry-pw!"), "{show}");
+    let audit = ok(&vault_cmd(&data, d.path(), m, &["audit"]));
+    assert!(audit.contains("weak: 1"), "{audit}");
+    let bad = vault_cmd(&data, d.path(), "wrong password here\n", &["list"]);
+    assert_eq!(bad.status.code(), Some(2));
+    // Export works on Free, too (data never held hostage).
+    ok(&ssctl(&data, &["license", "set", "free"]));
+    let out = d.path().join("out.csv");
+    ok(&vault_cmd(
+        &data,
+        d.path(),
+        m,
+        &["export", out.to_str().unwrap()],
+    ));
+    assert!(std::fs::read_to_string(&out)
+        .unwrap()
+        .contains("S3cret-entry-pw!"));
+    assert!(
+        !vault_cmd(&data, d.path(), m, &["export", out.to_str().unwrap()])
+            .status
+            .success(),
+        "never overwrites"
+    );
+    let raw = std::fs::read_to_string(d.path().join("v.ssv")).unwrap();
+    assert!(!raw.contains("S3cret") && !raw.contains("Mail"));
+}

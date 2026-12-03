@@ -132,6 +132,9 @@ pub struct Shared {
     pub(crate) web_dns_os: AtomicBool,
     /// Gateway the DNS filter forwards to while the VPN owns DNS.
     pub(crate) vpn_dns: Mutex<Option<std::net::Ipv4Addr>>,
+    /// Breach catalogue and exposed keys / passwords from the signatures.
+    pub(crate) breach_index: Mutex<Arc<ss_sigdb::BreachIndex>>,
+    pub(crate) breach_status: Mutex<ss_ipc::BreachStatus>,
 }
 
 impl Shared {
@@ -168,6 +171,8 @@ impl Shared {
             ))),
             web_dns_os: AtomicBool::new(false),
             vpn_dns: Mutex::new(None),
+            breach_index: Mutex::new(Arc::new(ss_sigdb::BreachIndex::default())),
+            breach_status: Mutex::new(ss_ipc::BreachStatus::default()),
         }
     }
 
@@ -188,6 +193,7 @@ impl Shared {
         let vpn = lock(&self.vpn_status).clone();
         let license = lock(&self.license_info).clone();
         let web = lock(&self.web_status).clone();
+        let breach = lock(&self.breach_status).clone();
         let paused = self.paused_until.load(Ordering::Relaxed);
         ServiceStatus {
             version: env!("CARGO_PKG_VERSION").into(),
@@ -216,6 +222,7 @@ impl Shared {
             vpn,
             license,
             web,
+            breach,
         }
     }
 }
@@ -629,6 +636,7 @@ fn process_due(agent: &Agent, pending: &mut HashMap<PathBuf, Pending>, shared: &
 // ---------------------------------------------------------------------------
 
 fn refresh_snapshot(agent: &Agent, shared: &Shared) {
+    crate::breach::refresh(agent, shared);
     let us = agent.update_status().unwrap_or_default();
     let info = agent.signature_info();
     let schedules = agent
@@ -821,6 +829,8 @@ fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
             }
         }
         Request::WebReload => return web_call(&cmds.web, WebCmd::Reload),
+        Request::BreachCheck { keys } => return crate::breach::check(shared, keys),
+        Request::PwnedRange { prefix } => return crate::breach::pwned_range(shared, prefix),
         _ => {}
     }
     match *req {
@@ -846,7 +856,9 @@ fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
         | Request::WebCheck { .. }
         | Request::WebReport { .. }
         | Request::EmailScan { .. }
-        | Request::WebReload => Response::err("internal: request not routed"),
+        | Request::WebReload
+        | Request::BreachCheck { .. }
+        | Request::PwnedRange { .. } => Response::err("internal: request not routed"),
         Request::Pause { minutes } => {
             if !(1..=1440).contains(&minutes) {
                 return Response::err("minutes must be between 1 and 1440");
