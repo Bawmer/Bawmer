@@ -42,6 +42,7 @@ fn bundle(f: &Fixture, version: u64, rules: &str) -> Vec<u8> {
         &BundleBody {
             yara_rules: rules.into(),
             hashes,
+            web: Default::default(),
         },
         version,
         0,
@@ -388,6 +389,7 @@ fn update_from_repository_and_realtime_scan() {
             &BundleBody {
                 yara_rules: r.into(),
                 hashes,
+                web: Default::default(),
             },
             v,
             now_s,

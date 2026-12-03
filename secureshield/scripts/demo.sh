@@ -11,7 +11,7 @@ step() { printf '\n\033[1m$ %s\033[0m\n' "$*"; }
 
 step ssctl sigdb keygen;   "$SSCTL" sigdb keygen --out "$WORK/keys"
 step ssctl sigdb trust;    "$SSCTL" sigdb trust "$WORK/keys/signing.pub"
-step ssctl sigdb build;    "$SSCTL" sigdb build --rules signatures/baseline.yar --hashes signatures/hashes.json \
+step ssctl sigdb build;    "$SSCTL" sigdb build --rules signatures/baseline.yar --hashes signatures/hashes.json --web signatures/web.json \
                              --version 1 --key "$WORK/keys/signing.key" --out "$WORK/baseline-v1.ssdb"
 step ssctl sigdb install;  "$SSCTL" sigdb install "$WORK/baseline-v1.ssdb"
 

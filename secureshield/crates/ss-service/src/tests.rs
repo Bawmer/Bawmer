@@ -48,6 +48,7 @@ fn fixture(name: &str) -> (Fx, Config) {
         &ss_sigdb::BundleBody {
             yara_rules: BASELINE.into(),
             hashes,
+            web: Default::default(),
         },
         1,
         now,

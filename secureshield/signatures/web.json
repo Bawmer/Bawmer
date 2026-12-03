@@ -1,0 +1,387 @@
+{
+ "domains": [
+  {
+   "domain": "malware.secureshield.test",
+   "category": "malware"
+  },
+  {
+   "domain": "malware.testing.google.test",
+   "category": "malware"
+  },
+  {
+   "domain": "eicar.secureshield.test",
+   "category": "malware"
+  },
+  {
+   "domain": "phishing.secureshield.test",
+   "category": "phishing"
+  },
+  {
+   "domain": "c2.secureshield.test",
+   "category": "c2"
+  },
+  {
+   "domain": "suspicious.secureshield.test",
+   "category": "suspicious"
+  },
+  {
+   "domain": "trackers.secureshield.test",
+   "category": "trackers"
+  },
+  {
+   "domain": "google-analytics.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "scorecardresearch.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "hotjar.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "mixpanel.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "quantserve.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "chartbeat.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "mouseflow.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "clarity.ms",
+   "category": "trackers"
+  },
+  {
+   "domain": "bat.bing.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "connect.facebook.net",
+   "category": "trackers"
+  },
+  {
+   "domain": "analytics.tiktok.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "newrelic.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "nr-data.net",
+   "category": "trackers"
+  },
+  {
+   "domain": "fullstory.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "segment.io",
+   "category": "trackers"
+  },
+  {
+   "domain": "amplitude.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "crazyegg.com",
+   "category": "trackers"
+  },
+  {
+   "domain": "ads.secureshield.test",
+   "category": "ads"
+  },
+  {
+   "domain": "doubleclick.net",
+   "category": "ads"
+  },
+  {
+   "domain": "googlesyndication.com",
+   "category": "ads"
+  },
+  {
+   "domain": "googleadservices.com",
+   "category": "ads"
+  },
+  {
+   "domain": "adnxs.com",
+   "category": "ads"
+  },
+  {
+   "domain": "taboola.com",
+   "category": "ads"
+  },
+  {
+   "domain": "outbrain.com",
+   "category": "ads"
+  },
+  {
+   "domain": "criteo.com",
+   "category": "ads"
+  },
+  {
+   "domain": "criteo.net",
+   "category": "ads"
+  },
+  {
+   "domain": "pubmatic.com",
+   "category": "ads"
+  },
+  {
+   "domain": "rubiconproject.com",
+   "category": "ads"
+  },
+  {
+   "domain": "openx.net",
+   "category": "ads"
+  },
+  {
+   "domain": "adform.net",
+   "category": "ads"
+  },
+  {
+   "domain": "smartadserver.com",
+   "category": "ads"
+  },
+  {
+   "domain": "media.net",
+   "category": "ads"
+  },
+  {
+   "domain": "moatads.com",
+   "category": "ads"
+  },
+  {
+   "domain": "amazon-adsystem.com",
+   "category": "ads"
+  },
+  {
+   "domain": "adsrvr.org",
+   "category": "ads"
+  },
+  {
+   "domain": "yieldmo.com",
+   "category": "ads"
+  },
+  {
+   "domain": "3lift.com",
+   "category": "ads"
+  }
+ ],
+ "urls": [
+  {
+   "prefix": "testsafebrowsing.appspot.com/s/phishing.html",
+   "category": "phishing"
+  },
+  {
+   "prefix": "testsafebrowsing.appspot.com/s/malware.html",
+   "category": "malware"
+  },
+  {
+   "prefix": "testsafebrowsing.appspot.com/s/malware_in_iframe.html",
+   "category": "malware"
+  },
+  {
+   "prefix": "testsafebrowsing.appspot.com/s/unwanted.html",
+   "category": "suspicious"
+  },
+  {
+   "prefix": "www.amtso.org/check-desktop-phishing-page",
+   "category": "phishing"
+  },
+  {
+   "prefix": "secureshield.test/phishing/",
+   "category": "phishing"
+  }
+ ],
+ "brands": [
+  {
+   "name": "paypal",
+   "domains": [
+    "paypal.com",
+    "paypal.me",
+    "paypal.de",
+    "paypalobjects.com"
+   ]
+  },
+  {
+   "name": "google",
+   "domains": [
+    "google.com",
+    "google.de",
+    "google.co.uk",
+    "youtube.com",
+    "gmail.com",
+    "googleapis.com",
+    "gstatic.com",
+    "googleusercontent.com",
+    "withgoogle.com",
+    "appspot.com",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "google-analytics.com"
+   ]
+  },
+  {
+   "name": "microsoft",
+   "domains": [
+    "microsoft.com",
+    "live.com",
+    "office.com",
+    "microsoftonline.com",
+    "outlook.com",
+    "windows.net",
+    "azure.com",
+    "msn.com",
+    "bing.com",
+    "sharepoint.com",
+    "office365.com"
+   ]
+  },
+  {
+   "name": "office365",
+   "domains": [
+    "office365.com",
+    "office.com",
+    "microsoft.com"
+   ]
+  },
+  {
+   "name": "outlook",
+   "domains": [
+    "outlook.com",
+    "live.com",
+    "office.com",
+    "microsoft.com"
+   ]
+  },
+  {
+   "name": "apple",
+   "domains": [
+    "apple.com",
+    "icloud.com",
+    "me.com"
+   ]
+  },
+  {
+   "name": "icloud",
+   "domains": [
+    "icloud.com",
+    "apple.com"
+   ]
+  },
+  {
+   "name": "amazon",
+   "domains": [
+    "amazon.com",
+    "amazon.de",
+    "amazon.co.uk",
+    "amazon.fr",
+    "amazon.it",
+    "amazon.es",
+    "amazonaws.com",
+    "amazon-adsystem.com",
+    "media-amazon.com"
+   ]
+  },
+  {
+   "name": "netflix",
+   "domains": [
+    "netflix.com",
+    "nflxext.com",
+    "nflxvideo.net"
+   ]
+  },
+  {
+   "name": "facebook",
+   "domains": [
+    "facebook.com",
+    "fb.com",
+    "facebook.net",
+    "fbcdn.net"
+   ]
+  },
+  {
+   "name": "instagram",
+   "domains": [
+    "instagram.com",
+    "cdninstagram.com"
+   ]
+  },
+  {
+   "name": "whatsapp",
+   "domains": [
+    "whatsapp.com",
+    "whatsapp.net"
+   ]
+  },
+  {
+   "name": "dhl",
+   "domains": [
+    "dhl.com",
+    "dhl.de"
+   ]
+  },
+  {
+   "name": "sparkasse",
+   "domains": [
+    "sparkasse.de"
+   ]
+  },
+  {
+   "name": "commerzbank",
+   "domains": [
+    "commerzbank.de",
+    "commerzbank.com"
+   ]
+  },
+  {
+   "name": "deutschebank",
+   "domains": [
+    "deutsche-bank.de",
+    "db.com"
+   ]
+  },
+  {
+   "name": "postbank",
+   "domains": [
+    "postbank.de"
+   ]
+  },
+  {
+   "name": "binance",
+   "domains": [
+    "binance.com"
+   ]
+  },
+  {
+   "name": "coinbase",
+   "domains": [
+    "coinbase.com"
+   ]
+  },
+  {
+   "name": "steam",
+   "domains": [
+    "steampowered.com",
+    "steamcommunity.com",
+    "steamstatic.com"
+   ]
+  },
+  {
+   "name": "secureshield",
+   "domains": [
+    "secureshield.test"
+   ]
+  }
+ ]
+}

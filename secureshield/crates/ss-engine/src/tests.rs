@@ -15,6 +15,7 @@ fn bundle(rules: &str) -> Bundle {
         body: BundleBody {
             yara_rules: rules.into(),
             hashes,
+            web: Default::default(),
         },
     }
 }

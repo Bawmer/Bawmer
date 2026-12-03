@@ -127,6 +127,95 @@ pub struct BundleBody {
     pub yara_rules: String,
     /// Exact hash signatures.
     pub hashes: Vec<HashSig>,
+    /// Web shield reputation lists (absent in bundles before Phase 6).
+    #[serde(default)]
+    pub web: WebLists,
+}
+
+/// Web reputation category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebCategory {
+    /// Malware distribution.
+    Malware,
+    /// Phishing / fake sites.
+    Phishing,
+    /// Command-and-control servers.
+    C2,
+    /// Cross-site trackers.
+    Trackers,
+    /// Advertising.
+    Ads,
+    /// Suspicious (low reputation, scams, heuristics).
+    Suspicious,
+}
+
+impl WebCategory {
+    /// All categories.
+    pub const ALL: [Self; 6] = [
+        Self::Malware,
+        Self::Phishing,
+        Self::C2,
+        Self::Trackers,
+        Self::Ads,
+        Self::Suspicious,
+    ];
+
+    /// Stable key (`malware`, `phishing`, ...).
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Malware => "malware",
+            Self::Phishing => "phishing",
+            Self::C2 => "c2",
+            Self::Trackers => "trackers",
+            Self::Ads => "ads",
+            Self::Suspicious => "suspicious",
+        }
+    }
+
+    /// Parse a key.
+    pub fn from_key(k: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.key() == k)
+    }
+}
+
+/// A listed domain (matches the domain and all its subdomains).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebDomain {
+    /// Lower-case ASCII (punycode) domain.
+    pub domain: String,
+    /// Category.
+    pub category: WebCategory,
+}
+
+/// A listed URL prefix (`host/path...`, scheme-less, lower-case host).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebUrl {
+    /// Prefix.
+    pub prefix: String,
+    /// Category.
+    pub category: WebCategory,
+}
+
+/// A brand protected by the look-alike heuristics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebBrand {
+    /// Brand label as it appears in domains (`paypal`).
+    pub name: String,
+    /// Registrable domains that legitimately belong to the brand.
+    pub domains: Vec<String>,
+}
+
+/// Web shield lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WebLists {
+    /// Domains.
+    pub domains: Vec<WebDomain>,
+    /// URL prefixes.
+    pub urls: Vec<WebUrl>,
+    /// Protected brands.
+    pub brands: Vec<WebBrand>,
 }
 
 /// A verified bundle.
@@ -485,6 +574,7 @@ mod tests {
                 name: "Test.Hash".into(),
                 level: SigLevel::Malicious,
             }],
+            web: WebLists::default(),
         }
     }
 

@@ -23,6 +23,7 @@ fn bundle(key: &SigningKey, version: u64) -> Vec<u8> {
             name: format!("H{version}"),
             level: SigLevel::Malicious,
         }],
+        web: ss_sigdb::WebLists::default(),
     };
     ss_sigdb::encode(&body, version, T0, key).unwrap()
 }

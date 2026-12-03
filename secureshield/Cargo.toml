@@ -14,6 +14,7 @@ members = [
     "crates/ss-firewall",
     "crates/ss-vpn",
     "crates/ss-gateway",
+    "crates/ss-web",
     "crates/ss-ipc",
     "crates/ss-service",
     "crates/ss-ui",
@@ -39,6 +40,7 @@ ss-behavior = { path = "crates/ss-behavior" }
 ss-shield = { path = "crates/ss-shield" }
 ss-firewall = { path = "crates/ss-firewall" }
 ss-vpn = { path = "crates/ss-vpn" }
+ss-web = { path = "crates/ss-web" }
 ss-ipc = { path = "crates/ss-ipc" }
 ss-agent = { path = "crates/ss-agent", default-features = false }
 yara-x = { version = "=1.25.0", default-features = false, features = ["constant-folding", "exact-atoms", "fast-regexp", "pe-module", "elf-module", "macho-module", "hash-module", "math-module", "string-module", "time-module", "dotnet-module", "lnk-module", "zip-module"] }

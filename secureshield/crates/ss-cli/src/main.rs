@@ -262,6 +262,9 @@ enum SigdbCmd {
         /// JSON hash-signature list.
         #[arg(long)]
         hashes: Option<PathBuf>,
+        /// JSON web shield lists (domains, URL prefixes, protected brands).
+        #[arg(long)]
+        web: Option<PathBuf>,
         /// Bundle version (must increase with every release).
         #[arg(long)]
         version: u64,
@@ -972,6 +975,7 @@ fn sigdb(data_dir: &Path, cmd: SigdbCmd) -> CmdResult {
         SigdbCmd::Build {
             rules,
             hashes,
+            web,
             version,
             key,
             out,
@@ -985,7 +989,15 @@ fn sigdb(data_dir: &Path, cmd: SigdbCmd) -> CmdResult {
                 Some(p) => serde_json::from_str(&std::fs::read_to_string(p)?)?,
                 None => Vec::new(),
             };
-            let body = BundleBody { yara_rules, hashes };
+            let web: ss_sigdb::WebLists = match web {
+                Some(p) => serde_json::from_str(&std::fs::read_to_string(p)?)?,
+                None => ss_sigdb::WebLists::default(),
+            };
+            let body = BundleBody {
+                yara_rules,
+                hashes,
+                web,
+            };
             let probe = ss_sigdb::Bundle {
                 version,
                 published_at: 0,
