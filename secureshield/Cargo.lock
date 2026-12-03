@@ -5451,8 +5451,10 @@ name = "ss-service"
 version = "0.4.0"
 dependencies = [
  "ctrlc",
+ "hex",
  "jiff",
  "notify",
+ "serde",
  "serde_json",
  "ss-agent",
  "ss-behavior",
@@ -5465,6 +5467,7 @@ dependencies = [
  "ss-sigdb",
  "ss-store",
  "ss-update",
+ "ss-vpn",
  "tempfile",
  "windows-service",
 ]

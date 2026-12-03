@@ -8,6 +8,8 @@
 //!   history is expendable, protection must keep working. Quarantine blobs
 //!   are self-describing so they can be re-indexed (Phase 2).
 
+pub mod license;
+
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use ss_core::verdict::{DetectionLayer, ThreatLevel};
 use std::path::{Path, PathBuf};

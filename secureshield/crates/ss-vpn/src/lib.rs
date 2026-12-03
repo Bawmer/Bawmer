@@ -7,6 +7,7 @@
 //! * [`keys`] — keys and deterministic tunnel addresses.
 //! * [`leaktest`] — exit-address and DNS leak tests through the OS stack.
 //! * [`session`] — a connection through the OS (adapter, routes, DNS).
+//! * [`settings`] — stored VPN settings and monthly usage.
 //! * [`os`] — routes, DNS and kill switch per operating system.
 //! * [`packet`] — minimal IPv4/UDP/ICMP/DNS codec for the gateway services.
 
@@ -18,6 +19,7 @@ pub mod leaktest;
 pub mod os;
 pub mod packet;
 pub mod session;
+pub mod settings;
 pub mod tunnel;
 
 #[cfg(test)]

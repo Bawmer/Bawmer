@@ -56,6 +56,20 @@ pub enum Request {
     },
     /// Active network connections.
     Connections,
+    /// VPN locations.
+    VpnGateways,
+    /// Connect the VPN (`None`: automatic location).
+    VpnConnect {
+        /// Gateway id.
+        #[serde(default)]
+        gateway: Option<String>,
+    },
+    /// Disconnect the VPN (releases the kill switch).
+    VpnDisconnect,
+    /// Run the leak test through the connected tunnel.
+    VpnLeakTest,
+    /// Re-read VPN and license settings (after `ssctl vpn …` / `ssctl license …`).
+    VpnReload,
 }
 
 impl Request {
@@ -72,6 +86,10 @@ impl Request {
                 | Self::Schedules
                 | Self::Incidents { .. }
                 | Self::Connections
+                | Self::VpnGateways
+                | Self::VpnConnect { .. }
+                | Self::VpnDisconnect
+                | Self::VpnLeakTest
                 | Self::Update
                 | Self::ScanNow { full: false }
         )
@@ -185,6 +203,92 @@ pub struct ConnItem {
     pub pid: Option<u32>,
     /// Process name.
     pub process: Option<String>,
+}
+
+/// A VPN location.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayItem {
+    /// Id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// ISO country code.
+    pub country: String,
+    /// `host:port`.
+    pub endpoint: String,
+    /// Requires Premium.
+    pub premium: bool,
+    /// Demo gateway (published key).
+    pub demo: bool,
+    /// Usable with the current license.
+    pub available: bool,
+}
+
+/// VPN state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VpnStatus {
+    /// `disconnected`, `connecting`, `connected`, `reconnecting`, `error`.
+    pub state: String,
+    /// Connected gateway id.
+    pub gateway: Option<String>,
+    /// Its display name.
+    pub gateway_name: Option<String>,
+    /// Our tunnel address.
+    pub tunnel_ip: Option<String>,
+    /// Gateway endpoint.
+    pub endpoint: Option<String>,
+    /// Connected since (Unix seconds).
+    pub since: Option<i64>,
+    /// Seconds since the last WireGuard handshake.
+    pub handshake_age: Option<u64>,
+    /// Bytes received / sent in this session.
+    pub rx: u64,
+    /// Bytes sent.
+    pub tx: u64,
+    /// Kill switch enabled in settings.
+    pub kill_switch: bool,
+    /// Kill switch currently blocking non-tunnel traffic.
+    pub kill_switch_active: bool,
+    /// `all`, `exclude` or `include`.
+    pub split_mode: String,
+    /// Networks of the split mode.
+    pub split_networks: Vec<String>,
+    /// Local network outside the tunnel.
+    pub allow_lan: bool,
+    /// Data used this month (all sessions).
+    pub used_month: u64,
+    /// Remaining this month (`None`: unlimited).
+    pub quota_left: Option<u64>,
+    /// Last error.
+    pub error: Option<String>,
+}
+
+/// License as the service sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LicenseInfo {
+    /// `free`, `trial` or `premium`.
+    pub tier: String,
+    /// Trial / subscription end (Unix seconds).
+    pub valid_until: Option<i64>,
+    /// Why the tier dropped (`trial_ended`, `subscription_expired`, …).
+    pub notice: Option<String>,
+}
+
+/// Leak-test result.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeakItem {
+    /// Passed.
+    pub passed: bool,
+    /// Gateway answered through the tunnel with our tunnel address.
+    pub tunnel_ok: bool,
+    /// DNS went through the tunnel.
+    pub dns_ok: bool,
+    /// Gateway id that answered.
+    pub gateway: Option<String>,
+    /// Our address as seen by the gateway.
+    pub outer_ip: Option<String>,
+    /// Problems found.
+    pub problems: Vec<String>,
 }
 
 /// One detection.
@@ -312,6 +416,12 @@ pub struct ServiceStatus {
     /// Firewall.
     #[serde(default)]
     pub firewall: FirewallStatus,
+    /// VPN.
+    #[serde(default)]
+    pub vpn: VpnStatus,
+    /// License.
+    #[serde(default)]
+    pub license: LicenseInfo,
 }
 
 /// Responses.
@@ -343,6 +453,12 @@ pub struct Response {
     /// Payload for [`Request::Connections`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connections: Option<Vec<ConnItem>>,
+    /// Payload for [`Request::VpnGateways`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateways: Option<Vec<GatewayItem>>,
+    /// Payload for [`Request::VpnLeakTest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leak: Option<LeakItem>,
 }
 
 impl Response {
@@ -425,6 +541,10 @@ mod tests {
         let r: Request = serde_json::from_str(r#"{"cmd":"scan_now","full":true}"#).unwrap();
         assert_eq!(r, Request::ScanNow { full: true });
         assert!(serde_json::from_str::<Request>(r#"{"cmd":"format_c"}"#).is_err());
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"cmd":"vpn_connect"}"#).unwrap(),
+            Request::VpnConnect { gateway: None }
+        );
     }
 
     #[test]
@@ -432,11 +552,14 @@ mod tests {
         assert!(Request::Status.allowed_for_user());
         assert!(Request::ScanNow { full: false }.allowed_for_user());
         assert!(Request::Threats { limit: 10 }.allowed_for_user());
+        assert!(Request::VpnConnect { gateway: None }.allowed_for_user());
+        assert!(Request::VpnDisconnect.allowed_for_user());
         for admin_only in [
             Request::Pause { minutes: 5 },
             Request::Resume,
             Request::Reload,
             Request::ScanNow { full: true },
+            Request::VpnReload,
         ] {
             assert!(!admin_only.allowed_for_user(), "{admin_only:?}");
         }

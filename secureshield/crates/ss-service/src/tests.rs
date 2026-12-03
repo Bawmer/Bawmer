@@ -370,3 +370,177 @@ fn behavior_shield_stops_a_shadow_copy_deletion_lookalike() {
         .any(|t| t.detection_name == "Behavior.ShadowCopyDeletion" && t.action == "blocked"));
     h.shutdown();
 }
+
+fn set_setting(data: &Path, key: &str, json: &str) {
+    ss_store::Store::open(data.join("secureshield.db"))
+        .unwrap()
+        .set_setting(key, json)
+        .unwrap();
+}
+
+#[test]
+fn vpn_locations_follow_the_license() {
+    let (fx, mut cfg) = fixture("vpnlic");
+    cfg.vpn_timeout = Duration::from_millis(500);
+    let h = service::start(&cfg).unwrap();
+    let r = call(&h, &Request::VpnGateways);
+    let gws = r.gateways.unwrap();
+    assert_eq!(gws.len(), 3);
+    assert!(
+        gws.iter().all(|g| g.available),
+        "trial unlocks all locations"
+    );
+    assert_eq!(h.shared().status().license.tier, "trial");
+
+    ss_store::Store::open(fx.data.join("secureshield.db"))
+        .unwrap()
+        .set_license(ss_core::entitlement::LicenseStatus::Free)
+        .unwrap();
+    assert!(call(&h, &Request::VpnReload).ok);
+    let gws = call(&h, &Request::VpnGateways).gateways.unwrap();
+    let avail: Vec<_> = gws
+        .iter()
+        .filter(|g| g.available)
+        .map(|g| g.id.as_str())
+        .collect();
+    assert_eq!(avail, ["demo-fra"], "Free: automatic location only");
+    let r = call(
+        &h,
+        &Request::VpnConnect {
+            gateway: Some("demo-nyc".into()),
+        },
+    );
+    assert!(!r.ok && r.message.unwrap().contains("Premium"));
+    let st = h.shared().status();
+    assert_eq!(st.license.tier, "free");
+    assert_eq!(
+        st.vpn.quota_left,
+        Some(ss_core::entitlement::FREE_VPN_MONTHLY_BYTES)
+    );
+    assert_eq!(st.vpn.split_mode, "all");
+    // The user channel may connect / disconnect, but not change settings.
+    let user = ss_ipc::call(h.user_endpoint(), &Request::VpnReload).unwrap();
+    assert!(!user.ok);
+    let user = ss_ipc::call(h.user_endpoint(), &Request::VpnDisconnect).unwrap();
+    assert!(user.ok, "{user:?}");
+    h.shutdown();
+}
+
+#[test]
+fn vpn_connect_failure_is_reported_and_leaves_no_kill_switch() {
+    let (fx, mut cfg) = fixture("vpnfail");
+    cfg.vpn_timeout = Duration::from_millis(500);
+    cfg.vpn_iface = "sstestfail".into();
+    // A gateway nobody listens on.
+    let dead = ss_vpn::directory::Gateway {
+        id: "dead".into(),
+        name: "Nowhere".into(),
+        country: "XX".into(),
+        city: "-".into(),
+        endpoint: "127.0.0.1:9".into(),
+        public_key: ss_vpn::keys::KeyPair::from_seed("dead").public_b64(),
+        subnet: "100.99.0.0/16".into(),
+        premium: false,
+        demo: false,
+    };
+    let settings = ss_vpn::settings::VpnSettings {
+        gateways: vec![dead],
+        ..Default::default()
+    };
+    set_setting(
+        &fx.data,
+        ss_vpn::settings::SETTINGS_KEY,
+        &settings.to_json(),
+    );
+    let h = service::start(&cfg).unwrap();
+    let r = call(
+        &h,
+        &Request::VpnConnect {
+            gateway: Some("dead".into()),
+        },
+    );
+    assert!(!r.ok, "{r:?}");
+    let vpn = h.shared().status().vpn;
+    assert_eq!(vpn.state, "error");
+    assert!(!vpn.kill_switch_active);
+    assert!(vpn.error.is_some());
+    assert!(
+        !call(&h, &Request::VpnLeakTest).ok,
+        "no leak test without a tunnel"
+    );
+    h.shutdown();
+}
+
+/// Full connect through a real TUN adapter (Linux, `CAP_NET_ADMIN`; run with
+/// `SS_TUN_TESTS=1`). Include mode, so the host's routes stay untouched.
+#[test]
+fn vpn_connects_through_a_tun_adapter() {
+    if std::env::var_os("SS_TUN_TESTS").is_none() || !cfg!(target_os = "linux") {
+        return;
+    }
+    let key = ss_vpn::keys::KeyPair::from_seed("service-test-gateway");
+    let gw = ss_vpn::gateway::Gateway::start(
+        ss_vpn::gateway::GatewayConfig {
+            id: "local".into(),
+            key: key.clone(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            net: "100.99.0.0/16".parse().unwrap(),
+            upstream_dns: None,
+            max_peers: 4,
+        },
+        None,
+    )
+    .unwrap();
+    let (fx, mut cfg) = fixture("vpntun");
+    cfg.vpn_iface = "sstesttun".into();
+    let settings = ss_vpn::settings::VpnSettings {
+        gateways: vec![ss_vpn::directory::Gateway {
+            id: "local".into(),
+            name: "Local".into(),
+            country: "XX".into(),
+            city: "-".into(),
+            endpoint: gw.local_addr().to_string(),
+            public_key: key.public_b64(),
+            subnet: "100.99.0.0/16".into(),
+            premium: true,
+            demo: false,
+        }],
+        split: ss_vpn::cidr::SplitConfig {
+            mode: ss_vpn::cidr::SplitMode::Include(vec!["100.99.0.0/16".into()]),
+            allow_lan: true,
+        },
+        kill_switch: false,
+        ..Default::default()
+    };
+    set_setting(
+        &fx.data,
+        ss_vpn::settings::SETTINGS_KEY,
+        &settings.to_json(),
+    );
+    let h = service::start(&cfg).unwrap();
+    let r = call(
+        &h,
+        &Request::VpnConnect {
+            gateway: Some("local".into()),
+        },
+    );
+    assert!(r.ok, "{r:?}");
+    let leak = call(&h, &Request::VpnLeakTest).leak.unwrap();
+    assert!(leak.tunnel_ok, "{leak:?}");
+    assert_eq!(leak.gateway.as_deref(), Some("local"));
+    let vpn = h.shared().status().vpn;
+    assert_eq!(vpn.state, "connected");
+    assert_eq!(vpn.split_mode, "include");
+    assert!(vpn.rx > 0 && vpn.tx > 0);
+    assert!(call(&h, &Request::VpnDisconnect).ok);
+    assert_eq!(h.shared().status().vpn.state, "disconnected");
+    let usage = ss_store::Store::open(fx.data.join("secureshield.db"))
+        .unwrap()
+        .get_setting(ss_vpn::settings::USAGE_KEY)
+        .unwrap();
+    assert!(
+        usage.is_some_and(|u| !u.contains("\"bytes\":0")),
+        "usage counted"
+    );
+    h.shutdown();
+}

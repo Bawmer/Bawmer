@@ -11,6 +11,7 @@
 mod log;
 mod protect;
 mod service;
+mod vpn;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

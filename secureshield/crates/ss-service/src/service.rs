@@ -55,6 +55,12 @@ pub struct Config {
     pub behavior: bool,
     /// How often the firewall status is refreshed.
     pub firewall_refresh: Duration,
+    /// Run the VPN thread.
+    pub vpn: bool,
+    /// WireGuard handshake timeout when connecting.
+    pub vpn_timeout: Duration,
+    /// VPN adapter name.
+    pub vpn_iface: String,
 }
 
 impl Config {
@@ -70,6 +76,9 @@ impl Config {
             shield_roots: None,
             behavior: true,
             firewall_refresh: Duration::from_secs(60),
+            vpn: true,
+            vpn_timeout: Duration::from_secs(10),
+            vpn_iface: ss_vpn::session::IFACE.into(),
         }
     }
 }
@@ -104,6 +113,8 @@ pub struct Shared {
     pub(crate) shield_status: Mutex<ss_ipc::ShieldStatus>,
     pub(crate) behavior_status: Mutex<ss_ipc::BehaviorStatus>,
     pub(crate) firewall_status: Mutex<ss_ipc::FirewallStatus>,
+    pub(crate) vpn_status: Mutex<ss_ipc::VpnStatus>,
+    pub(crate) license_info: Mutex<ss_ipc::LicenseInfo>,
 }
 
 impl Shared {
@@ -125,6 +136,11 @@ impl Shared {
             shield_status: Mutex::new(ss_ipc::ShieldStatus::default()),
             behavior_status: Mutex::new(ss_ipc::BehaviorStatus::default()),
             firewall_status: Mutex::new(ss_ipc::FirewallStatus::default()),
+            vpn_status: Mutex::new(ss_ipc::VpnStatus {
+                state: "disconnected".into(),
+                ..ss_ipc::VpnStatus::default()
+            }),
+            license_info: Mutex::new(ss_ipc::LicenseInfo::default()),
         }
     }
 
@@ -142,6 +158,8 @@ impl Shared {
         let shield = lock(&self.shield_status).clone();
         let behavior = lock(&self.behavior_status).clone();
         let firewall = lock(&self.firewall_status).clone();
+        let vpn = lock(&self.vpn_status).clone();
+        let license = lock(&self.license_info).clone();
         let paused = self.paused_until.load(Ordering::Relaxed);
         ServiceStatus {
             version: env!("CARGO_PKG_VERSION").into(),
@@ -167,12 +185,20 @@ impl Shared {
             shield,
             behavior,
             firewall,
+            vpn,
+            license,
         }
     }
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Command channels of the worker threads.
+struct Cmds {
+    maint: mpsc::Sender<MaintCmd>,
+    vpn: mpsc::Sender<crate::vpn::VpnCmd>,
 }
 
 enum MaintCmd {
@@ -235,6 +261,7 @@ impl Handle {
 /// # Errors
 /// Data directory, database, signature or control-channel errors (e.g. the
 /// pipe name is already taken by another process).
+#[allow(clippy::too_many_lines)] // linear thread start-up; splitting it hides the order
 pub fn start(cfg: &Config) -> Result<Handle, String> {
     check_data_dir(&cfg.data_dir)?;
     let rt_agent =
@@ -252,6 +279,7 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
     let db_path = cfg.data_dir.join("secureshield.db");
     let shared = Arc::new(Shared::new());
     let (cmd_tx, cmd_rx) = mpsc::channel::<MaintCmd>();
+    let (vpn_tx, vpn_rx) = mpsc::channel::<crate::vpn::VpnCmd>();
 
     if rt_agent.engine().is_none() {
         log::warn(
@@ -302,18 +330,35 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
             maintenance(maint_agent, &cfg, &cmd_rx, &shared);
         }));
     }
+    if cfg.vpn {
+        let shared = shared.clone();
+        let data_dir = cfg.data_dir.clone();
+        let (timeout, iface) = (cfg.vpn_timeout, cfg.vpn_iface.clone());
+        threads.push(spawn("vpn", move || {
+            crate::vpn::vpn_thread(&data_dir, timeout, iface, &vpn_rx, &shared);
+        }));
+    } else {
+        drop(vpn_rx);
+    }
     {
         let shared = shared.clone();
-        let tx = cmd_tx.clone();
+        let cmds = Cmds {
+            maint: cmd_tx.clone(),
+            vpn: vpn_tx.clone(),
+        };
         let db = db_path.clone();
         threads.push(spawn("ipc", move || {
-            ipc_loop(server, false, &db, &tx, &shared);
+            ipc_loop(server, false, &db, &cmds, &shared);
         }));
     }
     {
         let shared = shared.clone();
+        let cmds = Cmds {
+            maint: cmd_tx,
+            vpn: vpn_tx,
+        };
         threads.push(spawn("ipc-user", move || {
-            ipc_loop(user_server, true, &db_path, &cmd_tx, &shared);
+            ipc_loop(user_server, true, &db_path, &cmds, &shared);
         }));
     }
     log::info(&format!(
@@ -678,7 +723,33 @@ fn maintenance(mut agent: Agent, cfg: &Config, rx: &mpsc::Receiver<MaintCmd>, sh
 // Control channel
 // ---------------------------------------------------------------------------
 
-fn handle(req: &Request, tx: &mpsc::Sender<MaintCmd>, shared: &Shared) -> Response {
+/// Ask the VPN thread and wait for its answer.
+fn vpn_call(
+    tx: &mpsc::Sender<crate::vpn::VpnCmd>,
+    make: impl FnOnce(mpsc::Sender<Response>) -> crate::vpn::VpnCmd,
+) -> Response {
+    let (reply, rx) = mpsc::channel();
+    if tx.send(make(reply)).is_err() {
+        return Response::err("the VPN is not available");
+    }
+    rx.recv_timeout(Duration::from_secs(25))
+        .unwrap_or_else(|_| Response::err("the VPN did not answer in time"))
+}
+
+fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
+    use crate::vpn::VpnCmd;
+    let tx = &cmds.maint;
+    match req {
+        Request::VpnGateways => return vpn_call(&cmds.vpn, VpnCmd::Gateways),
+        Request::VpnConnect { gateway } => {
+            let g = gateway.clone();
+            return vpn_call(&cmds.vpn, move |r| VpnCmd::Connect(g, r));
+        }
+        Request::VpnDisconnect => return vpn_call(&cmds.vpn, VpnCmd::Disconnect),
+        Request::VpnLeakTest => return vpn_call(&cmds.vpn, VpnCmd::LeakTest),
+        Request::VpnReload => return vpn_call(&cmds.vpn, VpnCmd::Reload),
+        _ => {}
+    }
     match *req {
         Request::Status => Response {
             ok: true,
@@ -693,6 +764,11 @@ fn handle(req: &Request, tx: &mpsc::Sender<MaintCmd>, shared: &Shared) -> Respon
         | Request::Connections => {
             Response::err("internal: data request routed to the command handler")
         }
+        Request::VpnGateways
+        | Request::VpnConnect { .. }
+        | Request::VpnDisconnect
+        | Request::VpnLeakTest
+        | Request::VpnReload => Response::err("internal: VPN request not routed"),
         Request::Pause { minutes } => {
             if !(1..=1440).contains(&minutes) {
                 return Response::err("minutes must be between 1 and 1440");
@@ -835,13 +911,7 @@ fn data(req: &Request, store: Option<&ss_store::Store>) -> Option<Response> {
 
 /// Serve one channel. On the user channel (`user = true`) only requests in
 /// [`Request::allowed_for_user`] are honoured.
-fn ipc_loop(
-    mut server: Server,
-    user: bool,
-    db: &std::path::Path,
-    tx: &mpsc::Sender<MaintCmd>,
-    shared: &Shared,
-) {
+fn ipc_loop(mut server: Server, user: bool, db: &std::path::Path, cmds: &Cmds, shared: &Shared) {
     let store = ss_store::Store::open(db).ok();
     while !shared.shutdown.load(Ordering::Relaxed) {
         let mut stream = match server.accept() {
@@ -863,7 +933,7 @@ fn ipc_loop(
             Ok(req) if user && !req.allowed_for_user() => Response::err(
                 "this action needs administrator rights (use the admin channel / UAC)",
             ),
-            Ok(req) => data(&req, store.as_ref()).unwrap_or_else(|| handle(&req, tx, shared)),
+            Ok(req) => data(&req, store.as_ref()).unwrap_or_else(|| handle(&req, cmds, shared)),
             Err(e) => Response::err(format!("bad request: {e}")),
         };
         let _ = ss_ipc::write_message(&mut stream, &resp);
