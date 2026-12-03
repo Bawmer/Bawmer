@@ -221,7 +221,9 @@ pub fn windows_up(plan: &NetPlan) -> String {
     let i = plan.if_index;
     let mut s = format!(
         "Get-NetIPAddress -InterfaceIndex {i} -AddressFamily IPv4 -EA SilentlyContinue | Remove-NetIPAddress -Confirm:$false -EA SilentlyContinue; \
+         Set-NetIPInterface -InterfaceIndex {i} -AddressFamily IPv4 -DadTransmits 0 -EA SilentlyContinue; \
          New-NetIPAddress -InterfaceIndex {i} -IPAddress {a} -PrefixLength 32 -PolicyStore ActiveStore | Out-Null; \
+         for ($n = 0; $n -lt 50 -and (Get-NetIPAddress -InterfaceIndex {i} -IPAddress {a} -EA SilentlyContinue).AddressState -ne 'Preferred'; $n++) {{ Start-Sleep -Milliseconds 100 }}; \
          Set-NetIPInterface -InterfaceIndex {i} -InterfaceMetric 1 -NlMtuBytes 1420; \
          foreach ($p in @({routes})) {{ New-NetRoute -InterfaceIndex {i} -DestinationPrefix $p -NextHop 0.0.0.0 -RouteMetric 0 -PolicyStore ActiveStore | Out-Null }}; \
          Set-DnsClientServerAddress -InterfaceIndex {i} -ServerAddresses {dns}; ",

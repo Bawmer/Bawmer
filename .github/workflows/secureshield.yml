@@ -338,8 +338,11 @@ jobs:
             if (!(Get-NetRoute -DestinationPrefix 100.97.0.0/16 -ErrorAction SilentlyContinue)) { throw 'split route missing' }
             if (Get-NetRoute -DestinationPrefix 0.0.0.0/1 -ErrorAction SilentlyContinue) { throw 'include mode must not route everything' }
             if (!(Get-DnsClientNrptRule | Where-Object Namespace -eq '.secureshield.test')) { throw 'NRPT rule missing' }
-            if (!(Test-Connection 100.97.0.1 -Count 2 -Quiet)) { throw 'gateway not reachable through the tunnel' }
+            Get-NetIPAddress -InterfaceAlias SecureShield -AddressFamily IPv4 | Format-Table IPAddress, AddressState, PrefixOrigin
             Ss vpn leaktest
+            $pong = $false
+            for ($i = 0; $i -lt 5 -and !$pong; $i++) { ping.exe -n 1 -w 1000 100.97.0.1; $pong = $LASTEXITCODE -eq 0 }
+            if (!$pong) { throw 'gateway does not answer ping through the tunnel' }
             Ss vpn disconnect
             Start-Sleep 2
             if (Get-NetRoute -DestinationPrefix 100.97.0.0/16 -ErrorAction SilentlyContinue) { throw 'route left after disconnect' }
