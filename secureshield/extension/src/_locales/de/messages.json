@@ -1,0 +1,199 @@
+{
+ "extName": {
+  "message": "SecureShield Web-Schutz"
+ },
+ "extDescription": {
+  "message": "Warnt vor Phishing- und Schadsoftware-Seiten, blockiert Tracker, wechselt zu HTTPS und prüft Downloads."
+ },
+ "titleOnline": {
+  "message": "SecureShield — durch die App geschützt (heute $P1$ blockiert)",
+  "placeholders": {
+   "p1": {
+    "content": "$1"
+   }
+  }
+ },
+ "titleOffline": {
+  "message": "SecureShield — Basisschutz (App läuft nicht)"
+ },
+ "titleOff": {
+  "message": "SecureShield — aus"
+ },
+ "warnTitleBlocked": {
+  "message": "Diese Seite wurde blockiert"
+ },
+ "warnTitleWarn": {
+  "message": "Diese Seite wirkt verdächtig"
+ },
+ "warnLeave": {
+  "message": "Zurück in Sicherheit"
+ },
+ "warnProceed": {
+  "message": "Trotzdem fortfahren"
+ },
+ "warnDetails": {
+  "message": "Details"
+ },
+ "warnUnderstand": {
+  "message": "Ich verstehe das Risiko"
+ },
+ "warnProceedRisk": {
+  "message": "Seite öffnen (nicht empfohlen)"
+ },
+ "viaApp": {
+  "message": "Von der SecureShield-App geprüft."
+ },
+ "viaOffline": {
+  "message": "Mit den eingebauten Listen der Erweiterung geprüft (SecureShield-App nicht erreichbar)."
+ },
+ "cat_malware": {
+  "message": "Schadsoftware"
+ },
+ "cat_malware_help": {
+  "message": "Diese Seite verbreitet Schadsoftware."
+ },
+ "cat_phishing": {
+  "message": "Phishing"
+ },
+ "cat_phishing_help": {
+  "message": "Diese Seite gibt sich als vertrauenswürdiges Unternehmen aus, um Passwörter oder Zahlungsdaten zu stehlen."
+ },
+ "cat_c2": {
+  "message": "Steuerserver von Schadsoftware"
+ },
+ "cat_c2_help": {
+  "message": "Kriminelle steuern über diesen Server infizierte Computer."
+ },
+ "cat_suspicious": {
+  "message": "Verdächtig"
+ },
+ "cat_suspicious_help": {
+  "message": "Diese Seite zeigt Merkmale, die oft bei betrügerischen Seiten vorkommen."
+ },
+ "cat_trackers": {
+  "message": "Tracker"
+ },
+ "cat_trackers_help": {
+  "message": "Diese Adresse verfolgt Sie über Websites hinweg."
+ },
+ "cat_ads": {
+  "message": "Werbung"
+ },
+ "cat_ads_help": {
+  "message": "Diese Adresse liefert Werbung aus."
+ },
+ "modeApp": {
+  "message": "App"
+ },
+ "modeBasic": {
+  "message": "Basis"
+ },
+ "popupNoSite": {
+  "message": "Keine Website geöffnet"
+ },
+ "popupTrust": {
+  "message": "Dieser Seite vertrauen"
+ },
+ "verdict_allow": {
+  "message": "Keine bekannte Bedrohung"
+ },
+ "verdict_warn": {
+  "message": "Verdächtig"
+ },
+ "verdict_block": {
+  "message": "Gefährlich"
+ },
+ "optEnabled": {
+  "message": "Schutz an"
+ },
+ "optTrackers": {
+  "message": "Tracker blockieren"
+ },
+ "optAds": {
+  "message": "Werbung blockieren"
+ },
+ "optHttps": {
+  "message": "Zu HTTPS wechseln"
+ },
+ "optAntiFp": {
+  "message": "Schutz vor Fingerprinting"
+ },
+ "optDownloads": {
+  "message": "Downloads prüfen"
+ },
+ "footerApp": {
+  "message": "Mit der SecureShield-App verbunden · $P1$ in 24 Std. blockiert · $P2$",
+  "placeholders": {
+   "p1": {
+    "content": "$1"
+   },
+   "p2": {
+    "content": "$2"
+   }
+  }
+ },
+ "footerBasic": {
+  "message": "SecureShield-App nicht erreichbar: Eingebaute Basislisten werden verwendet."
+ },
+ "downloadBlockedTitle": {
+  "message": "Gefährlicher Download blockiert"
+ },
+ "downloadBlocked": {
+  "message": "$P1$: $P2$",
+  "placeholders": {
+   "p1": {
+    "content": "$1"
+   },
+   "p2": {
+    "content": "$2"
+   }
+  }
+ },
+ "mailName": {
+  "message": "SecureShield Mail-Schutz"
+ },
+ "mailDescription": {
+  "message": "Prüft Anhänge, Links und Absender Ihrer E-Mails mit SecureShield."
+ },
+ "mailVerdict_clean": {
+  "message": "Keine Bedrohungen gefunden"
+ },
+ "mailVerdict_suspicious": {
+  "message": "Verdächtige Nachricht"
+ },
+ "mailVerdict_phishing": {
+  "message": "Phishing-Nachricht"
+ },
+ "mailVerdict_malicious": {
+  "message": "Gefährliche Nachricht"
+ },
+ "mailOffline": {
+  "message": "Die SecureShield-App ist nicht erreichbar. Starten Sie SecureShield, um E-Mails zu prüfen."
+ },
+ "mailPending": {
+  "message": "Wird geprüft…"
+ },
+ "mailRemove": {
+  "message": "Gefährliche Anhänge entfernen"
+ },
+ "mailRemoved": {
+  "message": "Anhänge entfernt: $P1$",
+  "placeholders": {
+   "p1": {
+    "content": "$1"
+   }
+  }
+ },
+ "mailNotifyTitle": {
+  "message": "Gefährliche E-Mail"
+ },
+ "mailAttachments": {
+  "message": "Anhänge"
+ },
+ "mailLinks": {
+  "message": "Links"
+ },
+ "mailIndicators": {
+  "message": "Warum"
+ }
+}

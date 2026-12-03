@@ -1,0 +1,11 @@
+{
+  "name": "secureshield-web-extension",
+  "private": true,
+  "type": "module",
+  "description": "SecureShield Web Shield browser extension and Thunderbird Mail Shield",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/unit/",
+    "e2e": "node build.mjs && node --test test/e2e/"
+  }
+}

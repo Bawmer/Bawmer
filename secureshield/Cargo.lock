@@ -5643,6 +5643,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ss-webhost"
+version = "0.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ss-ipc",
+ "ss-platform",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -19,6 +19,7 @@ members = [
     "crates/ss-service",
     "crates/ss-ui",
     "crates/ss-cli",
+    "crates/ss-webhost",
 ]
 
 [workspace.package]

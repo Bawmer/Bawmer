@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="page.css">
+  <style>
+    body { width: 380px; padding: 14px; }
+    h2 { font-size: 16px; margin: 0 0 8px; }
+    h3 { font-size: 13px; margin: 12px 0 4px; }
+    ul { margin: 0; padding-left: 18px; }
+    li { margin: 2px 0; word-break: break-all; }
+    .ok { color: var(--ok); } .warn { color: var(--warn); } .danger { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <h2 id="verdict"></h2>
+  <div id="body"></div>
+  <p><button id="remove" hidden data-i18n="mailRemove"></button></p>
+  <p class="muted" id="note"></p>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

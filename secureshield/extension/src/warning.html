@@ -1,0 +1,46 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SecureShield</title>
+  <link rel="stylesheet" href="page.css">
+  <style>
+    main { max-width: 620px; margin: 10vh auto; padding: 0 16px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 28px; }
+    .icon { width: 56px; height: 56px; }
+    h1 { font-size: 24px; margin: 16px 0 8px; }
+    .host { font-weight: 600; word-break: break-all; }
+    .reason { margin: 12px 0 20px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    details { margin-top: 22px; }
+    .danger { color: var(--danger); } .warn { color: var(--warn); }
+    #proceed-block { margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="card">
+      <img class="icon" src="icons/128.png" alt="">
+      <h1 id="title"></h1>
+      <div><span id="badge" class="pill"></span></div>
+      <p class="host" id="host"></p>
+      <p class="reason muted" id="reason"></p>
+      <div class="actions">
+        <button class="primary" id="leave" data-i18n="warnLeave"></button>
+        <button id="proceed-warn" hidden data-i18n="warnProceed"></button>
+      </div>
+      <details id="details">
+        <summary class="muted" data-i18n="warnDetails"></summary>
+        <p class="muted" id="url" style="word-break: break-all"></p>
+        <p class="muted" id="via"></p>
+        <div id="proceed-block">
+          <label><input type="checkbox" id="understand"> <span data-i18n="warnUnderstand"></span></label>
+          <p><button id="proceed-anyway" disabled data-i18n="warnProceedRisk"></button></p>
+        </div>
+      </details>
+    </div>
+  </main>
+  <script type="module" src="warning.js"></script>
+</body>
+</html>

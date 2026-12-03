@@ -1,0 +1,21 @@
+[package]
+name = "ss-webhost"
+description = "Native messaging host: browser extension and mail add-in to the SecureShield service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ss-webhost"
+path = "src/main.rs"
+
+[dependencies]
+ss-ipc.workspace = true
+ss-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

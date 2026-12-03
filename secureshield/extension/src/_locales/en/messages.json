@@ -1,0 +1,199 @@
+{
+ "extName": {
+  "message": "SecureShield Web Shield"
+ },
+ "extDescription": {
+  "message": "Warns about phishing and malware sites, blocks trackers, upgrades to HTTPS and checks downloads."
+ },
+ "titleOnline": {
+  "message": "SecureShield — protected by the app ($P1$ blocked today)",
+  "placeholders": {
+   "p1": {
+    "content": "$1"
+   }
+  }
+ },
+ "titleOffline": {
+  "message": "SecureShield — basic protection (app not running)"
+ },
+ "titleOff": {
+  "message": "SecureShield — off"
+ },
+ "warnTitleBlocked": {
+  "message": "This site was blocked"
+ },
+ "warnTitleWarn": {
+  "message": "This site looks suspicious"
+ },
+ "warnLeave": {
+  "message": "Back to safety"
+ },
+ "warnProceed": {
+  "message": "Continue anyway"
+ },
+ "warnDetails": {
+  "message": "Details"
+ },
+ "warnUnderstand": {
+  "message": "I understand the risk"
+ },
+ "warnProceedRisk": {
+  "message": "Open the site (not recommended)"
+ },
+ "viaApp": {
+  "message": "Checked by the SecureShield app."
+ },
+ "viaOffline": {
+  "message": "Checked with the extension's built-in lists (SecureShield app not reachable)."
+ },
+ "cat_malware": {
+  "message": "Malware"
+ },
+ "cat_malware_help": {
+  "message": "This site spreads malicious software."
+ },
+ "cat_phishing": {
+  "message": "Phishing"
+ },
+ "cat_phishing_help": {
+  "message": "This site imitates a trusted company to steal passwords or payment data."
+ },
+ "cat_c2": {
+  "message": "Malware control server"
+ },
+ "cat_c2_help": {
+  "message": "Criminals use this server to control infected computers."
+ },
+ "cat_suspicious": {
+  "message": "Suspicious"
+ },
+ "cat_suspicious_help": {
+  "message": "This site shows signs often seen on fraudulent sites."
+ },
+ "cat_trackers": {
+  "message": "Tracker"
+ },
+ "cat_trackers_help": {
+  "message": "This address tracks you across websites."
+ },
+ "cat_ads": {
+  "message": "Advertising"
+ },
+ "cat_ads_help": {
+  "message": "This address serves advertising."
+ },
+ "modeApp": {
+  "message": "App"
+ },
+ "modeBasic": {
+  "message": "Basic"
+ },
+ "popupNoSite": {
+  "message": "No website open"
+ },
+ "popupTrust": {
+  "message": "Trust this site"
+ },
+ "verdict_allow": {
+  "message": "No known threat"
+ },
+ "verdict_warn": {
+  "message": "Suspicious"
+ },
+ "verdict_block": {
+  "message": "Dangerous"
+ },
+ "optEnabled": {
+  "message": "Protection on"
+ },
+ "optTrackers": {
+  "message": "Block trackers"
+ },
+ "optAds": {
+  "message": "Block ads"
+ },
+ "optHttps": {
+  "message": "Upgrade to HTTPS"
+ },
+ "optAntiFp": {
+  "message": "Anti-fingerprinting"
+ },
+ "optDownloads": {
+  "message": "Check downloads"
+ },
+ "footerApp": {
+  "message": "Connected to the SecureShield app · $P1$ blocked in 24 h · $P2$",
+  "placeholders": {
+   "p1": {
+    "content": "$1"
+   },
+   "p2": {
+    "content": "$2"
+   }
+  }
+ },
+ "footerBasic": {
+  "message": "SecureShield app not reachable: basic built-in lists are used."
+ },
+ "downloadBlockedTitle": {
+  "message": "Dangerous download blocked"
+ },
+ "downloadBlocked": {
+  "message": "$P1$: $P2$",
+  "placeholders": {
+   "p1": {
+    "content": "$1"
+   },
+   "p2": {
+    "content": "$2"
+   }
+  }
+ },
+ "mailName": {
+  "message": "SecureShield Mail Shield"
+ },
+ "mailDescription": {
+  "message": "Checks attachments, links and senders of your e-mails with SecureShield."
+ },
+ "mailVerdict_clean": {
+  "message": "No threats found"
+ },
+ "mailVerdict_suspicious": {
+  "message": "Suspicious message"
+ },
+ "mailVerdict_phishing": {
+  "message": "Phishing message"
+ },
+ "mailVerdict_malicious": {
+  "message": "Dangerous message"
+ },
+ "mailOffline": {
+  "message": "The SecureShield app is not reachable. Start SecureShield to check e-mails."
+ },
+ "mailPending": {
+  "message": "Checking…"
+ },
+ "mailRemove": {
+  "message": "Remove dangerous attachments"
+ },
+ "mailRemoved": {
+  "message": "Attachments removed: $P1$",
+  "placeholders": {
+   "p1": {
+    "content": "$1"
+   }
+  }
+ },
+ "mailNotifyTitle": {
+  "message": "Dangerous e-mail"
+ },
+ "mailAttachments": {
+  "message": "Attachments"
+ },
+ "mailLinks": {
+  "message": "Links"
+ },
+ "mailIndicators": {
+  "message": "Why"
+ }
+}

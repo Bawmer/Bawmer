@@ -5,3 +5,4 @@ dev-keys/
 *.key
 *.ssdb
 dist/
+extension/node_modules/
