@@ -6,6 +6,8 @@ use crate::model::{self, Issue, State, TileState};
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
+mod vpn_page;
+
 /// Pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -17,6 +19,8 @@ pub enum Page {
     Shield,
     /// Firewall.
     Firewall,
+    /// VPN.
+    Vpn,
     /// Quarantine.
     Quarantine,
     /// Scan history.
@@ -51,6 +55,10 @@ pub struct App {
     start_minimized: bool,
     /// Path typed into the firewall "block an app" field.
     block_path: String,
+    /// VPN location picked in the drop-down (`None`: automatic).
+    vpn_choice: Option<String>,
+    /// Split-tunnel form.
+    split: vpn_page::SplitForm,
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
 }
@@ -89,6 +97,8 @@ impl App {
             quitting: false,
             start_minimized: start.minimized,
             block_path: String::new(),
+            vpn_choice: None,
+            split: vpn_page::SplitForm::default(),
             #[cfg(windows)]
             tray,
         }
@@ -209,6 +219,7 @@ impl App {
             (Page::Protection, "nav.protection"),
             (Page::Shield, "nav.shield"),
             (Page::Firewall, "nav.firewall"),
+            (Page::Vpn, "nav.vpn"),
             (Page::Quarantine, "nav.quarantine"),
             (Page::History, "nav.history"),
             (Page::Settings, "nav.settings"),
@@ -451,6 +462,7 @@ impl App {
                 "Last update failed"
             }
             .into(),
+            Issue::VpnBlocked => self.tr("issue.vpn_blocked").into(),
         }
     }
 
@@ -1029,6 +1041,7 @@ impl eframe::App for App {
                             Page::Protection => self.protection(ui, p, &snap),
                             Page::Shield => self.shield(ui, p, &snap),
                             Page::Firewall => self.firewall(ui, p, &snap),
+                            Page::Vpn => self.vpn(ui, p, &snap),
                             Page::Quarantine => self.quarantine(ui, p, &snap),
                             Page::History => self.history(ui, p, &snap),
                             Page::Settings => self.settings(ui, p, &snap),

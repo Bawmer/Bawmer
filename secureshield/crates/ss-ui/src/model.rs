@@ -52,6 +52,9 @@ pub enum Issue {
     NoRecentScan,
     /// Last update attempt failed.
     UpdateFailed(String),
+    /// The VPN tunnel is down and the kill switch blocks internet access
+    /// while it reconnects.
+    VpnBlocked,
 }
 
 /// Overview derived from service data.
@@ -74,7 +77,8 @@ const WEEK: i64 = 7 * 86_400;
 /// real-time off −40; paused −30; firewall profile off −20;
 /// stale signatures −20; unresolved reported detections (not since
 /// quarantined) −10 each (max −30);
-/// no completed scan in 14 days −10; failed last update −5.
+/// no completed scan in 14 days −10; failed last update −5;
+/// VPN kill switch blocking while the tunnel reconnects −10.
 pub fn overview(
     status: Option<&ServiceStatus>,
     threats: &[ThreatItem],
@@ -140,6 +144,10 @@ pub fn overview(
     if let Some(e) = &st.update_last_error {
         score -= 5;
         issues.push(Issue::UpdateFailed(e.clone()));
+    }
+    if st.vpn.kill_switch_active {
+        score -= 10;
+        issues.push(Issue::VpnBlocked);
     }
     let state = if st.shield.incident.is_some() {
         State::Attention
@@ -226,6 +234,15 @@ pub fn tiles(status: Option<&ServiceStatus>, now: i64) -> Vec<Tile> {
             },
         ),
     };
+    let vpn = match status.map(|s| &s.vpn) {
+        Some(v) if v.state == "connected" => {
+            (TileState::On, v.gateway_name.clone().unwrap_or_default())
+        }
+        Some(v) if v.state == "reconnecting" || v.state == "error" => {
+            (TileState::Warn, String::new())
+        }
+        _ => (TileState::Off, String::new()),
+    };
     let beh = match status.map(|s| &s.behavior) {
         Some(b) if b.enabled => (TileState::On, b.detections.to_string()),
         _ => (TileState::Off, String::new()),
@@ -267,7 +284,12 @@ pub fn tiles(status: Option<&ServiceStatus>, now: i64) -> Vec<Tile> {
             detail: fw.1,
             premium: false,
         },
-        coming("tile.vpn"),
+        Tile {
+            title: "tile.vpn",
+            state: vpn.0,
+            detail: vpn.1,
+            premium: false,
+        },
         coming("tile.web"),
         coming("tile.identity"),
     ]
@@ -388,8 +410,8 @@ mod tests {
         let t = tiles(Some(&healthy()), NOW);
         assert_eq!(t[0].state, TileState::On);
         // Modules the service does not report as running are never "On".
-        assert!(t[2..5].iter().all(|x| x.state == TileState::Off), "{t:?}");
-        assert!(t[5..].iter().all(|x| x.state == TileState::Coming));
+        assert!(t[2..6].iter().all(|x| x.state == TileState::Off), "{t:?}");
+        assert!(t[6..].iter().all(|x| x.state == TileState::Coming));
         assert!(tiles(None, NOW).iter().all(|x| x.state != TileState::On));
     }
 
@@ -446,5 +468,35 @@ mod tests {
         let ts = [threat("quarantined", 10), threat("quarantined", 20)];
         assert_eq!(new_threats(&ts, 15).len(), 1);
         assert_eq!(new_threats(&ts, 20).len(), 0);
+    }
+
+    #[test]
+    fn vpn_tile_and_kill_switch_issue() {
+        let mut st = ServiceStatus {
+            signature_version: Some(1),
+            ..ServiceStatus::default()
+        };
+        st.realtime.enabled = true;
+        let vpn_tile = |st: &ServiceStatus| {
+            tiles(Some(st), 0)
+                .into_iter()
+                .find(|t| t.title == "tile.vpn")
+                .unwrap()
+        };
+        assert_eq!(vpn_tile(&st).state, TileState::Off);
+        st.vpn.state = "connected".into();
+        st.vpn.gateway_name = Some("Frankfurt (demo)".into());
+        let t = vpn_tile(&st);
+        assert_eq!(
+            (t.state, t.detail.as_str()),
+            (TileState::On, "Frankfurt (demo)")
+        );
+        assert!(!t.premium, "basic VPN is part of Free");
+        st.vpn.state = "reconnecting".into();
+        st.vpn.kill_switch_active = true;
+        assert_eq!(vpn_tile(&st).state, TileState::Warn);
+        let o = overview(Some(&st), &[], &[], Some(0), 1);
+        assert!(o.issues.contains(&Issue::VpnBlocked));
+        assert_eq!(o.state, State::Attention);
     }
 }

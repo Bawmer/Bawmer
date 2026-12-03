@@ -4,8 +4,8 @@
 //! shows the UAC prompt: the unelevated UI itself never holds admin rights.
 
 use ss_ipc::{
-    ConnItem, IncidentItem, QuarantineItem, Request, Response, ScanItem, ScheduleItem,
-    ServiceStatus, ThreatItem,
+    ConnItem, GatewayItem, IncidentItem, LeakItem, QuarantineItem, Request, Response, ScanItem,
+    ScheduleItem, ServiceStatus, ThreatItem,
 };
 use ss_platform::ipc::Endpoint;
 use std::path::PathBuf;
@@ -32,6 +32,12 @@ pub struct Snapshot {
     pub incidents: Vec<IncidentItem>,
     /// Network connections (only while the firewall page is open).
     pub connections: Vec<ConnItem>,
+    /// VPN locations.
+    pub gateways: Vec<GatewayItem>,
+    /// Last leak-test result.
+    pub leak: Option<LeakItem>,
+    /// A VPN action (connect, leak test) is running.
+    pub vpn_busy: bool,
     /// Number of completed polls (tests / first-paint).
     pub polls: u64,
 }
@@ -148,6 +154,9 @@ impl Client {
             if let Ok(r) = self.call(&Request::Incidents { limit: 20 }) {
                 snap.incidents = r.incidents.unwrap_or_default();
             }
+            if let Ok(r) = self.call(&Request::VpnGateways) {
+                snap.gateways = r.gateways.unwrap_or_default();
+            }
             if self.want_connections.load(Ordering::Relaxed) {
                 if let Ok(r) = self.call(&Request::Connections) {
                     snap.connections = r.connections.unwrap_or_default();
@@ -219,6 +228,48 @@ impl Client {
             Ok(r) => c.set_notice(r.ok, r.message.unwrap_or_default()),
             Err(e) => c.set_notice(false, e.to_string()),
         });
+    }
+
+    fn set_busy(&self, busy: bool) {
+        lock(&self.snapshot).vpn_busy = busy;
+    }
+
+    /// A VPN request on the user channel in the background (connect can
+    /// take up to the handshake timeout), then refresh the status.
+    fn vpn(&self, req: Request) {
+        let c = self.clone();
+        self.set_busy(true);
+        std::thread::spawn(move || {
+            let r = c.call(&req);
+            match r {
+                Ok(r) => {
+                    if let Some(l) = r.leak.clone() {
+                        lock(&c.snapshot).leak = Some(l);
+                    }
+                    c.set_notice(r.ok, r.message.unwrap_or_default());
+                }
+                Err(e) => c.set_notice(false, e.to_string()),
+            }
+            c.poll_once(false);
+            c.set_busy(false);
+        });
+    }
+
+    /// Connect the VPN (`None`: automatic location).
+    pub fn vpn_connect(&self, gateway: Option<String>) {
+        lock(&self.snapshot).leak = None;
+        self.vpn(Request::VpnConnect { gateway });
+    }
+
+    /// Disconnect the VPN.
+    pub fn vpn_disconnect(&self) {
+        lock(&self.snapshot).leak = None;
+        self.vpn(Request::VpnDisconnect);
+    }
+
+    /// Run the leak test.
+    pub fn vpn_leaktest(&self) {
+        self.vpn(Request::VpnLeakTest);
     }
 
     /// Run `ssctl args…` elevated (UAC) in the background, then refresh.
