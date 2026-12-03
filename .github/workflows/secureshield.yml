@@ -417,7 +417,7 @@ jobs:
           $st
           Get-NetAdapter | Format-Table Name, Status, ifIndex
           Get-DnsClientServerAddress | Format-Table InterfaceAlias, InterfaceIndex, AddressFamily, ServerAddresses
-          if ($st -notmatch 'web shield\s+on') { throw 'web shield not on (trial = Premium)' }
+          if (-not ($st -match 'web shield\s+on')) { throw 'web shield not on (trial = Premium)' }
           if ($st -match 'problem') { Get-Content "$env:ProgramData\SecureShield\logs\*" -Tail 30 -ErrorAction SilentlyContinue; throw 'web shield reports a problem' }
           & $ss web check http://malware.secureshield.test/x; if ($LASTEXITCODE -ne 3) { throw "malware check exit $LASTEXITCODE" }
           & $ss web check https://suspicious.secureshield.test/; if ($LASTEXITCODE -ne 2) { throw "suspicious check exit $LASTEXITCODE" }
