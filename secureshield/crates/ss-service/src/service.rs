@@ -135,6 +135,8 @@ pub struct Shared {
     /// Breach catalogue and exposed keys / passwords from the signatures.
     pub(crate) breach_index: Mutex<Arc<ss_sigdb::BreachIndex>>,
     pub(crate) breach_status: Mutex<ss_ipc::BreachStatus>,
+    /// Tracker network names from the signed web lists (+ "Other").
+    pub(crate) tracker_owners: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Shared {
@@ -173,6 +175,7 @@ impl Shared {
             vpn_dns: Mutex::new(None),
             breach_index: Mutex::new(Arc::new(ss_sigdb::BreachIndex::default())),
             breach_status: Mutex::new(ss_ipc::BreachStatus::default()),
+            tracker_owners: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -845,7 +848,9 @@ fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
         | Request::Schedules
         | Request::Incidents { .. }
         | Request::Connections
-        | Request::WebEvents { .. } => {
+        | Request::WebEvents { .. }
+        | Request::TrackerReport { .. }
+        | Request::TrackerStats { .. } => {
             Response::err("internal: data request routed to the command handler")
         }
         Request::VpnGateways
@@ -904,7 +909,7 @@ fn send(tx: &mpsc::Sender<MaintCmd>, cmd: MaintCmd, msg: &str) -> Response {
 }
 
 /// Answer read-only data requests from the database.
-fn data(req: &Request, store: Option<&ss_store::Store>) -> Option<Response> {
+fn data(req: &Request, store: Option<&ss_store::Store>, shared: &Shared) -> Option<Response> {
     let lim = |n: u32| n.clamp(1, 500);
     let Some(store) = store else {
         return Some(Response::err("database unavailable"));
@@ -995,6 +1000,10 @@ fn data(req: &Request, store: Option<&ss_store::Store>) -> Option<Response> {
             ..Response::default()
         }),
         Request::WebEvents { limit } => Ok(crate::web::events_response(store, limit)),
+        Request::TrackerStats { days } => crate::breach::tracker_stats(store, days),
+        Request::TrackerReport { ref day, ref counts } => {
+            crate::breach::tracker_report(store, shared, day, counts)
+        }
         _ => return None,
     };
     Some(r.unwrap_or_else(|e| Response::err(format!("database: {e}"))))
@@ -1033,7 +1042,7 @@ fn ipc_loop(mut server: Server, user: bool, db: &std::path::Path, cmds: &Cmds, s
             Ok(req) if user && !req.allowed_for_user() => Response::err(
                 "this action needs administrator rights (use the admin channel / UAC)",
             ),
-            Ok(req) => data(&req, store.as_ref()).unwrap_or_else(|| handle(&req, cmds, shared)),
+            Ok(req) => data(&req, store.as_ref(), shared).unwrap_or_else(|| handle(&req, cmds, shared)),
             Err(e) => Response::err(format!("bad request: {e}")),
         };
         let _deadline = ss_platform::ipc::IoDeadline::new(Duration::from_secs(10));

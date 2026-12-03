@@ -234,5 +234,27 @@
  },
  "vault_unavailable": {
   "message": "Open SecureShield to use the password manager."
+ },
+ "trackersTitle": {
+  "message": "Trackers blocked"
+ },
+ "trackersCount": {
+  "message": "Today: $A$ · last 30 days: $B$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   },
+   "b": {
+    "content": "$2"
+   }
+  }
+ },
+ "trackersTop": {
+  "message": "Top networks: $A$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   }
+  }
  }
 }

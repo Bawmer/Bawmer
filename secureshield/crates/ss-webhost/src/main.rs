@@ -18,6 +18,7 @@
 //! | `{"id":3,"type":"report","url":"…","action":"block"}` | `web_report` |
 //! | `{"id":4,"type":"email","raw_b64":"…"}` | `email_scan` |
 //! | `{"id":5,"type":"status"}` | `status` (web part + licence tier only) |
+//! | `{"id":6,"type":"trackers","day":"…","counts":[{"owner":"…","count":3}]}` | `tracker_report` |
 //!
 //! Password manager (browsers only, not the Thunderbird add-in), relayed
 //! to the user's own vault agent (owner-only endpoint):
@@ -91,6 +92,16 @@ pub enum Incoming {
         #[serde(default)]
         id: u64,
     },
+    /// Blocked tracker requests since the last report.
+    Trackers {
+        /// Correlation id.
+        #[serde(default)]
+        id: u64,
+        /// Day (`YYYY-MM-DD`, UTC).
+        day: String,
+        /// Counts per network.
+        counts: Vec<ss_ipc::TrackerCount>,
+    },
     /// Vault lock state.
     VaultStatus {
         /// Correlation id.
@@ -131,6 +142,7 @@ impl Incoming {
             | Self::Report { id, .. }
             | Self::Email { id, .. }
             | Self::Status { id }
+            | Self::Trackers { id, .. }
             | Self::VaultStatus { id }
             | Self::VaultFind { id, .. }
             | Self::VaultFill { id, .. }
@@ -150,6 +162,10 @@ impl Incoming {
                 raw_b64: raw_b64.clone(),
             }),
             Self::Status { .. } => Some(Request::Status),
+            Self::Trackers { day, counts, .. } => Some(Request::TrackerReport {
+                day: clip(day),
+                counts: counts.iter().take(200).cloned().collect(),
+            }),
             _ => None,
         }
     }
@@ -498,7 +514,11 @@ mod tests {
         );
         let _ = answer(br#"{"type":"email","raw_b64":"aGk="}"#, &mut call);
         let _ = answer(br#"{"type":"status"}"#, &mut call);
-        assert_eq!(seen.len(), 4);
+        let _ = answer(
+            br#"{"type":"trackers","day":"2026-12-03","counts":[{"owner":"Google","count":2}]}"#,
+            &mut call,
+        );
+        assert_eq!(seen.len(), 5);
         assert!(seen.iter().all(Request::allowed_for_user));
         let down = answer(br#"{"type":"status","id":9}"#, &mut |_| {
             Err(io::Error::other("no pipe"))

@@ -339,6 +339,7 @@ mod tests {
                     name: "paypal".into(),
                     domains: vec!["paypal.com".into()],
                 }],
+                owners: Vec::new(),
             },
             s,
         )

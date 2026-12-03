@@ -19,6 +19,8 @@
 //!   unprivileged user cannot forge (audit A-01). Windows: volume serial +
 //!   NTFS file ID + USN. Unix: ctime + device + inode.
 //!
+//! * [`privacy`] — camera/microphone use and app permissions (Windows
+//!   consent store, Linux `/proc`).
 //! * [`tun`] — layer-3 TUN adapters for the VPN (Linux `/dev/net/tun`,
 //!   Windows Wintun loaded from an absolute path).
 //!
@@ -28,6 +30,7 @@
 pub mod elevate;
 pub mod ipc;
 pub mod keyprotect;
+pub mod privacy;
 pub mod securefile;
 pub mod stamp;
 pub mod term;

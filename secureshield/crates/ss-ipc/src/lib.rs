@@ -113,6 +113,38 @@ pub enum Request {
         /// First 5 hex digits of the SHA-1.
         prefix: String,
     },
+    /// Blocked tracker requests since the last report (browser extension).
+    TrackerReport {
+        /// Day (`YYYY-MM-DD`, UTC): today or yesterday.
+        day: String,
+        /// Counts per tracker network (names from the signed web lists).
+        counts: Vec<TrackerCount>,
+    },
+    /// Blocked trackers per day and network.
+    TrackerStats {
+        /// Days back (1–400).
+        days: u32,
+    },
+}
+
+/// Blocked requests of one tracker network.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerCount {
+    /// Network / company.
+    pub owner: String,
+    /// Requests.
+    pub count: u64,
+}
+
+/// One row of [`Request::TrackerStats`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerStatItem {
+    /// `YYYY-MM-DD`.
+    pub day: String,
+    /// Network / company.
+    pub owner: String,
+    /// Blocked requests.
+    pub count: u64,
 }
 
 /// Most keys in one [`Request::BreachCheck`].
@@ -142,6 +174,8 @@ impl Request {
                 | Self::EmailScan { .. }
                 | Self::BreachCheck { .. }
                 | Self::PwnedRange { .. }
+                | Self::TrackerReport { .. }
+                | Self::TrackerStats { .. }
                 | Self::Update
                 | Self::ScanNow { full: false }
         )
@@ -572,6 +606,9 @@ pub struct Response {
     /// Payload for [`Request::PwnedRange`] (`SUFFIX:count`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pwned: Option<Vec<String>>,
+    /// Payload for [`Request::TrackerStats`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trackers: Option<Vec<TrackerStatItem>>,
 }
 
 /// Web shield verdict.

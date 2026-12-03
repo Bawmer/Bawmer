@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_schedules.sql"),
     include_str!("../migrations/0004_shield.sql"),
     include_str!("../migrations/0005_web.sql"),
+    include_str!("../migrations/0006_privacy.sql"),
 ];
 
 /// A web / e-mail shield event.
@@ -729,6 +730,37 @@ impl Store {
         Ok(id)
     }
 
+    /// Add blocked-tracker counts for a day (deltas; summed per owner).
+    /// Days older than 400 days are dropped.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn add_tracker_counts(&self, day: &str, counts: &[(String, u64)]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (owner, n) in counts {
+            tx.execute(
+                "INSERT INTO tracker_daily (day, owner, count) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(day, owner) DO UPDATE SET count = MIN(count + excluded.count, 1000000000)",
+                rusqlite::params![day, owner.chars().take(64).collect::<String>(), to_i64(*n).min(1_000_000)],
+            )?;
+        }
+        tx.execute("DELETE FROM tracker_daily WHERE day < date('now', '-400 days')", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Tracker counts from `since_day` (inclusive), as (day, owner, count).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn tracker_counts(&self, since_day: &str) -> Result<Vec<(String, String, u64)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT day, owner, count FROM tracker_daily WHERE day >= ?1 ORDER BY day, count DESC LIMIT 20000")?;
+        let rows = st.query_map([since_day], |r| Ok((r.get(0)?, r.get(1)?, to_u64(r.get(2)?))))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     /// Most recent web events.
     ///
     /// # Errors
@@ -1317,6 +1349,21 @@ pub fn layer_key(l: DetectionLayer) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracker_counts_add_up() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path().join("t.db")).unwrap();
+        s.add_tracker_counts("2026-12-01", &[("Google".into(), 3), ("Meta".into(), 1)]).unwrap();
+        s.add_tracker_counts("2026-12-01", &[("Google".into(), 2)]).unwrap();
+        s.add_tracker_counts("2026-12-02", &[("Google".into(), u64::MAX)]).unwrap();
+        s.add_tracker_counts("2001-01-01", &[("Old".into(), 1)]).unwrap();
+        let rows = s.tracker_counts("2026-01-01").unwrap();
+        assert_eq!(rows[0], ("2026-12-01".into(), "Google".into(), 5));
+        assert_eq!(rows[1], ("2026-12-01".into(), "Meta".into(), 1));
+        assert_eq!(rows[2].2, 1_000_000, "capped");
+        assert!(s.tracker_counts("2000-01-01").unwrap().iter().all(|r| r.0 != "2001-01-01"));
+    }
 
     #[test]
     fn migrates_to_latest() {

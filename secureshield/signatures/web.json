@@ -383,5 +383,200 @@
     "secureshield.test"
    ]
   }
+ ],
+ "owners": [
+  {
+   "owner": "Google",
+   "domains": [
+    "google-analytics.com",
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com"
+   ]
+  },
+  {
+   "owner": "Microsoft",
+   "domains": [
+    "clarity.ms",
+    "bat.bing.com"
+   ]
+  },
+  {
+   "owner": "Meta",
+   "domains": [
+    "connect.facebook.net"
+   ]
+  },
+  {
+   "owner": "ByteDance",
+   "domains": [
+    "analytics.tiktok.com"
+   ]
+  },
+  {
+   "owner": "Amazon",
+   "domains": [
+    "amazon-adsystem.com"
+   ]
+  },
+  {
+   "owner": "Comscore",
+   "domains": [
+    "scorecardresearch.com"
+   ]
+  },
+  {
+   "owner": "Hotjar",
+   "domains": [
+    "hotjar.com"
+   ]
+  },
+  {
+   "owner": "Mixpanel",
+   "domains": [
+    "mixpanel.com"
+   ]
+  },
+  {
+   "owner": "Quantcast",
+   "domains": [
+    "quantserve.com"
+   ]
+  },
+  {
+   "owner": "Chartbeat",
+   "domains": [
+    "chartbeat.com"
+   ]
+  },
+  {
+   "owner": "Mouseflow",
+   "domains": [
+    "mouseflow.com"
+   ]
+  },
+  {
+   "owner": "New Relic",
+   "domains": [
+    "newrelic.com",
+    "nr-data.net"
+   ]
+  },
+  {
+   "owner": "FullStory",
+   "domains": [
+    "fullstory.com"
+   ]
+  },
+  {
+   "owner": "Twilio Segment",
+   "domains": [
+    "segment.io"
+   ]
+  },
+  {
+   "owner": "Amplitude",
+   "domains": [
+    "amplitude.com"
+   ]
+  },
+  {
+   "owner": "Crazy Egg",
+   "domains": [
+    "crazyegg.com"
+   ]
+  },
+  {
+   "owner": "Xandr (Microsoft)",
+   "domains": [
+    "adnxs.com"
+   ]
+  },
+  {
+   "owner": "Taboola",
+   "domains": [
+    "taboola.com"
+   ]
+  },
+  {
+   "owner": "Outbrain",
+   "domains": [
+    "outbrain.com"
+   ]
+  },
+  {
+   "owner": "Criteo",
+   "domains": [
+    "criteo.com",
+    "criteo.net"
+   ]
+  },
+  {
+   "owner": "PubMatic",
+   "domains": [
+    "pubmatic.com"
+   ]
+  },
+  {
+   "owner": "Magnite",
+   "domains": [
+    "rubiconproject.com"
+   ]
+  },
+  {
+   "owner": "OpenX",
+   "domains": [
+    "openx.net"
+   ]
+  },
+  {
+   "owner": "Adform",
+   "domains": [
+    "adform.net"
+   ]
+  },
+  {
+   "owner": "Equativ",
+   "domains": [
+    "smartadserver.com"
+   ]
+  },
+  {
+   "owner": "Media.net",
+   "domains": [
+    "media.net"
+   ]
+  },
+  {
+   "owner": "Oracle Moat",
+   "domains": [
+    "moatads.com"
+   ]
+  },
+  {
+   "owner": "The Trade Desk",
+   "domains": [
+    "adsrvr.org"
+   ]
+  },
+  {
+   "owner": "Yieldmo",
+   "domains": [
+    "yieldmo.com"
+   ]
+  },
+  {
+   "owner": "TripleLift",
+   "domains": [
+    "3lift.com"
+   ]
+  },
+  {
+   "owner": "SecureShield test",
+   "domains": [
+    "trackers.secureshield.test",
+    "ads.secureshield.test"
+   ]
+  }
  ]
 }

@@ -5,6 +5,7 @@
 //! `%ProgramData%\SecureShield` (Windows) / `$XDG_DATA_HOME/secureshield`.
 
 mod breach;
+mod privacy;
 mod protect;
 mod vault;
 mod vpn;
@@ -108,6 +109,9 @@ enum Cmd {
     /// Breach monitoring of your e-mail addresses.
     #[command(subcommand)]
     Breach(breach::BreachCmd),
+    /// Camera/microphone use, app permissions, trackers, monthly report.
+    #[command(subcommand)]
+    Privacy(privacy::PrivacyCmd),
     /// Detection history.
     Threats {
         /// Number of events to show.
@@ -401,6 +405,7 @@ fn run(cmd: Cmd, data_dir: &Path) -> CmdResult {
         Cmd::Email(c) => web::email(data_dir, c),
         Cmd::Vault(a) => vault::vault(data_dir, a),
         Cmd::Breach(c) => breach::breach(data_dir, c),
+        Cmd::Privacy(c) => privacy::privacy(data_dir, c),
     }
 }
 

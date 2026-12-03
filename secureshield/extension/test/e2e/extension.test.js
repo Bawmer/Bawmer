@@ -269,6 +269,23 @@ test('with the SecureShield app: service verdicts, user block list, reports', as
       }
       assert.match(events, /browser\s+block\s+c2/);
 
+      // Tracker report: blocked tracker requests are counted per network and
+      // reach the service's daily table.
+      const tracked = await ctx.newPage();
+      await open(tracked, url('shop.example.test', '/tracked'));
+      await waitUrl(tracked, (u) => u.startsWith(url('shop.example.test')));
+      await tracked.waitForSelector('#ok');
+      let report = '';
+      for (let i = 0; i < 30 && !report.includes('SecureShield test'); i++) {
+        await sw.evaluate(() => globalThis.__ssCollectTrackers());
+        report = ssctl('privacy', 'trackers', '--days', '2');
+        if (!report.includes('SecureShield test')) await new Promise((r) => setTimeout(r, 200));
+      }
+      assert.match(report, /SecureShield test\s+[1-9]/);
+      const summary = await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'trackers' }));
+      assert.ok(summary.today >= 1 && summary.top.some(([o]) => o === 'SecureShield test'), JSON.stringify(summary));
+      await tracked.close();
+
       // Autofill: the popup lists the login for this site and fills it on click.
       const login = await ctx.newPage();
       await open(login, url('login.example.test', '/login'));

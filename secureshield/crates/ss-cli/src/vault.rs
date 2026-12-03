@@ -679,3 +679,21 @@ fn serve(a: &VaultArgs, data_dir: &Path) -> CmdResult {
     println!("Vault locked; agent stopped.");
     Ok(ExitCode::SUCCESS)
 }
+
+/// Vault health from a running, unlocked agent, without asking for the
+/// master password: `(score, weak, reused, exposed)`.
+pub(crate) fn health_if_unlocked() -> Option<(u8, usize, usize, usize)> {
+    let ep = Endpoint::vault_for_current_user().ok()?;
+    let r = agent::call(&ep, &Request::Audit { online: false }).ok()?;
+    if !r.ok {
+        return None;
+    }
+    let d = &r.data;
+    let n = |k: &str| d[k].as_array().map_or(0, Vec::len);
+    Some((
+        u8::try_from(d["score"].as_u64()?).ok()?,
+        n("weak"),
+        n("reused"),
+        n("exposed"),
+    ))
+}

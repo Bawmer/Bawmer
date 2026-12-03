@@ -25,6 +25,13 @@ pub(crate) fn refresh(agent: &Agent, shared: &Shared) {
         .load_current()
         .map(|b| b.body.breaches)
         .unwrap_or_default();
+    let bundle = agent.sigstore().load_current().ok();
+    let mut owners: std::collections::HashSet<String> = bundle
+        .as_ref()
+        .map(|b| b.body.web.owners.iter().map(|o| o.owner.clone()).collect())
+        .unwrap_or_default();
+    owners.insert("Other".into());
+    *lock(&shared.tracker_owners) = owners;
     let index = ss_sigdb::BreachIndex::new(&data);
     st.catalog = index.catalog_len();
     st.passwords = data.pwned.len();
@@ -79,4 +86,52 @@ pub(crate) fn pwned_range(shared: &Shared, prefix: &str) -> Response {
         pwned: Some(index.pwned_range(prefix)),
         ..Response::default()
     }
+}
+
+fn day_of(t: i64) -> String {
+    let d = jiff::Timestamp::from_second(t).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    d.strftime("%Y-%m-%d").to_string()
+}
+
+/// `tracker_report`: counts are added to today's or yesterday's row of
+/// known networks only, so no local user can grow the table at will.
+pub(crate) fn tracker_report(
+    store: &ss_store::Store,
+    shared: &Shared,
+    day: &str,
+    counts: &[ss_ipc::TrackerCount],
+) -> Result<Response, ss_store::StoreError> {
+    let now = ss_store::now();
+    if day != day_of(now) && day != day_of(now - 86_400) {
+        return Ok(Response::err("day must be today or yesterday (UTC)"));
+    }
+    if counts.len() > 200 {
+        return Ok(Response::err("too many entries"));
+    }
+    let known = lock(&shared.tracker_owners).clone();
+    let rows: Vec<(String, u64)> = counts
+        .iter()
+        .filter(|c| c.count > 0)
+        .map(|c| {
+            let owner = if known.contains(&c.owner) { c.owner.clone() } else { "Other".into() };
+            (owner, c.count.min(100_000))
+        })
+        .collect();
+    store.add_tracker_counts(day, &rows)?;
+    Ok(Response::ok("recorded"))
+}
+
+/// `tracker_stats`.
+pub(crate) fn tracker_stats(store: &ss_store::Store, days: u32) -> Result<Response, ss_store::StoreError> {
+    let since = day_of(ss_store::now() - i64::from(days.clamp(1, 400) - 1) * 86_400);
+    let rows = store.tracker_counts(&since)?;
+    Ok(Response {
+        ok: true,
+        trackers: Some(
+            rows.into_iter()
+                .map(|(day, owner, count)| ss_ipc::TrackerStatItem { day, owner, count })
+                .collect(),
+        ),
+        ..Response::default()
+    })
 }

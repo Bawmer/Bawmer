@@ -174,6 +174,7 @@ mod tests {
                 },
             ],
             brands: vec![],
+            owners: Vec::new(),
         }
     }
 

@@ -81,5 +81,15 @@ document.getElementById('vaultShow').addEventListener('click', async () => {
   document.getElementById('vaultState').textContent = t('vaultUnlockInApp');
 });
 
+async function loadTrackers() {
+  const r = await api.runtime.sendMessage({ type: 'trackers' });
+  if (!r) return;
+  document.getElementById('trackers').textContent = t('trackersCount', [String(r.today), String(r.month)]);
+  document.getElementById('trackerTop').textContent = r.top.length
+    ? t('trackersTop', [r.top.map(([o, n]) => `${o} ${n}`).join(', ')])
+    : '';
+}
+
 load();
 loadVault();
+loadTrackers();

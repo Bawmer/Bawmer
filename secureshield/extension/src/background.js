@@ -49,6 +49,69 @@ const link = new NativeLink(api.runtime, { onState: () => void applyMode() });
 // For diagnostics and the end-to-end test.
 globalThis.__ssOnline = () => link.online;
 
+// --- Tracker report: blocked requests per day and tracker network ---------
+// Static rulesets are grouped by company (build.mjs → rules/owners.json);
+// getMatchedRules tells which rules fired. Only counts are kept (31 days in
+// the browser) and reported to the app as deltas; no page addresses.
+let ruleOwners = null;
+const bump = (o, day, owner, n = 1) => {
+  o[day] ??= {};
+  o[day][owner] = (o[day][owner] ?? 0) + n;
+};
+const today = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
+
+export async function collectTrackers() {
+  if (!dnr.getMatchedRules) return null;
+  ruleOwners ??= await fetch(api.runtime.getURL('rules/owners.json')).then((r) => r.json()).catch(() => ({}));
+  const st = await api.storage.local.get(['trackerSince', 'trackerStats', 'trackerPending']);
+  const since = st.trackerSince ?? Date.now() - 5 * 60 * 1000;
+  const stats = st.trackerStats ?? {};
+  const pending = st.trackerPending ?? {};
+  const r = await dnr.getMatchedRules({ minTimeStamp: since }).catch(() => null);
+  let next = since;
+  for (const m of r?.rulesMatchedInfo ?? []) {
+    const { rulesetId, ruleId } = m.rule;
+    if (rulesetId !== 'trackers' && rulesetId !== 'ads') continue;
+    next = Math.max(next, m.timeStamp + 1);
+    const owner = ruleOwners[rulesetId]?.[ruleId] ?? 'Other';
+    bump(stats, today(m.timeStamp), owner);
+    bump(pending, today(m.timeStamp), owner);
+  }
+  const oldest = today(Date.now() - 31 * 86400000);
+  for (const d of Object.keys(stats)) if (d < oldest) delete stats[d];
+  const yesterday = today(Date.now() - 86400000);
+  for (const [day, counts] of Object.entries(pending)) {
+    if (day < yesterday) {
+      delete pending[day]; // the app only takes today and yesterday
+      continue;
+    }
+    if (!link.online) continue;
+    const res = await link
+      .request({ type: 'trackers', day, counts: Object.entries(counts).map(([owner, count]) => ({ owner, count })) })
+      .catch(() => null);
+    if (res?.ok) delete pending[day];
+  }
+  await api.storage.local.set({ trackerSince: next, trackerStats: stats, trackerPending: pending });
+  return stats;
+}
+globalThis.__ssCollectTrackers = collectTrackers;
+
+function trackerSummary(stats) {
+  const sum = (days) => {
+    const by = {};
+    for (const d of days) for (const [o, n] of Object.entries(stats[d] ?? {})) by[o] = (by[o] ?? 0) + n;
+    return by;
+  };
+  const t = sum([today()]);
+  const month = sum(Object.keys(stats));
+  const top = Object.entries(month).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  return {
+    today: Object.values(t).reduce((a, b) => a + b, 0),
+    month: Object.values(month).reduce((a, b) => a + b, 0),
+    top,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Settings and rules
 // ---------------------------------------------------------------------------
@@ -296,6 +359,10 @@ async function onMessage(msg, sender) {
       const out = res?.result ?? { error: 'nofields' };
       return out.filled ? { ok: true, filled: out.filled } : { ok: false, error: out.error };
     }
+    case 'trackers': {
+      const stats = (await collectTrackers()) ?? {};
+      return trackerSummary(stats);
+    }
     case 'vaultShow':
       await link.request({ type: 'vault_show' }).catch(() => null);
       return { ok: true };
@@ -362,5 +429,5 @@ if (api?.runtime?.id) {
   });
   // Reconnect to the app now and then (it may have been started later).
   api.alarms?.create('reconnect', { periodInMinutes: 1 });
-  api.alarms?.onAlarm.addListener(() => void ready.then(() => link.refresh()));
+  api.alarms?.onAlarm.addListener(() => void ready.then(() => link.refresh()).then(() => collectTrackers()));
 }

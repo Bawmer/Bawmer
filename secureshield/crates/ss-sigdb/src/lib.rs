@@ -220,6 +220,18 @@ pub struct WebLists {
     pub urls: Vec<WebUrl>,
     /// Protected brands.
     pub brands: Vec<WebBrand>,
+    /// Companies behind tracker and ad domains (privacy report).
+    pub owners: Vec<TrackerOwner>,
+}
+
+/// The company behind a set of tracker / ad domains.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TrackerOwner {
+    /// Company / network name.
+    pub owner: String,
+    /// Domains (with subdomains).
+    pub domains: Vec<String>,
 }
 
 /// One known data breach.

@@ -234,5 +234,27 @@
  },
  "vault_unavailable": {
   "message": "SecureShield öffnen, um den Passwort-Manager zu nutzen."
+ },
+ "trackersTitle": {
+  "message": "Blockierte Tracker"
+ },
+ "trackersCount": {
+  "message": "Heute: $A$ · letzte 30 Tage: $B$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   },
+   "b": {
+    "content": "$2"
+   }
+  }
+ },
+ "trackersTop": {
+  "message": "Häufigste Netzwerke: $A$",
+  "placeholders": {
+   "a": {
+    "content": "$1"
+   }
+  }
  }
 }

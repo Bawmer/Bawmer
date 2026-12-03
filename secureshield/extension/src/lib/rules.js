@@ -25,12 +25,40 @@ function chunks(list, n) {
 
 /** Block rules for tracker or ad domains (third-party subresources only). */
 export function blockRules(domains) {
-  return chunks([...new Set(domains)].sort(), DNR_MAX_DOMAINS).map((requestDomains, i) => ({
-    id: i + 1,
-    priority: 1,
-    action: { type: 'block' },
-    condition: { requestDomains, resourceTypes: SUBRESOURCES, domainType: 'thirdParty' },
-  }));
+  return ownedBlockRules(domains, []).rules;
+}
+
+/**
+ * Block rules grouped by the company behind the domains, so a matched rule
+ * id tells which tracker network was blocked (privacy report).
+ * @param {string[]} domains
+ * @param {{owner: string, domains: string[]}[]} owners
+ * @returns {{rules: object[], owners: Record<string, string>}} rule id → owner
+ */
+export function ownedBlockRules(domains, owners) {
+  const ownerOf = new Map();
+  for (const o of owners) for (const d of o.domains) ownerOf.set(d, o.owner);
+  const groups = new Map();
+  for (const d of [...new Set(domains)].sort()) {
+    const o = ownerOf.get(d) ?? 'Other';
+    if (!groups.has(o)) groups.set(o, []);
+    groups.get(o).push(d);
+  }
+  const rules = [];
+  const map = {};
+  for (const [owner, list] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+    for (const requestDomains of chunks(list, DNR_MAX_DOMAINS)) {
+      const id = rules.length + 1;
+      rules.push({
+        id,
+        priority: 1,
+        action: { type: 'block' },
+        condition: { requestDomains, resourceTypes: SUBRESOURCES, domainType: 'thirdParty' },
+      });
+      map[id] = owner;
+    }
+  }
+  return { rules, owners: map };
 }
 
 /** Redirect pages on threat domains to the warning page (offline mode). */

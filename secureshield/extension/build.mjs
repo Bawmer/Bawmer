@@ -7,7 +7,7 @@
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { blockRules } from './src/lib/rules.js';
+import { ownedBlockRules } from './src/lib/rules.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const arg = (name, def) => {
@@ -41,7 +41,7 @@ const base = {
   action: { default_popup: 'popup.html', default_icon: { 16: 'icons/16.png', 32: 'icons/32.png' } },
   permissions: [
     'declarativeNetRequestWithHostAccess', 'webNavigation', 'downloads', 'notifications',
-    'storage', 'scripting', 'nativeMessaging', 'alarms',
+    'storage', 'scripting', 'nativeMessaging', 'alarms', 'declarativeNetRequestFeedback',
   ],
   host_permissions: ['<all_urls>'],
   declarative_net_request: {
@@ -80,8 +80,12 @@ export function build() {
     cpSync(join(here, 'src'), dir, { recursive: true });
     writeJson(join(dir, 'manifest.json'), manifest);
     writeJson(join(dir, 'lists.json'), lists);
-    writeJson(join(dir, 'rules', 'trackers.json'), blockRules(byCat('trackers').map((d) => d.domain)));
-    writeJson(join(dir, 'rules', 'ads.json'), blockRules(byCat('ads').map((d) => d.domain)));
+    const owners = web.owners ?? [];
+    const trackers = ownedBlockRules(byCat('trackers').map((d) => d.domain), owners);
+    const ads = ownedBlockRules(byCat('ads').map((d) => d.domain), owners);
+    writeJson(join(dir, 'rules', 'trackers.json'), trackers.rules);
+    writeJson(join(dir, 'rules', 'ads.json'), ads.rules);
+    writeJson(join(dir, 'rules', 'owners.json'), { trackers: trackers.owners, ads: ads.owners });
   }
   const tb = join(out, 'thunderbird');
   cpSync(join(here, 'thunderbird'), tb, { recursive: true });
