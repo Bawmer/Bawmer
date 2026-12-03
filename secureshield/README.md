@@ -43,6 +43,8 @@ crates/ss-update      signed expiring update manifests, zstd deltas, file/HTTPS 
 crates/ss-shield      ransomware shield: versioning, content analysis, burst + decoy detection, rollback
 crates/ss-behavior    behaviour rules on new processes, ransomware suspect termination, autostart watch
 crates/ss-firewall    Windows Firewall management (rules, stealth, connections)
+crates/ss-vpn         WireGuard VPN: tunnel (boringtun), split-tunnel routes, OS routes/DNS/kill switch, leak test
+crates/ss-gateway     `ss-gateway`: demo/self-hosted WireGuard gateway (responder or NAT mode)
 crates/ss-agent       orchestration: scans, real-time single-file path, schedules, updates
 crates/ss-ipc         service control protocol
 crates/ss-service     `ssd`: Windows service / daemon (real-time protection, schedules, updates)
@@ -51,6 +53,7 @@ crates/ss-cli         `ssctl` CLI
 signatures/           baseline YARA rules + hash list (demo content, not a production feed)
 scripts/              demo.sh (end-to-end walkthrough), bench.py (throughput benchmark)
 installer/windows/    NSIS installer, build script, icon, shipped README/licence
+backend/vpn/          Dockerfile + compose file for the three demo gateways in NAT mode
 design/            design tokens (tokens.json → tokens.css), contrast gate, UI-kit preview
 docs/adr/          architecture decision records
 docs/              risk register, data model (retention + egress per field), roadmap
@@ -61,7 +64,7 @@ in [ADR-0001](docs/adr/0001-architecture.md) and are created in the phase that f
 ## Build & run
 Requires Rust stable (≥ 1.89) and Node 22 (design tooling only).
 ```bash
-cargo test --workspace                  # 123 unit + integration tests
+cargo test --workspace                  # 214 unit + integration tests (VPN namespace/TUN tests: SS_NETNS_TESTS=1 SS_TUN_TESTS=1 as root)
 cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/demo.sh                       # keygen → sign → install → scan EICAR → quarantine → restore
 python3 scripts/bench.py                # 20k-file / ~1 GB throughput benchmark
@@ -88,8 +91,13 @@ ssctl sigdb publish --repo DIR --bundle F --key K [--valid-days 14] [--deltas 3]
 ssctl shield status | incidents | rollback <id> | resolve <id> | remove-decoys
 ssctl firewall status | block|allow <exe> [--in] | remove <name> | stealth on|off | connections | reset
 ssctl behavior rules
+ssctl vpn status | gateways | connect [ID] | disconnect | leaktest
+ssctl vpn killswitch on|off | lan on|off | split all|exclude|include NETS... | reset
+ssctl vpn gateway add --id .. --name .. --endpoint .. --key .. --subnet .. | gateway remove ID | demo-host HOST
+ssctl license show | set free|trial|premium [--days N]
+ss-gateway --demo all [--bind 0.0.0.0] [--upstream-dns 1.1.1.1:53] [--nat eth0]   # 3 demo gateways
 ssd run [--data-dir D]                               # service in console mode (dev/Linux)
-secureshield [--page dashboard|protection|shield|firewall|quarantine|history|settings] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
+secureshield [--page dashboard|protection|shield|firewall|vpn|quarantine|history|settings] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
 ```
 
 ### Design tooling
@@ -102,7 +110,17 @@ open design/ui-kit.html                 # dashboard / component preview
 ## CI (`.github/workflows/secureshield.yml`)
 fmt · clippy `-D warnings` · tests on Ubuntu + Windows · release build artifacts ·
 cargo-deny (licences, advisories, sources) · CycloneDX SBOM · line coverage (cargo-llvm-cov) ·
-design-token drift + contrast.
+design-token drift + contrast · VPN end to end as root in network namespaces (`vpn-netns`) ·
+Windows installer e2e incl. VPN with Wintun, kill switch and leak test (`installer-test`).
+
+### VPN quick start
+```bash
+ss-gateway --demo all                     # three demo gateways on 127.0.0.1:51821-51823
+ssctl vpn gateways && ssctl vpn connect   # automatic location (Free: demo-fra)
+ssctl vpn leaktest                        # exit address + DNS path through the tunnel
+docker compose -f backend/vpn/docker-compose.yml up -d   # NAT gateways with real internet access
+```
+Design and limits: [ADR-0012](docs/adr/0012-vpn.md).
 
 ## Security
 Latest audit: [`docs/security-audit-2026-12-01.md`](docs/security-audit-2026-12-01.md) — 16 findings fixed; Phase 2 requirements P2-1…P2-7 fixed, P2-8 open.

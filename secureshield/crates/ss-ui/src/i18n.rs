@@ -317,7 +317,7 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "vpn.tunnel" => ("Tunnel address", "Tunneladresse"),
         "vpn.since" => ("Connected since", "Verbunden seit"),
         "vpn.blocking" => ("Kill switch active: traffic outside the tunnel is blocked until the VPN is back.", "Kill-Switch aktiv: Verkehr außerhalb des Tunnels ist gesperrt, bis das VPN wieder steht."),
-        "vpn.demo_note" => ("Demo locations: start the demo gateways with “ss-gateway --demo all” (or docker compose in backend/vpn). Their keys are public — for trying the product, not for privacy.", "Demo-Standorte: Demo-Gateways mit „ss-gateway --demo all“ starten (oder docker compose in backend/vpn). Ihre Schlüssel sind öffentlich — zum Ausprobieren, nicht für Privatsphäre."),
+        "vpn.demo_note" => ("Demo locations: start the demo gateways with “ss-gateway --demo all” (or docker compose in backend/vpn). Their keys are public — for trying the product, not for privacy. Without --nat they only answer the tunnel tests, so a full tunnel has no internet.", "Demo-Standorte: Demo-Gateways mit „ss-gateway --demo all“ starten (oder docker compose in backend/vpn). Ihre Schlüssel sind öffentlich — zum Ausprobieren, nicht für Privatsphäre. Ohne --nat beantworten sie nur die Tunneltests, ein Volltunnel hat dann kein Internet."),
         "vpn.data" => ("Data", "Datenvolumen"),
         "vpn.month" => ("used this month", "diesen Monat genutzt"),
         "vpn.left" => ("left (Free)", "übrig (Free)"),

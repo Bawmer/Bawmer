@@ -12,3 +12,4 @@
 | [0009](0009-signature-updates.md) | Signature updates (signed expiring manifest, deltas) | Accepted |
 | [0010](0010-dashboard.md) | Dashboard: native egui app, user channel, UAC for admin actions | Accepted |
 | [0011](0011-ransomware-behavior-firewall.md) | Ransomware shield, behaviour shield and firewall in user mode | Accepted |
+| [0012](0012-vpn.md) | WireGuard VPN: userspace data plane, kill switch, split tunnel, demo gateways | Accepted |

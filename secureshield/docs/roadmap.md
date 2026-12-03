@@ -8,7 +8,7 @@
 | 2b | Kernel minifilter (pre-execute blocking), needs a Windows test VM with test signing | open |
 | 3 | Dashboard (egui, ADR-0010), tray, notifications, user channel + UAC model, installer integration (NSIS; MSI later) | ✅ done — awaiting sign-off |
 | 4 | Ransomware shield (versioning, decoys, rollback), behaviour rules, Windows Firewall management + stealth mode, self-protection via ACL/UAC (ADR-0011; WFP callout and PPL with the driver) | ✅ done — awaiting sign-off |
-| 5 | WireGuard VPN, 3 local demo gateways, kill switch, split tunnel, leak tests | |
+| 5 | WireGuard VPN (boringtun + Wintun), 3 local demo gateways, kill switch, split tunnel, leak tests (ADR-0012; per-app split tunnel and WFP kill switch with the driver) | ✅ done — awaiting sign-off |
 | 6 | Web/email shield, browser extension | |
 | 7 | Password vault, breach monitor, privacy dashboard | |
 | 8 | Cleanup tools, secure/bank browser mode | |
