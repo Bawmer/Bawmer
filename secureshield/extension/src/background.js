@@ -229,6 +229,10 @@ async function onDownload(item) {
   const bad = [v, ref].find((x) => x && x.action === 'block' && x.category !== 'trackers' && x.category !== 'ads');
   if (!bad) return;
   await api.downloads.cancel(item.id).catch(() => {});
+  // A small file may already be complete when the verdict arrives: then the
+  // file itself has to go, not just the list entry (audit B-07).
+  const [now] = await api.downloads.search({ id: item.id }).catch(() => []);
+  if (now?.state === 'complete' && now.exists !== false) await api.downloads.removeFile(item.id).catch(() => {});
   await api.downloads.erase({ id: item.id }).catch(() => {});
   report(url, 'block');
   api.notifications?.create(`dl-${item.id}`, {
@@ -265,6 +269,11 @@ async function onMessage(msg, sender) {
       const tabId = sender.tab?.id;
       const host = parseTarget(msg.url ?? '')?.host;
       if (tabId === undefined || !host || !/^https?:/i.test(msg.url)) return { ok: false };
+      // Only the top-level warning page, and for dangerous sites only after
+      // the "I understand the risk" confirmation (audit B-01).
+      if (sender.frameId !== 0 || !sender.url?.startsWith(api.runtime.getURL('warning.html'))) return { ok: false };
+      const v = await check(msg.url);
+      if (v?.action === 'block' && msg.confirmed !== true) return { ok: false };
       await allowProceed(tabId, host);
       report(msg.url, 'proceed');
       await api.tabs.update(tabId, { url: msg.url });
@@ -272,7 +281,7 @@ async function onMessage(msg, sender) {
     }
     case 'leave': {
       const tabId = sender.tab?.id;
-      if (tabId !== undefined) {
+      if (tabId !== undefined && sender.frameId === 0) {
         await api.tabs.goBack(tabId).catch(() => api.tabs.update(tabId, { url: 'about:blank' }));
       }
       return { ok: true };

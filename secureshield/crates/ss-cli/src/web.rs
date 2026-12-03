@@ -1,5 +1,14 @@
 //! `ssctl web …` and `ssctl email …`.
 
+/// `println!` for untrusted text (e-mail subjects and senders, attachment
+/// names, URLs reported by any local user): control characters and bidi
+/// overrides are escaped so they cannot rewrite the terminal (audit B-03).
+macro_rules! out {
+    ($($t:tt)*) => {
+        println!("{}", crate::safe(&format!($($t)*)))
+    };
+}
+
 use crate::protect::OnOff;
 use crate::vpn::{call, finish};
 use crate::{fmt_ts, CmdResult};
@@ -116,7 +125,7 @@ fn change(data_dir: &Path, f: impl FnOnce(&mut WebSettings)) -> CmdResult {
     ) {
         Ok(finish(&r))
     } else {
-        println!("Saved (applies when the service starts).");
+        out!("Saved (applies when the service starts).");
         Ok(ExitCode::SUCCESS)
     }
 }
@@ -130,13 +139,13 @@ fn print_status(r: &Response) {
     let w = &st.web;
     let yn = |b: bool| if b { "on" } else { "off" };
     if !w.available {
-        println!(
+        out!(
             "web shield  not included in your plan ({}); Premium or trial needed",
             st.license.tier
         );
     }
-    println!("web shield  {}", yn(w.enabled));
-    println!(
+    out!("web shield  {}", yn(w.enabled));
+    out!(
         "DNS filter  {}{}",
         yn(w.dns_filter),
         match (&w.dns_listen, w.dns_active) {
@@ -144,22 +153,24 @@ fn print_status(r: &Response) {
             _ => String::new(),
         }
     );
-    println!("e-mail      {}", yn(w.email));
-    println!(
+    out!("e-mail      {}", yn(w.email));
+    out!(
         "lists       {} domains, {} URLs, {} protected brands",
-        w.domains, w.urls, w.brands
+        w.domains,
+        w.urls,
+        w.brands
     );
-    println!("block       {}", w.block.join(", "));
-    println!("warn        {}", w.warn.join(", "));
+    out!("block       {}", w.block.join(", "));
+    out!("warn        {}", w.warn.join(", "));
     if !w.allow_domains.is_empty() {
-        println!("allowed     {}", w.allow_domains.join(", "));
+        out!("allowed     {}", w.allow_domains.join(", "));
     }
     if !w.block_domains.is_empty() {
-        println!("blocked     {}", w.block_domains.join(", "));
+        out!("blocked     {}", w.block_domains.join(", "));
     }
-    println!("blocked 24h {}", w.blocked_24h);
+    out!("blocked 24h {}", w.blocked_24h);
     if let Some(e) = &w.error {
-        println!("problem     {e}");
+        out!("problem     {e}");
     }
 }
 
@@ -175,7 +186,7 @@ pub fn web(data_dir: &Path, cmd: WebCmd) -> CmdResult {
             let Some(v) = &r.web else {
                 return Ok(finish(&r));
             };
-            println!(
+            out!(
                 "{:<6} {}{} — {}",
                 v.action.to_uppercase(),
                 v.host,
@@ -194,7 +205,7 @@ pub fn web(data_dir: &Path, cmd: WebCmd) -> CmdResult {
         WebCmd::Events { limit } => {
             let r = call(data_dir, &Request::WebEvents { limit })?;
             for e in r.web_events.as_deref().unwrap_or_default() {
-                println!(
+                out!(
                     "{}  {:<7} {:<7} {:<10} {}  {}",
                     fmt_ts(e.ts),
                     e.source,
@@ -250,9 +261,9 @@ pub fn web(data_dir: &Path, cmd: WebCmd) -> CmdResult {
         WebCmd::Reset => {
             if cfg!(windows) {
                 ss_vpn::os::powershell(&nrpt_remove_script())?;
-                println!("DNS filter rule removed");
+                out!("DNS filter rule removed");
             } else {
-                println!("nothing to reset on this system");
+                out!("nothing to reset on this system");
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -284,18 +295,18 @@ pub fn email(data_dir: &Path, cmd: EmailCmd) -> CmdResult {
             let Some(m) = &r.mail else {
                 return Ok(finish(&r));
             };
-            println!(
+            out!(
                 "verdict     {} (score {})",
                 m.verdict.to_uppercase(),
                 m.score
             );
-            println!("from        {}", m.from);
-            println!("subject     {}", m.subject);
+            out!("from        {}", m.from);
+            out!("subject     {}", m.subject);
             for i in &m.indicators {
-                println!("indicator   {i}");
+                out!("indicator   {i}");
             }
             for a in &m.attachments {
-                println!(
+                out!(
                     "attachment  {} ({} B){}{}",
                     a.name,
                     a.size,
@@ -310,14 +321,14 @@ pub fn email(data_dir: &Path, cmd: EmailCmd) -> CmdResult {
                 );
             }
             for l in m.links.iter().filter(|l| l.action != "allow") {
-                println!(
+                out!(
                     "link        {} {} — {}",
                     l.action.to_uppercase(),
                     l.url.as_deref().unwrap_or(&l.host),
                     l.reason
                 );
             }
-            println!("links       {} checked", m.links_checked);
+            out!("links       {} checked", m.links_checked);
             let bad = matches!(m.verdict.as_str(), "malicious" | "phishing");
             if bad && quarantine {
                 let agent = ss_agent::Agent::open(data_dir, ss_engine::Limits::default())?;
@@ -338,7 +349,7 @@ pub fn email(data_dir: &Path, cmd: EmailCmd) -> CmdResult {
                     90,
                 );
                 let id = agent.quarantine_file(&file, None, &name, &v)?;
-                println!("quarantined {} (id {id})", file.display());
+                out!("quarantined {} (id {id})", file.display());
             }
             Ok(match m.verdict.as_str() {
                 "clean" => ExitCode::SUCCESS,

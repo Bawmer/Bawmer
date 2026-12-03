@@ -349,6 +349,10 @@ pub struct IncidentRow {
     pub suspects_json: String,
 }
 
+/// Most web/e-mail shield events kept (newest first), besides the 30-day
+/// retention: about 10 MB at most.
+pub const MAX_WEB_EVENTS: i64 = 10_000;
+
 /// The database handle.
 #[derive(Debug)]
 pub struct Store {
@@ -712,7 +716,17 @@ impl Store {
                 cut(&e.reason, 500)
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = self.conn.last_insert_rowid();
+        // Any local user can cause events (DNS lookups of blocked names,
+        // reports through the user channel), so the table is capped by
+        // rows, not only by age (audit B-04).
+        if id % 64 == 0 {
+            self.conn.execute(
+                "DELETE FROM web_event WHERE id <= ?1 - ?2",
+                rusqlite::params![id, MAX_WEB_EVENTS],
+            )?;
+        }
+        Ok(id)
     }
 
     /// Most recent web events.
@@ -1650,5 +1664,25 @@ mod tests {
         assert_eq!(s.web_blocked_since(1500).unwrap(), 0);
         assert_eq!(s.apply_retention(1000 + 31 * 86_400).unwrap(), 2);
         assert_eq!(s.web_events(10).unwrap(), Vec::new());
+        // Row cap: flooding cannot grow the table past MAX_WEB_EVENTS (+ one batch).
+        let n = usize::try_from(MAX_WEB_EVENTS).unwrap() + 300;
+        let tx = s.conn.unchecked_transaction().unwrap();
+        for i in 0..n {
+            s.add_web_event(&WebEventRow {
+                ts: 5000 + i64::try_from(i).unwrap(),
+                ..e.clone()
+            })
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        let count: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM web_event", [], |r| r.get(0))
+            .unwrap();
+        assert!(count <= MAX_WEB_EVENTS + 64, "{count}");
+        assert_eq!(
+            s.web_events(1).unwrap()[0].ts,
+            5000 + i64::try_from(n - 1).unwrap()
+        );
     }
 }

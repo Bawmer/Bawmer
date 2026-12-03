@@ -1007,14 +1007,24 @@ fn ipc_loop(mut server: Server, user: bool, db: &std::path::Path, cmds: &Cmds, s
             break;
         }
         #[cfg(unix)]
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let resp = match ss_ipc::read_request(&mut stream) {
+        {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        }
+        // Windows pipes have no timeouts: bound the read (a 36 MiB e-mail
+        // takes well under a second locally).
+        let read = {
+            let _deadline = ss_platform::ipc::IoDeadline::new(Duration::from_secs(10));
+            ss_ipc::read_request(&mut stream)
+        };
+        let resp = match read {
             Ok(req) if user && !req.allowed_for_user() => Response::err(
                 "this action needs administrator rights (use the admin channel / UAC)",
             ),
             Ok(req) => data(&req, store.as_ref()).unwrap_or_else(|| handle(&req, cmds, shared)),
             Err(e) => Response::err(format!("bad request: {e}")),
         };
+        let _deadline = ss_platform::ipc::IoDeadline::new(Duration::from_secs(10));
         let _ = ss_ipc::write_message(&mut stream, &resp);
     }
 }

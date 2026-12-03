@@ -90,10 +90,73 @@ pub fn connect(ep: &Endpoint) -> io::Result<Stream> {
     }
     #[cfg(windows)]
     {
-        std::fs::OpenOptions::new()
+        use std::os::windows::fs::OpenOptionsExt;
+        // Identification level only: a server that is not the service must
+        // not be able to impersonate the caller (ImpersonateNamedPipeClient).
+        let f = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(&ep.0)
+            .security_qos_flags(windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION)
+            .open(&ep.0)?;
+        win::verify_server(&f)?;
+        Ok(f)
+    }
+}
+
+/// Bounds the blocking pipe/socket I/O of the **current thread**: when the
+/// guard is still alive after `limit`, pending synchronous I/O of this thread
+/// is cancelled (Windows `CancelSynchronousIo`; the call then fails with
+/// `ERROR_OPERATION_ABORTED`). Synchronous named pipes have no timeouts, so a
+/// client that connects and never sends (or never reads) would otherwise
+/// block a serial service loop for everyone (audit B-02). On Unix use socket
+/// timeouts instead; the guard does nothing there.
+pub struct IoDeadline {
+    #[cfg(windows)]
+    done: Option<std::sync::mpsc::Sender<()>>,
+    #[cfg(windows)]
+    watcher: Option<std::thread::JoinHandle<()>>,
+}
+
+impl IoDeadline {
+    /// Start the deadline for the calling thread.
+    #[must_use]
+    pub fn new(limit: std::time::Duration) -> Self {
+        #[cfg(windows)]
+        {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let Some(thread) = win::current_thread_for_cancel() else {
+                return Self {
+                    done: None,
+                    watcher: None,
+                };
+            };
+            let watcher = std::thread::spawn(move || {
+                if rx.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    thread.cancel_io();
+                }
+            });
+            Self {
+                done: Some(tx),
+                watcher: Some(watcher),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = limit;
+            Self {}
+        }
+    }
+}
+
+impl Drop for IoDeadline {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            drop(self.done.take());
+            if let Some(w) = self.watcher.take() {
+                let _ = w.join();
+            }
+        }
     }
 }
 
@@ -249,6 +312,122 @@ mod win {
 
     pub struct Instance(HANDLE);
 
+    /// A handle to a thread with `THREAD_TERMINATE` (needed by
+    /// `CancelSynchronousIo`); closed on drop.
+    pub struct ThreadHandle(HANDLE);
+
+    // SAFETY: a thread handle may be used from any thread.
+    unsafe impl Send for ThreadHandle {}
+
+    pub fn current_thread_for_cancel() -> Option<ThreadHandle> {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThreadId, OpenThread, THREAD_TERMINATE,
+        };
+        // SAFETY: plain calls; the returned handle is owned by ThreadHandle.
+        let h = unsafe { OpenThread(THREAD_TERMINATE, 0, GetCurrentThreadId()) };
+        (!h.is_null()).then_some(ThreadHandle(h))
+    }
+
+    impl ThreadHandle {
+        pub fn cancel_io(&self) {
+            // SAFETY: valid thread handle with THREAD_TERMINATE; cancelling when
+            // nothing is pending just fails with ERROR_NOT_FOUND.
+            unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(self.0) };
+        }
+    }
+
+    impl Drop for ThreadHandle {
+        fn drop(&mut self) {
+            // SAFETY: we own the handle and close it once.
+            unsafe { drop(std::fs::File::from_raw_handle(self.0 as RawHandle)) };
+        }
+    }
+
+    /// Pipe squatting from the client side: while the service is stopped,
+    /// any local user can create a pipe with the service's name, receive
+    /// requests (URLs, e-mails) and answer with fake verdicts. A pipe's owner
+    /// is set by its creator's token and cannot be forged without privileges,
+    /// so accept only pipes owned by SYSTEM, the Administrators group (the
+    /// default owner for elevated admins) or the calling user itself (a
+    /// service run in a console for development).
+    pub fn verify_server(f: &std::fs::File) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+        use windows_sys::Win32::Security::{
+            EqualSid, GetTokenInformation, IsWellKnownSid, TokenUser, WinBuiltinAdministratorsSid,
+            WinLocalSystemSid, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: valid pipe handle opened with GENERIC_READ (includes
+        // READ_CONTROL); out-pointers are valid; `sd` is LocalFree'd below and
+        // `owner` points into it.
+        let rc = unsafe {
+            GetSecurityInfo(
+                f.as_raw_handle() as HANDLE,
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &raw mut owner,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw mut sd,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(
+                i32::try_from(rc).unwrap_or(-1),
+            ));
+        }
+        // SAFETY: `owner` is a valid SID inside `sd` (checked rc == 0).
+        let mut ok = unsafe {
+            IsWellKnownSid(owner, WinLocalSystemSid) != 0
+                || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+        };
+        if !ok {
+            let mut token: HANDLE = std::ptr::null_mut();
+            // SAFETY: pseudo handle of the current process; `token` receives a
+            // handle that is closed below.
+            if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } != 0 {
+                let mut buf = vec![0u64; 64]; // 512 bytes, 8-aligned
+                let mut len = 0u32;
+                // SAFETY: `buf` is writable for its full length; TokenUser
+                // fills a TOKEN_USER followed by its SID.
+                let got = unsafe {
+                    GetTokenInformation(
+                        token,
+                        TokenUser,
+                        buf.as_mut_ptr().cast(),
+                        u32::try_from(buf.len() * 8).unwrap_or(0),
+                        &raw mut len,
+                    )
+                };
+                if got != 0 {
+                    // SAFETY: GetTokenInformation succeeded, so `buf` starts
+                    // with an initialised TOKEN_USER whose SID lies in `buf`.
+                    let me = unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+                    // SAFETY: both are valid SIDs.
+                    ok = unsafe { EqualSid(owner, me) } != 0;
+                }
+                // SAFETY: we own `token` and close it once.
+                unsafe { drop(std::fs::File::from_raw_handle(token as RawHandle)) };
+            }
+        }
+        // SAFETY: `sd` was allocated by GetSecurityInfo; `owner` is not used
+        // after this.
+        unsafe { LocalFree(sd.cast()) };
+        if ok {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the SecureShield pipe belongs to another account (refusing to talk to it)",
+            ))
+        }
+    }
+
     // SAFETY: the pipe handle is owned exclusively by this value and may be
     // moved between threads like any kernel handle.
     unsafe impl Send for Instance {}
@@ -394,5 +573,31 @@ mod tests {
         std::fs::write(&ep.0, b"not a socket").unwrap();
         assert!(Server::bind(&ep).is_err());
         assert_eq!(std::fs::read(&ep.0).unwrap(), b"not a socket");
+    }
+
+    /// A client that connects and sends nothing must not block the server
+    /// forever (audit B-02).
+    #[cfg(windows)]
+    #[test]
+    fn silent_client_hits_the_io_deadline() {
+        let d = tempfile::tempdir().unwrap();
+        let ep = Endpoint::for_data_dir(d.path(), &format!("dl{}", std::process::id()));
+        let mut srv = Server::bind(&ep).unwrap();
+        let ep2 = ep.clone();
+        let client = std::thread::spawn(move || {
+            let c = connect(&ep2).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            drop(c);
+        });
+        let mut s = srv.accept().unwrap();
+        let t = std::time::Instant::now();
+        let r = {
+            let _deadline = IoDeadline::new(std::time::Duration::from_millis(500));
+            let mut b = [0u8; 1];
+            std::io::Read::read(&mut s, &mut b)
+        };
+        assert!(r.is_err(), "{r:?}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(3));
+        client.join().unwrap();
     }
 }

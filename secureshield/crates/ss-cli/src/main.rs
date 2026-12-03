@@ -1138,7 +1138,7 @@ fn csv_field(s: &str) -> String {
 /// names) safe for a terminal: control characters (ANSI escape sequences,
 /// carriage returns) and Unicode bidi overrides are shown as `\u{..}` escapes
 /// so a crafted file name cannot rewrite or hide scan output.
-fn safe(s: &str) -> String {
+pub(crate) fn safe(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         let bidi = matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}');

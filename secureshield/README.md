@@ -71,7 +71,7 @@ in [ADR-0001](docs/adr/0001-architecture.md) and are created in the phase that f
 ## Build & run
 Requires Rust stable (≥ 1.89) and Node 22 (design tooling only).
 ```bash
-cargo test --workspace                  # 243 Rust unit + integration tests (VPN namespace/TUN tests: SS_NETNS_TESTS=1 SS_TUN_TESTS=1 as root)
+cargo test --workspace                  # 245 Rust unit + integration tests (VPN namespace/TUN tests: SS_NETNS_TESTS=1 SS_TUN_TESTS=1 as root)
 cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/demo.sh                       # keygen → sign → install → scan EICAR → quarantine → restore
 python3 scripts/bench.py                # 20k-file / ~1 GB throughput benchmark
@@ -145,7 +145,8 @@ docker compose -f backend/vpn/docker-compose.yml up -d   # NAT gateways with rea
 Design and limits: [ADR-0012](docs/adr/0012-vpn.md).
 
 ## Security
-Latest audit: [`docs/security-audit-2026-12-01.md`](docs/security-audit-2026-12-01.md) — 16 findings fixed; Phase 2 requirements P2-1…P2-7 fixed, P2-8 open.
+Latest audit: [`docs/security-audit-2026-12-03-phase6.md`](docs/security-audit-2026-12-03-phase6.md) — Phase 6, 8 findings fixed (B-01…B-08), 4 accepted.
+Earlier: [`docs/security-audit-2026-12-01.md`](docs/security-audit-2026-12-01.md) — 16 findings fixed; Phase 2 requirements P2-1…P2-7 fixed, P2-8 open.
 Release builds: `cargo build --release -p ss-cli -p ss-service --no-default-features` (compiles out the development trust store).
 
 ## Principles

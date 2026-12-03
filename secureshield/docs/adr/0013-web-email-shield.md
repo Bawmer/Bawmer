@@ -78,15 +78,20 @@ disk (R-24).
     The private key is kept out of the repository.
   - Firefox: `webshield@secureshield.test`.
   - Thunderbird: `mailshield@secureshield.test`.
-- The host checks the caller origin a second time. The debug-only override
-  `SS_WEBHOST_ANY_CALLER` is compiled out of release builds.
+- The host checks the caller origin a second time. This is defence in depth only: any local
+  program can start `ss-webhost.exe` with forged arguments. The real boundary is the user
+  pipe, which only serves harmless requests. The debug-only override `SS_WEBHOST_ANY_CALLER`
+  is compiled out of release builds.
+- Clients check the pipe's **owner** before sending anything (SYSTEM, Administrators or the
+  caller itself) and connect at identification level. A pipe squatted by another account
+  while the service is stopped never receives URLs or e-mails (audit B-02).
 - Why not a local port: any web page can reach `localhost`, so a local HTTP API would need its
   own authentication. Native messaging is reachable only by the listed extensions. The browser
   starts the host, and the host connects to the service over the existing **user** pipe.
 - The host relays only `hello`, `check`, `report`, `email` and `status`, never admin requests.
   Messages are capped at 36 MiB in and 1 MiB out.
 - "Signed local channel" in the spec is met by the browser's origin check plus the
-  ACL-protected named pipe. Payload signatures would add nothing, because both ends run on the
+  ACL-protected, owner-verified named pipe. Payload signatures would add nothing, because both ends run on the
   same machine and the pipe is already authenticated.
 
 ## Decision 4 — the extension works offline and stays a thin client
@@ -97,7 +102,10 @@ disk (R-24).
 - Online (app reachable), the service's verdict is used: full lists, the user's categories and
   lists. A navigation the app blocks becomes a session redirect rule. Offline, redirect rules
   are made from the bundled threat lists.
-- **Warning page.**
+- **Warning page.** It must be web-accessible for redirects, so any site can open or frame
+  it. The page takes only the address from its fragment; verdict, category and text come from
+  the background. It stays empty inside a frame, and the background accepts "continue" only
+  from the top-level warning page (audit B-01).
   - For block categories, "continue" stays disabled until the user ticks "I understand the
     risk".
   - Warnings allow "continue anyway". This adds a per-tab, per-host allow rule that is used
@@ -126,8 +134,10 @@ disk (R-24).
 - Entry points:
   - `ssctl email scan <file.eml> [--quarantine]`;
   - the dashboard;
-  - the **Thunderbird add-in**, which sends the raw message through the native host.
-    Dangerous attachments can be moved to the quarantine, encrypted as usual.
+  - the **Thunderbird add-in**, which sends the raw message through the native host. It
+    shows the verdict and can delete dangerous attachments from the message in Thunderbird.
+    The add-in has no quarantine; `ssctl email scan --quarantine` quarantines a saved
+    message.
 - **Deferred:**
   - a POP3/IMAP/SMTP proxy (practically all mail is TLS today, so a proxy would again need
     interception, see Decision 1);

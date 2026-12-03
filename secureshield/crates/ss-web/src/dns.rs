@@ -124,12 +124,17 @@ struct Inner {
     timeout: Duration,
     stop: AtomicBool,
     inflight: AtomicUsize,
+    tcp_inflight: AtomicUsize,
     handled: AtomicU64,
     on_event: OnEvent,
     local: SocketAddr,
 }
 
 const MAX_INFLIGHT: usize = 128;
+/// TCP connections served at once. Kept apart from the UDP budget so idle
+/// TCP connections (any local process can open them) cannot starve the
+/// UDP path every application uses (audit B-06).
+const MAX_TCP_INFLIGHT: usize = 16;
 
 impl Inner {
     /// Decide and answer one query (UDP or TCP payload).
@@ -249,6 +254,7 @@ impl DnsFilter {
             timeout: Duration::from_secs(3),
             stop: AtomicBool::new(false),
             inflight: AtomicUsize::new(0),
+            tcp_inflight: AtomicUsize::new(0),
             handled: AtomicU64::new(0),
             on_event,
             local,
@@ -337,20 +343,21 @@ fn tcp_loop(inner: &Arc<Inner>, l: &TcpListener) {
     while !inner.stop.load(Ordering::Relaxed) {
         match l.accept() {
             Ok((mut s, _)) => {
-                if inner.inflight.load(Ordering::Relaxed) >= MAX_INFLIGHT {
-                    continue;
+                if inner.tcp_inflight.load(Ordering::Relaxed) >= MAX_TCP_INFLIGHT {
+                    continue; // dropped: the client falls back or retries
                 }
-                inner.inflight.fetch_add(1, Ordering::Relaxed);
+                inner.tcp_inflight.fetch_add(1, Ordering::Relaxed);
                 let i = inner.clone();
                 std::thread::spawn(move || {
                     let _ = s.set_nonblocking(false);
-                    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
                     if let Ok(q) = read_frame(&mut s) {
                         if let Some(r) = i.handle(&q, true) {
                             let _ = write_frame(&mut s, &r);
                         }
                     }
-                    i.inflight.fetch_sub(1, Ordering::Relaxed);
+                    i.tcp_inflight.fetch_sub(1, Ordering::Relaxed);
                 });
             }
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
@@ -650,5 +657,23 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         good.stop();
         none.stop();
+    }
+
+    #[test]
+    fn idle_tcp_connections_do_not_starve_udp() {
+        let (up, stop) = fake_upstream();
+        let on: OnEvent = Arc::new(|_| {});
+        let f = DnsFilter::start("127.0.0.1:0".parse().unwrap(), vec![up], shield(), on).unwrap();
+        let idle: Vec<TcpStream> = (0..(MAX_TCP_INFLIGHT + MAX_INFLIGHT + 8))
+            .filter_map(|_| TcpStream::connect(f.local_addr()).ok())
+            .collect();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            probe(f.local_addr(), Duration::from_secs(2)),
+            "UDP still answered"
+        );
+        drop(idle);
+        stop.store(true, Ordering::SeqCst);
+        f.stop();
     }
 }

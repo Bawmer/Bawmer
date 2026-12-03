@@ -7,16 +7,28 @@ const t = (k, subs) => api.i18n.getMessage(k, subs) || k;
 for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
 
 const p = parseWarningHash(location.hash);
+// The page is web-accessible (request rules can only redirect to such
+// pages), so any site can open or frame it with a fragment of its choice.
+// Only the address is taken from the fragment; category, verdict and reason
+// come from the background, and the page refuses to work inside a frame
+// (clickjacking "continue anyway"). Audit B-01.
+const framed = window.top !== window;
 
 async function render() {
-  let { category, action, reason, url, via } = p;
-  if (!reason && url) {
-    // Reached through a request rule: ask the background for the details.
-    const v = await api.runtime.sendMessage({ type: 'explain', url }).catch(() => null);
-    if (v) ({ reason, via } = { reason: v.reason, via: v.via });
-    category ||= v?.category ?? '';
-    action = v?.action ?? action;
+  if (framed) {
+    document.body.textContent = '';
+    return;
   }
+  const { url } = p;
+  const v = url ? await api.runtime.sendMessage({ type: 'explain', url }).catch(() => null) : null;
+  if (url && v && v.action === 'allow') {
+    location.replace(url); // nothing to warn about (stale or forged warning)
+    return;
+  }
+  const category = v?.category ?? '';
+  const action = v?.action ?? 'block';
+  const reason = v?.reason ?? '';
+  const via = v?.via ?? '';
   const blocked = action !== 'warn';
   const key = `cat_${category || 'suspicious'}`;
   document.getElementById('title').textContent = blocked ? t('warnTitleBlocked') : t('warnTitleWarn');
@@ -34,8 +46,9 @@ async function render() {
   document.getElementById('proceed-block').hidden = !blocked;
 }
 
-async function proceed() {
-  await api.runtime.sendMessage({ type: 'proceed', url: p.url });
+async function proceed(e) {
+  const confirmed = e?.currentTarget?.id === 'proceed-anyway' && document.getElementById('understand').checked;
+  await api.runtime.sendMessage({ type: 'proceed', url: p.url, confirmed });
 }
 
 document.getElementById('leave').addEventListener('click', () => api.runtime.sendMessage({ type: 'leave' }));

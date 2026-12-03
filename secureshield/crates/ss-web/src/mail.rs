@@ -93,7 +93,9 @@ pub enum MailError {
 /// Largest message analysed.
 pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 const MAX_LINKS: usize = 300;
-const MAX_DEPTH: usize = 3;
+/// Nested messages (forwarded as attachment) analysed this deep; deeper
+/// nesting is itself an indicator (audit B-05).
+const MAX_DEPTH: usize = 8;
 
 const RISKY_EXT: &[&str] = &[
     "exe", "scr", "com", "pif", "bat", "cmd", "js", "jse", "vbs", "vbe", "wsf", "wsh", "hta",
@@ -237,6 +239,7 @@ struct Ctx<'a, F: FnMut(&str, &[u8]) -> Option<String>> {
     scan: F,
     report: MailReport,
     links: Vec<(String, Option<String>)>,
+    too_deep: bool,
 }
 
 fn walk<F: FnMut(&str, &[u8]) -> Option<String>>(
@@ -257,9 +260,12 @@ fn walk<F: FnMut(&str, &[u8]) -> Option<String>>(
         }
     }
     for part in msg.attachments() {
-        if let (Some(inner), true) = (part.message(), depth < MAX_DEPTH) {
-            walk(inner, ctx, depth + 1);
-            continue;
+        if let Some(inner) = part.message() {
+            if depth < MAX_DEPTH {
+                walk(inner, ctx, depth + 1);
+                continue;
+            }
+            ctx.too_deep = true;
         }
         let name = part.attachment_name().unwrap_or("(unnamed)").to_owned();
         let data = part.contents();
@@ -312,6 +318,7 @@ pub fn analyse<F: FnMut(&str, &[u8]) -> Option<String>>(
             links_checked: 0,
         },
         links: Vec::new(),
+        too_deep: false,
     };
     walk(&msg, &mut ctx, 0);
     let mut score = 0u32;
@@ -321,6 +328,14 @@ pub fn analyse<F: FnMut(&str, &[u8]) -> Option<String>>(
         ind.push(why);
     };
     let from_domain = addr_domain(&from_addr);
+    if ctx.too_deep {
+        add(
+            heuristics::SUSPICIOUS,
+            format!("messages nested more than {MAX_DEPTH} levels deep (not fully checked)"),
+            &mut score,
+            &mut ind,
+        );
+    }
 
     // Display name pretending to be another address or brand.
     if let Some(fd) = &from_domain {
@@ -640,5 +655,38 @@ Content-Type: text/html; charset=utf-8\r\n\r\n\
         assert_eq!(claimed_domain("www.PayPal.com"), Some("paypal.com".into()));
         assert_eq!(claimed_domain("Click here"), None);
         assert_eq!(claimed_domain("v1.2"), None);
+    }
+
+    /// Wrap `inner` as a message/rfc822 attachment `n` times.
+    fn nest(inner: &str, n: usize) -> String {
+        let mut m = inner.to_owned();
+        for i in 0..n {
+            m = format!(
+                "From: a{i}@example.org\r\nSubject: fwd {i}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b{i}\"\r\n\r\n--b{i}\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n--b{i}\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment\r\n\r\n{m}\r\n--b{i}--\r\n"
+            );
+        }
+        m
+    }
+
+    #[test]
+    fn nested_messages_are_followed_and_deep_nesting_is_flagged() {
+        let payload = "From: x@example.org\r\nSubject: inner\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"z\"\r\n\r\n--z\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"p.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\nRVZJTC1QQVlMT0FE\r\n--z--\r\n";
+        let scan = |_: &str, d: &[u8]| (d == b"EVIL-PAYLOAD").then(|| "Test.Evil".to_owned());
+        let shield = shield();
+        let r = analyse(nest(payload, 6).as_bytes(), &shield, scan).unwrap();
+        assert!(
+            r.attachments
+                .iter()
+                .any(|a| a.threat.as_deref() == Some("Test.Evil")),
+            "payload 6 levels down is decoded and scanned: {:?}",
+            r.attachments
+        );
+        let deep = analyse(nest(payload, 12).as_bytes(), &shield, scan).unwrap();
+        assert!(
+            deep.indicators.iter().any(|i| i.contains("nested")),
+            "{:?}",
+            deep.indicators
+        );
+        assert_ne!(deep.verdict, MailVerdict::Clean);
     }
 }

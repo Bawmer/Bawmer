@@ -29,7 +29,7 @@ Mozilla Thunderbird
   2. "Load Temporary Add-on..." and choose
      C:\Program Files\SecureShield\extensions\thunderbird\manifest.json
   3. Open an e-mail and click the SecureShield button to scan its attachments
-     and links; dangerous attachments can be moved to the quarantine.
+     and links; dangerous attachments can be deleted from the message.
 
 What the extension does
   * Warning page before phishing, malware and malware control server sites

@@ -125,6 +125,26 @@ test('offline: lists, heuristics, trackers, HTTPS fallback, downloads, anti-fing
     assert.equal(await page.isVisible('#proceed-warn'), false);
     assert.ok(!hits.includes('phishing.secureshield.test/'), 'the page itself was never fetched');
 
+    // Forged warning pages (any site can open the web-accessible page):
+    // the fragment's verdict and text are ignored, a clean address just loads,
+    // and the page does nothing inside a frame. Audit B-01.
+    const forged = (u, extra) => `chrome-extension://${EXT_ID}/warning.html#c=malware&a=warn&r=${encodeURIComponent('Call +1 555 0100 now')}${extra}&u=${encodeURIComponent(u)}`;
+    await open(page, forged(url('phishing.secureshield.test', '/x'), ''));
+    await waitUrl(page, warningFor('phishing.secureshield.test'));
+    assert.equal(await text(page, '#badge'), 'Phishing');
+    assert.doesNotMatch(await text(page, '#reason'), /555/);
+    assert.equal(await page.isVisible('#proceed-warn'), false, 'block verdict, not the forged "warn"');
+    const blocked = await page.evaluate(() => chrome.runtime.sendMessage({ type: 'proceed', url: location.hash.split('&u=')[1] && decodeURIComponent(location.hash.split('&u=')[1]) }));
+    assert.equal(blocked.ok, false, 'blocked site needs the confirmation');
+    await open(page, forged(url('clean.example.test', '/'), ''));
+    await waitUrl(page, (u) => u.startsWith(url('clean.example.test')));
+    await page.waitForSelector('#ok');
+    await page.setContent(`<iframe id="f" src="${forged(url('suspicious.secureshield.test', '/'), '')}"></iframe>`);
+    const frame = await (await page.waitForSelector('#f')).contentFrame();
+    await frame.waitForLoadState('load');
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(await frame.evaluate(() => document.body.textContent.trim()), '', 'framed warning page stays empty');
+
     // Look-alike domain caught by the heuristics.
     await open(page, url('paypa1.com', '/signin'));
     await waitUrl(page, warningFor('paypa1.com'));
@@ -145,7 +165,7 @@ test('offline: lists, heuristics, trackers, HTTPS fallback, downloads, anti-fing
     assert.equal(await page.evaluate(() => window.trackerLoaded ?? false), false);
     assert.ok(!hits.some((h) => h.startsWith('trackers.secureshield.test')), 'tracker never requested');
     const exceptions = await sw.evaluate(async () => (await chrome.storage.local.get('httpsExceptions')).httpsExceptions);
-    assert.deepEqual(exceptions, ['shop.example.test']);
+    assert.ok(exceptions.includes('shop.example.test'), JSON.stringify(exceptions));
 
     // Anti-fingerprinting in the page world.
     assert.equal(await page.evaluate(() => navigator.hardwareConcurrency), 4);
