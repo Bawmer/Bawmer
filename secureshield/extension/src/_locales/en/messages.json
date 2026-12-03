@@ -195,5 +195,44 @@
  },
  "mailIndicators": {
   "message": "Why"
+ },
+ "vaultTitle": {
+  "message": "Passwords"
+ },
+ "vaultPick": {
+  "message": "Click a login to fill it in."
+ },
+ "vaultNone": {
+  "message": "No saved login for this site."
+ },
+ "vaultFillFailed": {
+  "message": "Could not fill this page (no login form found, or the page changed)."
+ },
+ "vaultOpenApp": {
+  "message": "Open SecureShield"
+ },
+ "vaultUnlockInApp": {
+  "message": "Unlock the vault in the SecureShield window."
+ },
+ "vault_locked": {
+  "message": "The vault is locked."
+ },
+ "vault_no_vault": {
+  "message": "No password vault yet. Create one in SecureShield."
+ },
+ "vault_offline": {
+  "message": "Needs the SecureShield app."
+ },
+ "vault_nosite": {
+  "message": "Open a website to see its logins."
+ },
+ "vault_premium": {
+  "message": "The password manager is part of Premium."
+ },
+ "vault_unlocked": {
+  "message": " "
+ },
+ "vault_unavailable": {
+  "message": "Open SecureShield to use the password manager."
  }
 }

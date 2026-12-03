@@ -29,6 +29,10 @@ pub enum Audience {
     /// reach the socket (Unix, mode 0666). The service must only serve
     /// read-only and harmless requests on such an endpoint.
     User,
+    /// Only the account running the server (Windows: DACL with the
+    /// process user's SID alone; Unix: mode 0600). For per-user agents
+    /// such as the password vault.
+    Owner,
 }
 
 impl Endpoint {
@@ -68,6 +72,42 @@ impl Endpoint {
         {
             let _ = instance;
             Self(data_dir.join("ssd-user.sock"))
+        }
+    }
+}
+
+impl Endpoint {
+    /// The calling user's vault agent endpoint: Windows
+    /// `\\.\pipe\SecureShield.Vault.<user SID>`, elsewhere
+    /// `$XDG_RUNTIME_DIR/secureshield-vault.sock` (or the data directory
+    /// under `$HOME` when there is no runtime directory). `SS_VAULT_AGENT`
+    /// overrides it (tests).
+    ///
+    /// # Errors
+    /// The user's identity cannot be read (Windows).
+    pub fn vault_for_current_user() -> io::Result<Self> {
+        if let Some(p) = std::env::var_os("SS_VAULT_AGENT") {
+            return Ok(Self(PathBuf::from(p)));
+        }
+        #[cfg(windows)]
+        {
+            Ok(Self(PathBuf::from(format!(
+                r"\\.\pipe\SecureShield.Vault.{}",
+                win::current_user_sid()?
+            ))))
+        }
+        #[cfg(not(windows))]
+        {
+            let dir = std::env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .filter(|d| d.is_dir())
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .map(|h| PathBuf::from(h).join(".local/share/secureshield"))
+                })
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home directory"))?;
+            std::fs::create_dir_all(&dir)?;
+            Ok(Self(dir.join("secureshield-vault.sock")))
         }
     }
 }
@@ -197,6 +237,11 @@ impl Server {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            if let Some(dir) = ep.0.parent() {
+                if audience == Audience::Owner && !dir.as_os_str().is_empty() {
+                    std::fs::create_dir_all(dir)?;
+                }
+            }
             remove_stale_socket(&ep.0)?;
             let listener = std::os::unix::net::UnixListener::bind(&ep.0)?;
             let mode = if audience == Audience::User {
@@ -311,6 +356,56 @@ mod win {
     const SDDL_USER: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
 
     pub struct Instance(HANDLE);
+
+    /// String SID (`S-1-5-21-…`) of the user running this process.
+    pub fn current_user_sid() -> io::Result<String> {
+        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+        use windows_sys::Win32::Security::{
+            GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: pseudo handle of the current process; `token` is closed below.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buf = vec![0u64; 64];
+        let mut len = 0u32;
+        // SAFETY: `buf` is writable for its full length.
+        let got = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                u32::try_from(buf.len() * 8).unwrap_or(0),
+                &raw mut len,
+            )
+        };
+        let err = io::Error::last_os_error();
+        // SAFETY: we own `token` and close it once.
+        unsafe { drop(std::fs::File::from_raw_handle(token as RawHandle)) };
+        if got == 0 {
+            return Err(err);
+        }
+        // SAFETY: GetTokenInformation succeeded; `buf` holds a TOKEN_USER.
+        let sid = unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let mut w: *mut u16 = std::ptr::null_mut();
+        // SAFETY: valid SID; `w` receives a LocalAlloc'd string freed below.
+        if unsafe { ConvertSidToStringSidW(sid, &raw mut w) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `w` is a NUL-terminated UTF-16 string from the call above.
+        let out = unsafe {
+            let mut n = 0;
+            while *w.add(n) != 0 {
+                n += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(w, n))
+        };
+        // SAFETY: allocated by ConvertSidToStringSidW.
+        unsafe { LocalFree(w.cast()) };
+        Ok(out)
+    }
 
     /// A handle to a thread with `THREAD_TERMINATE` (needed by
     /// `CancelSynchronousIo`); closed on drop.
@@ -438,10 +533,14 @@ mod win {
 
     impl Instance {
         pub fn create(name: &Path, first: bool, audience: Audience) -> io::Result<Self> {
-            let sddl = wide(std::ffi::OsStr::new(if audience == Audience::User {
-                SDDL_USER
-            } else {
-                SDDL_ADMIN
+            let owner_sddl;
+            let sddl = wide(std::ffi::OsStr::new(match audience {
+                Audience::User => SDDL_USER,
+                Audience::Admin => SDDL_ADMIN,
+                Audience::Owner => {
+                    owner_sddl = format!("D:P(A;;GA;;;{})", current_user_sid()?);
+                    owner_sddl.as_str()
+                }
             }));
             let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
             // SAFETY: `sddl` is a NUL-terminated UTF-16 string; `sd` receives a
@@ -551,6 +650,43 @@ mod tests {
         s.write_all(b"pong\n").unwrap();
         drop(s);
         assert_eq!(client.join().unwrap(), "pong\n");
+    }
+
+    #[test]
+    fn owner_endpoint_roundtrip() {
+        let d = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let ep = {
+            let _ = &d;
+            let base = Endpoint::vault_for_current_user().unwrap();
+            assert!(base.0.to_string_lossy().contains("S-1-"));
+            Endpoint(PathBuf::from(format!(
+                "{}.t{}",
+                base.0.display(),
+                std::process::id()
+            )))
+        };
+        #[cfg(unix)]
+        let ep = Endpoint(d.path().join("sub/agent.sock"));
+        let mut srv = Server::bind_for(&ep, Audience::Owner).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&ep.0).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let ep2 = ep.clone();
+        let client = std::thread::spawn(move || {
+            let mut c = connect(&ep2).unwrap();
+            c.write_all(b"hi\n").unwrap();
+        });
+        let s = srv.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).unwrap();
+        assert_eq!(line, "hi\n");
+        client.join().unwrap();
     }
 
     #[cfg(unix)]

@@ -30,6 +30,7 @@ pub mod ipc;
 pub mod keyprotect;
 pub mod securefile;
 pub mod stamp;
+pub mod term;
 pub mod tun;
 
 /// Default data directory: `%ProgramData%\\SecureShield` on Windows,

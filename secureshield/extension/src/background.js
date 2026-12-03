@@ -8,7 +8,11 @@
 //   upgrade with automatic fallback, offline redirects for listed threats.
 // * Download protection: downloads from blocked addresses are cancelled.
 // * Anti-fingerprinting: a page-world script registered on demand.
+// * Password autofill: the popup lists the vault's logins for the current
+//   site (titles and user names only); a click releases that one login for
+//   the tab's address and fills the form. Nothing is filled automatically.
 
+import { fillForm } from './lib/autofill.js';
 import { NativeLink } from './lib/native.js';
 import { indexLists, offlineVerdict } from './lib/policy.js';
 import {
@@ -243,6 +247,13 @@ async function onDownload(item) {
   });
 }
 
+/** The tab the popup acts on: the active one, or an explicit id (tests). */
+async function vaultTab(msg) {
+  if (Number.isInteger(msg.tabId)) return api.tabs.get(msg.tabId).catch(() => null);
+  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+  return tab;
+}
+
 async function onMessage(msg, sender) {
   const ownPage = sender.url?.startsWith(api.runtime.getURL(''));
   if (!ownPage) return undefined; // only our popup and warning page talk to us
@@ -255,6 +266,39 @@ async function onMessage(msg, sender) {
       await link.refresh().catch(() => {});
       return { settings, online: link.online, info: link.info, verdict, url: tab?.url ?? '' };
     }
+    case 'vaultFind': {
+      const tab = await vaultTab(msg);
+      if (!tab?.url || !/^https?:/.test(tab.url)) return { state: 'nosite', items: [] };
+      if (!link.online) await link.connect().catch(() => {});
+      if (!link.online) return { state: 'offline', items: [] };
+      const st = await link.request({ type: 'vault_status' }).catch(() => null);
+      if (!st?.ok) return { state: st?.code ?? 'unavailable', items: [] };
+      if (!st.vault.exists) return { state: 'no_vault', items: [] };
+      if (!st.vault.unlocked) return { state: 'locked', items: [] };
+      const r = await link.request({ type: 'vault_find', url: tab.url }).catch(() => null);
+      if (!r?.ok) return { state: r?.code ?? 'unavailable', items: [] };
+      return {
+        state: 'unlocked',
+        items: (r.vault ?? []).map((e) => ({ id: String(e.id), title: String(e.title), username: String(e.username) })),
+      };
+    }
+    case 'vaultFill': {
+      const tab = await vaultTab(msg);
+      if (!tab?.url || !/^https?:/.test(tab.url) || typeof msg.entry !== 'string') return { ok: false, error: 'nosite' };
+      const r = await link.request({ type: 'vault_fill', entry: msg.entry, url: tab.url }).catch(() => null);
+      if (!r?.ok) return { ok: false, error: r?.code ?? 'unavailable' };
+      const { username = '', password = '', totp = null } = r.vault ?? {};
+      const [res] = await api.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [0] },
+        func: fillForm,
+        args: [username, password, totp, new URL(tab.url).origin],
+      });
+      const out = res?.result ?? { error: 'nofields' };
+      return out.filled ? { ok: true, filled: out.filled } : { ok: false, error: out.error };
+    }
+    case 'vaultShow':
+      await link.request({ type: 'vault_show' }).catch(() => null);
+      return { ok: true };
     case 'settings':
       await saveSettings(msg.patch ?? {});
       return { settings };

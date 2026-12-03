@@ -5,6 +5,7 @@
 //! `%ProgramData%\SecureShield` (Windows) / `$XDG_DATA_HOME/secureshield`.
 
 mod protect;
+mod vault;
 mod vpn;
 mod web;
 
@@ -101,6 +102,8 @@ enum Cmd {
     /// E-mail shield: analyse messages, on/off.
     #[command(subcommand)]
     Email(web::EmailCmd),
+    /// Password manager: entries, TOTP, generator, health audit, import/export.
+    Vault(vault::VaultArgs),
     /// Detection history.
     Threats {
         /// Number of events to show.
@@ -389,6 +392,7 @@ fn run(cmd: Cmd, data_dir: &Path) -> CmdResult {
             web::web(data_dir, c)
         }
         Cmd::Email(c) => web::email(data_dir, c),
+        Cmd::Vault(a) => vault::vault(data_dir, a),
     }
 }
 

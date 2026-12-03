@@ -52,7 +52,7 @@ test('every referenced file and message exists', () => {
     .join('\n');
   const used = [...src.matchAll(/(?:getMessage\(|\bt\(|data-i18n=)['"`]([A-Za-z_]+)/g)].map((m) => m[1]);
   for (const k of used) {
-    if (/^(cat_|verdict_|mailVerdict_)$/.test(k)) continue;
+    if (/^(cat_|verdict_|mailVerdict_|vault_)$/.test(k)) continue;
     assert.ok(en[k], `missing message ${k}`);
   }
   for (const c of ['malware', 'phishing', 'c2', 'suspicious', 'trackers', 'ads']) assert.ok(en[`cat_${c}`] && en[`cat_${c}_help`]);

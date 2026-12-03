@@ -195,5 +195,44 @@
  },
  "mailIndicators": {
   "message": "Warum"
+ },
+ "vaultTitle": {
+  "message": "Passwörter"
+ },
+ "vaultPick": {
+  "message": "Anmeldung anklicken, um sie einzutragen."
+ },
+ "vaultNone": {
+  "message": "Keine gespeicherte Anmeldung für diese Seite."
+ },
+ "vaultFillFailed": {
+  "message": "Konnte nicht ausfüllen (kein Anmeldeformular gefunden oder die Seite hat sich geändert)."
+ },
+ "vaultOpenApp": {
+  "message": "SecureShield öffnen"
+ },
+ "vaultUnlockInApp": {
+  "message": "Tresor im SecureShield-Fenster entsperren."
+ },
+ "vault_locked": {
+  "message": "Der Tresor ist gesperrt."
+ },
+ "vault_no_vault": {
+  "message": "Noch kein Passwort-Tresor. In SecureShield anlegen."
+ },
+ "vault_offline": {
+  "message": "Benötigt die SecureShield-App."
+ },
+ "vault_nosite": {
+  "message": "Website öffnen, um ihre Anmeldungen zu sehen."
+ },
+ "vault_premium": {
+  "message": "Der Passwort-Manager gehört zu Premium."
+ },
+ "vault_unlocked": {
+  "message": " "
+ },
+ "vault_unavailable": {
+  "message": "SecureShield öffnen, um den Passwort-Manager zu nutzen."
  }
 }

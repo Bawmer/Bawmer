@@ -38,6 +38,8 @@ const server = http.createServer((req, res) => {
   } else if (req.url.endsWith('.exe')) {
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="x.exe"' });
     res.end('MZ not really');
+  } else if (req.url === '/login') {
+    html('<form><input id="u" name="email" type="email"><input id="p" name="password" type="password"><button>go</button></form>');
   } else if (req.url === '/download') {
     html(`<a id="dl" href="http://malware.secureshield.test:${port}/payload.exe" download>get</a>`);
   } else {
@@ -206,6 +208,16 @@ test('with the SecureShield app: service verdicts, user block list, reports', as
     '--web', join(root, 'signatures/web.json'), '--version', '1', '--key', join(work, 'keys', 'signing.key'), '--out', join(work, 'b.ssdb'));
   ssctl('sigdb', 'install', join(work, 'b.ssdb'));
   ssctl('web', 'block', 'blocked-by-user.example.test');
+  // Password vault: trial licence, a vault with one login, the agent unlocked.
+  ssctl('license', 'set', 'trial');
+  const vaultEnv = { ...process.env, SS_VAULT: join(work, 'vault.ssv'), SS_VAULT_AGENT: process.platform === 'win32'
+    ? `\\\\.\\pipe\\SecureShield.VaultE2E.${process.pid}` : join(work, 'vault.sock') };
+  const MASTER = 'correct horse battery staple 42\n';
+  const vctl = (input, ...a) => execFileSync(bins.ssctl, ['--data-dir', data, 'vault', '--password-stdin', ...a], { encoding: 'utf8', input, env: vaultEnv });
+  vctl(MASTER, 'init');
+  vctl(`${MASTER}hunter2-e2e-Secret\n`, 'add', '--title', 'Login test', '--user', 'alice@example.test', '--url', 'http://login.example.test', '--password');
+  // (--password reads the entry password as the next stdin line after the master)
+  const agentProc = spawn(bins.ssctl, ['--data-dir', data, 'vault', 'serve'], { stdio: 'ignore', env: vaultEnv });
   const ssd = spawn(bins.ssd, ['run', '--data-dir', data, '--dns-listen', '127.0.0.1:0'], { stdio: 'ignore' });
   const profile = join(work, 'profile-app');
   mkdirSync(join(profile, 'NativeMessagingHosts'), { recursive: true });
@@ -223,7 +235,13 @@ test('with the SecureShield app: service verdicts, user block list, reports', as
       } catch { /* not up yet */ }
       await new Promise((r) => setTimeout(r, 200));
     }
-    const { ctx, sw } = await launch(profile, { SS_DATA_DIR: data });
+    for (let i = 0; i < 50; i++) {
+      try {
+        vctl(MASTER, 'unlock');
+        break;
+      } catch { await new Promise((r) => setTimeout(r, 200)); }
+    }
+    const { ctx, sw } = await launch(profile, { SS_DATA_DIR: data, SS_VAULT_AGENT: vaultEnv.SS_VAULT_AGENT });
     try {
       for (let i = 0; i < 50 && !(await sw.evaluate(() => globalThis.__ssOnline?.() ?? false)); i++) {
         await new Promise((r) => setTimeout(r, 100));
@@ -250,10 +268,40 @@ test('with the SecureShield app: service verdicts, user block list, reports', as
         events = ssctl('web', 'events');
       }
       assert.match(events, /browser\s+block\s+c2/);
+
+      // Autofill: the popup lists the login for this site and fills it on click.
+      const login = await ctx.newPage();
+      await open(login, url('login.example.test', '/login'));
+      await waitUrl(login, (u) => u === url('login.example.test', '/login'));
+      await login.waitForSelector('#p');
+      const tabId = await sw.evaluate(async (u) => (await chrome.tabs.query({})).find((x) => x.url === u)?.id, `${url('login.example.test', '/login')}`);
+      const found = await popup.evaluate((id) => chrome.runtime.sendMessage({ type: 'vaultFind', tabId: id }), tabId);
+      assert.equal(found.state, 'unlocked');
+      assert.deepEqual(found.items.map((i) => [i.title, i.username]), [['Login test', 'alice@example.test']]);
+      assert.ok(!JSON.stringify(found).includes('hunter2-e2e'), 'no secrets in the list');
+      const filled = await popup.evaluate(([id, entry]) => chrome.runtime.sendMessage({ type: 'vaultFill', tabId: id, entry }), [tabId, found.items[0].id]);
+      assert.deepEqual(filled, { ok: true, filled: ['username', 'password'] });
+      assert.equal(await login.inputValue('#u'), 'alice@example.test');
+      assert.equal(await login.inputValue('#p'), 'hunter2-e2e-Secret');
+      // Another site gets nothing, even with the entry id.
+      const other = await ctx.newPage();
+      await open(other, url('other.example.test', '/login'));
+      await waitUrl(other, (u) => u === url('other.example.test', '/login'));
+      await other.waitForSelector('#p');
+      const otherId = await sw.evaluate(async (u) => (await chrome.tabs.query({})).find((x) => x.url === u)?.id, `${url('other.example.test', '/login')}`);
+      const none = await popup.evaluate((id) => chrome.runtime.sendMessage({ type: 'vaultFind', tabId: id }), otherId);
+      assert.deepEqual(none.items, []);
+      const refused = await popup.evaluate(([id, entry]) => chrome.runtime.sendMessage({ type: 'vaultFill', tabId: id, entry }), [otherId, found.items[0].id]);
+      assert.deepEqual(refused, { ok: false, error: 'mismatch' });
+      assert.equal(await other.inputValue('#p'), '');
+      vctl('', 'lock');
+      const locked = await popup.evaluate((id) => chrome.runtime.sendMessage({ type: 'vaultFind', tabId: id }), tabId);
+      assert.equal(locked.state, 'locked');
     } finally {
       await ctx.close();
     }
   } finally {
     ssd.kill();
+    agentProc.kill();
   }
 });

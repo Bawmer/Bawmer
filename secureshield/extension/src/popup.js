@@ -43,4 +43,43 @@ document.getElementById('trust').addEventListener('click', async () => {
   await api.runtime.sendMessage({ type: 'trust', url: state.url });
   load();
 });
+
+async function loadVault() {
+  const r = await api.runtime.sendMessage({ type: 'vaultFind' });
+  const list = document.getElementById('logins');
+  const state = document.getElementById('vaultState');
+  list.replaceChildren();
+  const known = ['locked', 'no_vault', 'offline', 'nosite', 'unlocked', 'premium'];
+  const key = known.includes(r?.state) ? r.state : 'unavailable';
+  document.getElementById('vaultShow').hidden = !['locked', 'no_vault'].includes(key);
+  if (key === 'unlocked') {
+    state.textContent = r.items.length ? t('vaultPick') : t('vaultNone');
+  } else {
+    state.textContent = t(`vault_${key}`);
+  }
+  for (const item of r?.items ?? []) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    const title = document.createElement('div');
+    title.textContent = item.title;
+    const user = document.createElement('div');
+    user.className = 'user';
+    user.textContent = item.username;
+    b.append(title, user);
+    b.addEventListener('click', async () => {
+      const res = await api.runtime.sendMessage({ type: 'vaultFill', entry: item.id });
+      if (res?.ok) window.close();
+      else state.textContent = t('vaultFillFailed');
+    });
+    li.append(b);
+    list.append(li);
+  }
+}
+
+document.getElementById('vaultShow').addEventListener('click', async () => {
+  await api.runtime.sendMessage({ type: 'vaultShow' });
+  document.getElementById('vaultState').textContent = t('vaultUnlockInApp');
+});
+
 load();
+loadVault();
