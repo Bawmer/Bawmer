@@ -553,7 +553,14 @@ fn vpn_connects_through_a_tun_adapter() {
     let vpn = h.shared().status().vpn;
     assert_eq!(vpn.state, "connected");
     assert_eq!(vpn.split_mode, "include");
-    assert!(vpn.rx > 0 && vpn.tx > 0);
+    // Traffic counters reach the status on the VPN thread's next refresh.
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let v = h.shared().status().vpn;
+            v.rx > 0 && v.tx > 0
+        }),
+        "{vpn:?}"
+    );
     assert!(call(&h, &Request::VpnDisconnect).ok);
     assert_eq!(h.shared().status().vpn.state, "disconnected");
     let usage = ss_store::Store::open(fx.data.join("secureshield.db"))
