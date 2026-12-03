@@ -315,8 +315,12 @@ jobs:
           $dll = "$env:ProgramFiles\SecureShield\wintun.dll"
           $sig = Get-AuthenticodeSignature $dll
           if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*WireGuard LLC*') { throw "wintun.dll signature: $($sig.Status) $($sig.SignerCertificate.Subject)" }
+          # Hyper-V/WinNAT may reserve UDP ranges that include 51821-51823 (WSAEACCES).
+          netsh int ipv4 show excludedportrange protocol=udp
+          net stop winnat 2>&1 | Out-Null
           $gw = Start-Process (Get-ChildItem -Recurse vpn-tools -Filter ss-gateway.exe).FullName -ArgumentList '--demo','all' -PassThru -RedirectStandardOutput gw.log -RedirectStandardError gw.err
           for ($i = 0; $i -lt 30 -and !(Select-String -Quiet -Path gw.log -Pattern '^ready'); $i++) { Start-Sleep 1 }
+          net start winnat 2>&1 | Out-Null
           Get-Content gw.log
           if (!(Select-String -Quiet -Path gw.log -Pattern '^ready')) { Get-Content gw.err; throw 'gateway did not start' }
           $before = Profiles
