@@ -3,9 +3,11 @@
 All-in-one consumer security suite: antivirus, ransomware shield, firewall, no-logs VPN,
 web/email shield, password vault, breach monitor, cleanup — one dashboard, one subscription.
 
-**Status: Phase 3 complete** — dashboard app (native, egui) with tray icon and notifications on
-top of the Phase 2 service (real-time protection, schedules, signed delta updates). The dashboard
-runs unelevated; protection-weakening actions require UAC. Kernel minifilter: Phase 2b.
+**Status: Phase 4 complete** — ransomware shield (file versioning, decoys, automatic freeze and
+one-click rollback), behaviour shield (stops shadow-copy deletion, macro droppers, disguised
+programs, reverse shells) and Windows Firewall management (app rules, stealth mode, connections),
+on top of the dashboard, real-time protection, schedules and signed updates. All user mode
+([ADR-0011](docs/adr/0011-ransomware-behavior-firewall.md)); kernel minifilter/WFP callout: Phase 2b.
 See [`docs/roadmap.md`](docs/roadmap.md).
 
 Decisions taken: **Windows first** (Android second) · **Free + Premium subscription** with
@@ -16,11 +18,15 @@ Decisions taken: **Windows first** (Android second) · **Free + Premium subscrip
 |---|---|
 | ![Dashboard](docs/screenshots/dashboard-dark.png) | ![Dashboard light DE](docs/screenshots/dashboard-light-de.png) |
 
+| Ransomware attack stopped | Rollback |
+|---|---|
+| ![Dashboard incident](docs/screenshots/dashboard-incident-dark.png) | ![Shield incident](docs/screenshots/shield-incident-dark.png) |
+
 Screenshots of the real app (`ss-ui`) rendering live data from a running `ssd`.
 
 ## Windows installer
-[`release/SecureShield-Setup-0.3.0-x64.exe`](release/SecureShield-Setup-0.3.0-x64.exe) (preview, Windows 10/11 x64, unsigned):
-dashboard + protection service (real-time, schedules, updates) + CLI + signed signatures v2,
+[`release/SecureShield-Setup-0.4.0-x64.exe`](release/SecureShield-Setup-0.4.0-x64.exe) (preview, Windows 10/11 x64, unsigned):
+dashboard + protection service (real-time, ransomware shield, behaviour shield, firewall, schedules, updates) + CLI + signed signatures v2,
 data locked to Administrators, autostart tray, Start-menu shortcuts and an uninstaller. Silent: `/S`; silent uninstall keeps data.
 Build: `SS_SIGNING_KEY=<release key> installer/windows/build.sh` (needs `mingw-w64`, `nsis`,
 and the rustup target `x86_64-pc-windows-gnu`). Design: [ADR-0007](docs/adr/0007-windows-installer.md).
@@ -34,6 +40,9 @@ crates/ss-store       SQLite: scans, threats, quarantine index, exclusions, sign
 crates/ss-quarantine  encrypted vault (XChaCha20-Poly1305 STREAM), verified restore
 crates/ss-platform    OS boundary (only crate with unsafe): DPAPI, handle-based file ops, change stamps, protected IPC
 crates/ss-update      signed expiring update manifests, zstd deltas, file/HTTPS sources, publisher
+crates/ss-shield      ransomware shield: versioning, content analysis, burst + decoy detection, rollback
+crates/ss-behavior    behaviour rules on new processes, ransomware suspect termination, autostart watch
+crates/ss-firewall    Windows Firewall management (rules, stealth, connections)
 crates/ss-agent       orchestration: scans, real-time single-file path, schedules, updates
 crates/ss-ipc         service control protocol
 crates/ss-service     `ssd`: Windows service / daemon (real-time protection, schedules, updates)
@@ -76,8 +85,11 @@ ssctl service status | pause [--minutes N] | resume | reload | update | scan [--
 ssctl schedule add --every daily|mon..sun --at HH:MM [--full] | list | remove <id>
 ssctl update [--source S] | --set-source S | --set-interval HOURS
 ssctl sigdb publish --repo DIR --bundle F --key K [--valid-days 14] [--deltas 3]
+ssctl shield status | incidents | rollback <id> | resolve <id> | remove-decoys
+ssctl firewall status | block|allow <exe> [--in] | remove <name> | stealth on|off | connections | reset
+ssctl behavior rules
 ssd run [--data-dir D]                               # service in console mode (dev/Linux)
-secureshield [--page P] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
+secureshield [--page dashboard|protection|shield|firewall|quarantine|history|settings] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
 ```
 
 ### Design tooling

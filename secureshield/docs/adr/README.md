@@ -11,3 +11,4 @@
 | [0008](0008-service-realtime.md) | Service, real-time protection, minifilter split | Accepted |
 | [0009](0009-signature-updates.md) | Signature updates (signed expiring manifest, deltas) | Accepted |
 | [0010](0010-dashboard.md) | Dashboard: native egui app, user channel, UAC for admin actions | Accepted |
+| [0011](0011-ransomware-behavior-firewall.md) | Ransomware shield, behaviour shield and firewall in user mode | Accepted |

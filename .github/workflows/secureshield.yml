@@ -204,6 +204,76 @@ jobs:
           if (-not ((& $exe service status) -match 'real-time\s+on')) { throw 'resume not reflected' }
           if (-not ((& $exe schedule list) -match 'quick sun')) { throw 'default weekly schedule missing' }
           Get-Content "$env:ProgramData\SecureShield\logs\ssd.log" -Tail 15
+      - name: Firewall rules and stealth mode
+        run: |
+          $exe = "$env:ProgramFiles\SecureShield\ssctl.exe"
+          & $exe firewall status
+          $app = "$env:SystemRoot\System32\notepad.exe"
+          $out = & $exe firewall block $app
+          if ($LASTEXITCODE) { throw "block exit $LASTEXITCODE" }
+          $name = ($out -split '\s+')[-1]
+          $r = Get-NetFirewallRule -Name $name
+          if ($r.Action -ne 'Block' -or $r.Direction -ne 'Outbound' -or $r.Group -ne 'SecureShield') { throw "unexpected rule: $($r | Out-String)" }
+          if (((Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r).Program) -ne $app) { throw 'rule program mismatch' }
+          if (-not ((& $exe firewall status) -match [regex]::Escape($name))) { throw 'rule not listed' }
+          & $exe firewall remove 'Some-Other-Rule'
+          if ($LASTEXITCODE -eq 0) { throw 'removing a foreign rule must be refused' }
+          $before = Get-NetFirewallProfile -Name Public
+          & $exe firewall stealth on
+          $p = Get-NetFirewallProfile -Name Public
+          if ($p.AllowInboundRules -ne 'False' -or $p.DefaultInboundAction -ne 'Block') { throw "stealth not applied: $($p | Out-String)" }
+          & $exe firewall stealth off
+          $p = Get-NetFirewallProfile -Name Public
+          if ($p.AllowInboundRules -ne $before.AllowInboundRules) { throw 'stealth off did not restore AllowInboundRules' }
+          & $exe firewall block "$env:SystemRoot\System32\calc.exe" --in
+          & $exe firewall reset
+          if (Get-NetFirewallRule -Group SecureShield -ErrorAction SilentlyContinue) { throw 'reset left rules behind' }
+          & $exe firewall connections | Select-Object -Last 5
+          if ($LASTEXITCODE) { throw "connections exit $LASTEXITCODE" }
+      - name: Behavior shield stops a shadow-copy deletion look-alike
+        run: |
+          $exe = "$env:ProgramFiles\SecureShield\ssctl.exe"
+          & $exe behavior rules
+          # Harmless: waits, and only *mentions* the command in a comment.
+          $p = Start-Process cmd.exe -ArgumentList '/c ping -n 60 127.0.0.1 >nul & rem vssadmin delete shadows /all /quiet' -PassThru -WindowStyle Hidden
+          for ($i = 0; $i -lt 40 -and !$p.HasExited; $i++) { Start-Sleep -Milliseconds 500 }
+          if (!$p.HasExited) { Stop-Process $p -Force; Get-Content "$env:ProgramData\SecureShield\logs\ssd.log" -Tail 30; throw 'process was not stopped' }
+          $t = & $exe threats --csv
+          if (-not ($t -match 'Behavior.ShadowCopyDeletion.*blocked')) { $t; throw 'detection not recorded as blocked' }
+      - name: Ransomware shield detects mass encryption and rolls back
+        run: |
+          $exe = "$env:ProgramFiles\SecureShield\ssctl.exe"
+          $docs = "$env:USERPROFILE\Documents"
+          New-Item -Force -ItemType Directory $docs | Out-Null
+          Restart-Service SecureShield   # pick up the folder if it was created just now
+          Start-Sleep 3
+          $orig = @{}
+          for ($i = 0; $i -lt 8; $i++) {
+            $f = "$docs\report-$i.txt"
+            $text = ("Quarterly report $i - revenue, costs, outlook.`r`n" * 60)
+            [IO.File]::WriteAllText($f, $text); $orig[$f] = $text
+          }
+          for ($i = 0; $i -lt 60; $i++) {
+            $s = & $exe shield status
+            if (($s | Select-String 'Protected files\s*:\s*(\d+)').Matches[0].Groups[1].Value -ge 8) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          $s
+          if (-not (Get-ChildItem -Force $docs -Filter '.ss-decoy-*')) { throw 'no decoy planted' }
+          $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+          foreach ($f in $orig.Keys) { $b = New-Object byte[] 4000; $rng.GetBytes($b); [IO.File]::WriteAllBytes($f, $b) }
+          $id = $null
+          for ($i = 0; $i -lt 40 -and !$id; $i++) {
+            $m = (& $exe shield status | Out-String) -match '#(\d+) ACTIVE'
+            if ($m) { $id = $Matches[1] } else { Start-Sleep -Milliseconds 500 }
+          }
+          if (!$id) { Get-Content "$env:ProgramData\SecureShield\logs\ssd.log" -Tail 30; throw 'no incident raised' }
+          & $exe shield incidents
+          & $exe shield rollback $id
+          if ($LASTEXITCODE) { throw "rollback exit $LASTEXITCODE" }
+          foreach ($f in $orig.Keys) { if ([IO.File]::ReadAllText($f) -ne $orig[$f]) { throw "$f not restored" } }
+          Start-Sleep 4
+          if ((& $exe shield status | Out-String) -match 'ACTIVE') { throw 'incident still active after rollback' }
       - name: Dashboard as a non-admin user (user channel yes, admin actions no)
         run: |
           $ui = "$env:ProgramFiles\SecureShield\SecureShield.exe"
@@ -232,6 +302,7 @@ jobs:
           Start-Process "$env:ProgramFiles\SecureShield\uninstall.exe" -ArgumentList '/S' -Wait
           Wait-Gone $reg
           if (Test-Path $reg) { throw 'uninstall registry key still present' }
+          if (Get-ChildItem -Force "$env:USERPROFILE\Documents" -Filter '.ss-decoy-*') { throw 'decoy files left behind' }
           if (Test-Path "$env:ProgramFiles\SecureShield\ssctl.exe") { throw 'ssctl.exe not removed' }
           if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -like '*\SecureShield*') { throw 'PATH not cleaned' }
           if (!(Test-Path "$env:ProgramData\SecureShield\secureshield.db")) { throw 'data should be kept by silent uninstall' }

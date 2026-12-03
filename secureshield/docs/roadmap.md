@@ -7,7 +7,7 @@
 | 2 | Service + user-mode real-time protection, scheduler, signed delta updates + rollback, audit P2 items (handle-based file ops, DPAPI, protected IPC, manifest expiry, ZIP pre-check) | ✅ done — awaiting sign-off |
 | 2b | Kernel minifilter (pre-execute blocking), needs a Windows test VM with test signing | open |
 | 3 | Dashboard (egui, ADR-0010), tray, notifications, user channel + UAC model, installer integration (NSIS; MSI later) | ✅ done — awaiting sign-off |
-| 4 | Firewall (WFP), ransomware shield + rollback, behaviour rules, self-protection | |
+| 4 | Ransomware shield (versioning, decoys, rollback), behaviour rules, Windows Firewall management + stealth mode, self-protection via ACL/UAC (ADR-0011; WFP callout and PPL with the driver) | ✅ done — awaiting sign-off |
 | 5 | WireGuard VPN, 3 local demo gateways, kill switch, split tunnel, leak tests | |
 | 6 | Web/email shield, browser extension | |
 | 7 | Password vault, breach monitor, privacy dashboard | |
