@@ -17,6 +17,7 @@ members = [
     "crates/ss-web",
     "crates/ss-vault",
     "crates/ss-clean",
+    "crates/ss-safebrowse",
     "crates/ss-ipc",
     "crates/ss-service",
     "crates/ss-ui",
@@ -46,6 +47,7 @@ ss-vpn = { path = "crates/ss-vpn" }
 ss-web = { path = "crates/ss-web" }
 ss-vault = { path = "crates/ss-vault" }
 ss-clean = { path = "crates/ss-clean" }
+ss-safebrowse = { path = "crates/ss-safebrowse" }
 ss-ipc = { path = "crates/ss-ipc" }
 ss-agent = { path = "crates/ss-agent", default-features = false }
 yara-x = { version = "=1.25.0", default-features = false, features = ["constant-folding", "exact-atoms", "fast-regexp", "pe-module", "elf-module", "macho-module", "hash-module", "math-module", "string-module", "time-module", "dotnet-module", "lnk-module", "zip-module"] }

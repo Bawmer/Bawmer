@@ -1,0 +1,22 @@
+[package]
+name = "ss-safebrowse"
+description = "SecureShield Secure Browser and Bank Mode: an isolated, hardened Chromium profile (forced HTTPS, third-party cookies and WebRTC leaks blocked, tracker blocking via the SecureShield extension) launched as a separate process; Bank Mode adds an ephemeral profile and clipboard protection."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ss-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

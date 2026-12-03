@@ -5650,6 +5650,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ss-safebrowse"
+version = "0.7.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "hex",
+ "serde",
+ "serde_json",
+ "ss-platform",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ss-service"
 version = "0.7.0"
 dependencies = [
