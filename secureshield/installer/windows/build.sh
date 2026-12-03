@@ -8,7 +8,9 @@
 # Usage: SS_SIGNING_KEY=/path/to/signing.key [SIG_VERSION=1] [WINTUN_ZIP=/path/wintun-0.14.1.zip] \
 #          installer/windows/build.sh
 # Without WINTUN_ZIP the Wintun driver package is downloaded from wintun.net.
-# Either way it must match the pinned SHA-256.
+# Either way it must match the pinned SHA-256. Alternatively WINTUN_DIR may point at an
+# extracted package (wintun/ with bin/amd64/wintun.dll and LICENSE.txt). The DLL itself is
+# pinned too, so every source yields the same signed binary.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -34,15 +36,20 @@ cp "target/$TARGET/release/secureshield.exe" "$STAGE/SecureShield.exe"
 echo "==> Wintun driver (VPN adapter), pinned"
 WINTUN_VERSION=0.14.1
 WINTUN_SHA256=07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
+WINTUN_DLL_SHA256=e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce
 WT="$ROOT/target/wintun"; mkdir -p "$WT"
-if [[ -z "${WINTUN_ZIP:-}" ]]; then
-  WINTUN_ZIP="$WT/wintun-$WINTUN_VERSION.zip"
-  [[ -f "$WINTUN_ZIP" ]] || curl -fsSL --retry 3 -o "$WINTUN_ZIP" "https://www.wintun.net/builds/wintun-$WINTUN_VERSION.zip"
+if [[ -z "${WINTUN_DIR:-}" ]]; then
+  if [[ -z "${WINTUN_ZIP:-}" ]]; then
+    WINTUN_ZIP="$WT/wintun-$WINTUN_VERSION.zip"
+    [[ -f "$WINTUN_ZIP" ]] || curl -fsSL --retry 3 -o "$WINTUN_ZIP" "https://www.wintun.net/builds/wintun-$WINTUN_VERSION.zip"
+  fi
+  echo "$WINTUN_SHA256  $WINTUN_ZIP" | sha256sum -c -
+  rm -rf "$WT/x"; unzip -q "$WINTUN_ZIP" -d "$WT/x"
+  WINTUN_DIR="$WT/x/wintun"
 fi
-echo "$WINTUN_SHA256  $WINTUN_ZIP" | sha256sum -c -
-rm -rf "$WT/x"; unzip -q "$WINTUN_ZIP" -d "$WT/x"
-cp "$WT/x/wintun/bin/amd64/wintun.dll" "$STAGE/wintun.dll"
-sed 's/\r*$/\r/' "$WT/x/wintun/LICENSE.txt" > "$STAGE/wintun-LICENSE.txt"
+echo "$WINTUN_DLL_SHA256  $WINTUN_DIR/bin/amd64/wintun.dll" | sha256sum -c -
+cp "$WINTUN_DIR/bin/amd64/wintun.dll" "$STAGE/wintun.dll"
+sed 's/\r*$/\r/' "$WINTUN_DIR/LICENSE.txt" > "$STAGE/wintun-LICENSE.txt"
 
 echo "==> host ssctl (release configuration) for signing + verification"
 cargo build --release --locked -p ss-cli --no-default-features
