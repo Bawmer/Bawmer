@@ -276,6 +276,7 @@ pub struct LicenseInfo {
 
 /// Leak-test result.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent check results on the wire
 pub struct LeakItem {
     /// Passed.
     pub passed: bool,
@@ -283,6 +284,9 @@ pub struct LeakItem {
     pub tunnel_ok: bool,
     /// DNS went through the tunnel.
     pub dns_ok: bool,
+    /// The DNS check applied (see `ss_vpn::leaktest::LeakReport`).
+    #[serde(default)]
+    pub dns_checked: bool,
     /// Gateway id that answered.
     pub gateway: Option<String>,
     /// Our address as seen by the gateway.

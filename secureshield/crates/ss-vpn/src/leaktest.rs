@@ -25,8 +25,13 @@ pub struct LeakReport {
     /// address as seen by the gateway).
     #[serde(default)]
     pub outer_ip: Option<String>,
-    /// The system resolver's query reached the gateway through the tunnel.
+    /// The system resolver's query reached the gateway through the tunnel
+    /// (also `true` when the check does not apply, see `dns_checked`).
     pub dns_ok: bool,
+    /// The DNS check ran. It is skipped with an include list where the OS
+    /// has no per-domain DNS routing: DNS then deliberately stays outside.
+    #[serde(default)]
+    pub dns_checked: bool,
     /// What went wrong, if anything.
     pub problems: Vec<String>,
 }
@@ -65,12 +70,18 @@ fn field(s: &str, k: &str) -> Option<String> {
 /// Run both checks against the gateway at tunnel address `gw`; `expect_ip`
 /// is this client's tunnel address.
 pub fn run(gw: Ipv4Addr, expect_ip: Ipv4Addr) -> LeakReport {
+    run_with(gw, expect_ip, true)
+}
+
+/// Like [`run`]; `check_dns = false` skips the DNS check.
+pub fn run_with(gw: Ipv4Addr, expect_ip: Ipv4Addr, check_dns: bool) -> LeakReport {
     let mut r = LeakReport {
         tunnel_ok: false,
         gateway: None,
         tunnel_ip: None,
         outer_ip: None,
-        dns_ok: false,
+        dns_ok: !check_dns,
+        dns_checked: check_dns,
         problems: Vec::new(),
     };
     match ask(gw, "whoami") {
@@ -89,6 +100,9 @@ pub fn run(gw: Ipv4Addr, expect_ip: Ipv4Addr) -> LeakReport {
         Err(e) => r
             .problems
             .push(format!("gateway not reachable through the tunnel: {e}")),
+    }
+    if !check_dns {
+        return r;
     }
     let mut nonce = [0u8; 6];
     let _ = getrandom::getrandom(&mut nonce);

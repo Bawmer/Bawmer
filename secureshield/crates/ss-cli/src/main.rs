@@ -5,6 +5,7 @@
 //! `%ProgramData%\SecureShield` (Windows) / `$XDG_DATA_HOME/secureshield`.
 
 mod protect;
+mod vpn;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ss_agent::{ActionPolicy, Agent, ScanOptions, ScanReport};
@@ -87,6 +88,12 @@ enum Cmd {
     /// Behaviour shield rules.
     #[command(subcommand)]
     Behavior(protect::BehaviorCmd),
+    /// VPN: connect, locations, kill switch, split tunnel, leak test.
+    #[command(subcommand)]
+    Vpn(vpn::VpnCmd),
+    /// Local license (Free / Trial / Premium).
+    #[command(subcommand)]
+    License(vpn::LicenseCmd),
     /// Detection history.
     Threats {
         /// Number of events to show.
@@ -354,6 +361,14 @@ fn run(cmd: Cmd, data_dir: &Path) -> CmdResult {
         }
         Cmd::Firewall(c) => protect::firewall(data_dir, c),
         Cmd::Behavior(c) => Ok(protect::behavior(&c)),
+        Cmd::Vpn(c) => {
+            open(data_dir)?; // creates / migrates the database
+            vpn::vpn(data_dir, c)
+        }
+        Cmd::License(c) => {
+            open(data_dir)?;
+            vpn::license(data_dir, &c)
+        }
     }
 }
 

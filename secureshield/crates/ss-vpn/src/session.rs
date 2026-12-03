@@ -163,6 +163,13 @@ impl Session {
         &self.applied
     }
 
+    /// Whether the leak test's DNS check applies: always with a full tunnel;
+    /// with an include list only where the OS routes the test domain to the
+    /// gateway (Windows NRPT, systemd-resolved).
+    pub fn dns_captured(&self) -> bool {
+        self.applied.plan.full || cfg!(windows) || self.applied.dns == DnsState::Resolved
+    }
+
     /// Disconnect and restore the network configuration.
     pub fn disconnect(self) {
         os::revert(&self.applied.plan, &self.applied.dns);

@@ -28,6 +28,7 @@ ss-update.workspace = true
 ss-shield.workspace = true
 ss-firewall.workspace = true
 ss-behavior.workspace = true
+ss-vpn.workspace = true
 serde_json.workspace = true
 hex.workspace = true
 clap = { version = "4.5", features = ["derive", "env"] }

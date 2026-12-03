@@ -5367,6 +5367,7 @@ dependencies = [
  "ss-sigdb",
  "ss-store",
  "ss-update",
+ "ss-vpn",
  "tempfile",
 ]
 

@@ -418,7 +418,7 @@ impl Vpn {
         let Some(s) = &self.session else {
             return Response::err("the VPN is not connected");
         };
-        let r = ss_vpn::leaktest::run(s.gateway_ip, s.tunnel_ip);
+        let r = ss_vpn::leaktest::run_with(s.gateway_ip, s.tunnel_ip, s.dns_captured());
         Response {
             ok: true,
             message: Some(if r.passed() {
@@ -430,6 +430,7 @@ impl Vpn {
                 passed: r.passed(),
                 tunnel_ok: r.tunnel_ok,
                 dns_ok: r.dns_ok,
+                dns_checked: r.dns_checked,
                 gateway: r.gateway,
                 outer_ip: r.outer_ip,
                 problems: r.problems,
