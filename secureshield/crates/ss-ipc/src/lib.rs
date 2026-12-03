@@ -1,7 +1,8 @@
 //! # ss-ipc — service control protocol
 //!
 //! One request per connection, newline-delimited JSON, at most
-//! [`MAX_MESSAGE`] bytes each way. Access control is enforced by the channel
+//! [`MAX_MESSAGE`] bytes each way ([`MAX_REQUEST`] for requests, which may
+//! carry an e-mail message). Access control is enforced by the channel
 //! itself (`ss_platform::ipc`: SYSTEM/Administrators-only pipe, owner-only
 //! socket), so every connected client is privileged.
 
@@ -12,6 +13,12 @@ use std::time::Duration;
 
 /// Largest message accepted in either direction.
 pub const MAX_MESSAGE: u64 = 256 * 1024;
+
+/// Largest request the service accepts: a 25 MiB e-mail as base64 plus JSON.
+pub const MAX_REQUEST: u64 = 36 * 1024 * 1024;
+
+/// Largest raw e-mail accepted by [`Request::EmailScan`].
+pub const MAX_EMAIL: usize = 25 * 1024 * 1024;
 
 /// Requests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +77,30 @@ pub enum Request {
     VpnLeakTest,
     /// Re-read VPN and license settings (after `ssctl vpn …` / `ssctl license …`).
     VpnReload,
+    /// Web shield verdict for a URL or host (browser extension, `ssctl web check`).
+    WebCheck {
+        /// URL or host.
+        url: String,
+    },
+    /// Recent web / e-mail shield events.
+    WebEvents {
+        /// Maximum rows (≤ 500).
+        limit: u32,
+    },
+    /// The browser extension reports a page it blocked or warned about.
+    WebReport {
+        /// URL (truncated to 1000 characters).
+        url: String,
+        /// `block` or `warn`, or `proceed` when the user went on anyway.
+        action: String,
+    },
+    /// Analyse one e-mail message (raw RFC 5322, base64; ≤ 25 MiB).
+    EmailScan {
+        /// Base64 of the raw message.
+        raw_b64: String,
+    },
+    /// Re-read web shield settings (after `ssctl web …`).
+    WebReload,
 }
 
 impl Request {
@@ -90,6 +121,10 @@ impl Request {
                 | Self::VpnConnect { .. }
                 | Self::VpnDisconnect
                 | Self::VpnLeakTest
+                | Self::WebCheck { .. }
+                | Self::WebEvents { .. }
+                | Self::WebReport { .. }
+                | Self::EmailScan { .. }
                 | Self::Update
                 | Self::ScanNow { full: false }
         )
@@ -426,6 +461,9 @@ pub struct ServiceStatus {
     /// License.
     #[serde(default)]
     pub license: LicenseInfo,
+    /// Web / e-mail shield.
+    #[serde(default)]
+    pub web: WebStatus,
 }
 
 /// Responses.
@@ -463,6 +501,127 @@ pub struct Response {
     /// Payload for [`Request::VpnLeakTest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leak: Option<LeakItem>,
+    /// Payload for [`Request::WebCheck`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<WebVerdictItem>,
+    /// Payload for [`Request::WebEvents`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_events: Option<Vec<WebEventItem>>,
+    /// Payload for [`Request::EmailScan`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<MailItem>,
+}
+
+/// Web shield verdict.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebVerdictItem {
+    /// `allow`, `warn` or `block`.
+    pub action: String,
+    /// Category key, if any.
+    pub category: Option<String>,
+    /// `list`, `heuristic`, `user_allow`, `user_block`, `clean`, `disabled`.
+    pub source: String,
+    /// Explanation.
+    pub reason: String,
+    /// Normalised host.
+    pub host: String,
+    /// Registrable domain.
+    pub domain: String,
+    /// Heuristic score.
+    pub score: u32,
+}
+
+/// Web shield event.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebEventItem {
+    /// Unix seconds.
+    pub ts: i64,
+    /// `dns`, `browser`, `email`, `check`.
+    pub source: String,
+    /// Host.
+    pub host: String,
+    /// URL (browser events).
+    pub url: Option<String>,
+    /// Category key.
+    pub category: Option<String>,
+    /// Action.
+    pub action: String,
+    /// Explanation.
+    pub reason: String,
+}
+
+/// E-mail analysis.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailItem {
+    /// `clean`, `suspicious`, `phishing`, `malicious`.
+    pub verdict: String,
+    /// Indicator score.
+    pub score: u32,
+    /// Subject.
+    pub subject: String,
+    /// Sender.
+    pub from: String,
+    /// Indicators.
+    pub indicators: Vec<String>,
+    /// Attachments.
+    pub attachments: Vec<MailAttachmentItem>,
+    /// Links that are not clean.
+    pub links: Vec<WebEventItem>,
+    /// Links checked.
+    pub links_checked: usize,
+}
+
+/// One attachment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailAttachmentItem {
+    /// File name.
+    pub name: String,
+    /// Size.
+    pub size: u64,
+    /// SHA-256.
+    pub sha256: String,
+    /// Detection name.
+    pub threat: Option<String>,
+    /// Risky type.
+    pub risky: Option<String>,
+}
+
+/// Web / e-mail shield status.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent switches on the wire
+pub struct WebStatus {
+    /// The licence includes the web shield.
+    pub available: bool,
+    /// Web shield on (setting and licence).
+    pub enabled: bool,
+    /// DNS filter setting.
+    pub dns_filter: bool,
+    /// DNS filter running and wired into the OS resolver.
+    pub dns_active: bool,
+    /// Listen address of the DNS filter.
+    pub dns_listen: Option<String>,
+    /// Upstream resolvers.
+    pub upstreams: Vec<String>,
+    /// E-mail shield on.
+    pub email: bool,
+    /// Listed domains.
+    pub domains: usize,
+    /// Listed URL prefixes.
+    pub urls: usize,
+    /// Protected brands.
+    pub brands: usize,
+    /// Blocked in the last 24 hours.
+    pub blocked_24h: u64,
+    /// Categories blocked.
+    pub block: Vec<String>,
+    /// Categories warned.
+    pub warn: Vec<String>,
+    /// Allowed domains.
+    pub allow_domains: Vec<String>,
+    /// Blocked domains.
+    pub block_domains: Vec<String>,
+    /// Last error (e.g. port 53 in use).
+    pub error: Option<String>,
 }
 
 impl Response {
@@ -489,9 +648,21 @@ impl Response {
 /// # Errors
 /// I/O, oversize or JSON errors.
 pub fn read_message<T: for<'de> Deserialize<'de>>(r: impl Read) -> io::Result<T> {
+    read_limited(r, MAX_MESSAGE)
+}
+
+/// Read one request (capped at [`MAX_REQUEST`]).
+///
+/// # Errors
+/// I/O, oversize or JSON errors.
+pub fn read_request(r: impl Read) -> io::Result<Request> {
+    read_limited(r, MAX_REQUEST)
+}
+
+fn read_limited<T: for<'de> Deserialize<'de>>(r: impl Read, max: u64) -> io::Result<T> {
     let mut line = String::new();
-    BufReader::new(r.take(MAX_MESSAGE + 1)).read_line(&mut line)?;
-    if line.len() as u64 > MAX_MESSAGE {
+    BufReader::new(r.take(max + 1)).read_line(&mut line)?;
+    if line.len() as u64 > max {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "message too large",
@@ -558,12 +729,18 @@ mod tests {
         assert!(Request::Threats { limit: 10 }.allowed_for_user());
         assert!(Request::VpnConnect { gateway: None }.allowed_for_user());
         assert!(Request::VpnDisconnect.allowed_for_user());
+        assert!(Request::WebCheck { url: "x".into() }.allowed_for_user());
+        assert!(Request::EmailScan {
+            raw_b64: String::new()
+        }
+        .allowed_for_user());
         for admin_only in [
             Request::Pause { minutes: 5 },
             Request::Resume,
             Request::Reload,
             Request::ScanNow { full: true },
             Request::VpnReload,
+            Request::WebReload,
         ] {
             assert!(!admin_only.allowed_for_user(), "{admin_only:?}");
         }
@@ -573,5 +750,13 @@ mod tests {
     fn oversized_message_rejected() {
         let big = vec![b'a'; usize::try_from(MAX_MESSAGE).unwrap() + 10];
         assert!(read_message::<Request>(&big[..]).is_err());
+        let mail = format!(
+            "{{\"cmd\":\"email_scan\",\"raw_b64\":\"{}\"}}\n",
+            "QUFB".repeat(100_000)
+        );
+        assert!(matches!(
+            read_request(mail.as_bytes()),
+            Ok(Request::EmailScan { .. })
+        ));
     }
 }

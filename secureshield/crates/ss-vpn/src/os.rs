@@ -43,6 +43,11 @@ pub struct NetPlan {
     pub routes: Vec<Cidr4>,
     /// Full tunnel: capture all DNS and block IPv6.
     pub full: bool,
+    /// The web shield's local DNS filter owns the system resolver (Windows
+    /// NRPT `.` → 127.0.0.1) and forwards to [`NetPlan::dns`] itself: do not
+    /// add a competing `.` rule (ADR-0013).
+    #[serde(default)]
+    pub dns_local: bool,
 }
 
 /// Kill-switch configuration.
@@ -236,14 +241,22 @@ pub fn windows_up(plan: &NetPlan) -> String {
     } else {
         format!(".{TEST_DOMAIN}")
     };
+    // With the local filter in charge, it forwards everything to the
+    // gateway itself; a `.` rule here would bypass it.
     let _ = write!(
-            s,
-        "Get-DnsClientNrptRule | Where-Object Comment -eq {tag} | Remove-DnsClientNrptRule -Force; \
-         Add-DnsClientNrptRule -Namespace {ns} -NameServers {dns} -Comment {tag}; ",
-        tag = ps_quote(TAG),
-        ns = ps_quote(&ns),
-        dns = ps_quote(&plan.dns.to_string()),
+        s,
+        "Get-DnsClientNrptRule | Where-Object Comment -eq {tag} | Remove-DnsClientNrptRule -Force; ",
+        tag = ps_quote(TAG)
     );
+    if !(plan.full && plan.dns_local) {
+        let _ = write!(
+            s,
+            "Add-DnsClientNrptRule -Namespace {ns} -NameServers {dns} -Comment {tag}; ",
+            tag = ps_quote(TAG),
+            ns = ps_quote(&ns),
+            dns = ps_quote(&plan.dns.to_string()),
+        );
+    }
     if plan.full {
         let _ = write!(
             s,
@@ -581,6 +594,7 @@ mod tests {
                 "100.96.0.0/16".parse().unwrap(),
             ],
             full,
+            dns_local: false,
         }
     }
 
@@ -649,6 +663,18 @@ mod tests {
         let inc = windows_up(&plan(false));
         assert!(inc.contains("-Namespace '.secureshield.test'"));
         assert!(!inc.contains("8000::/1"));
+        let local = windows_up(&NetPlan {
+            dns_local: true,
+            ..plan(true)
+        });
+        assert!(
+            local.contains("Remove-DnsClientNrptRule") && !local.contains("Add-DnsClientNrptRule")
+        );
+        let local_inc = windows_up(&NetPlan {
+            dns_local: true,
+            ..plan(false)
+        });
+        assert!(local_inc.contains("-Namespace '.secureshield.test'"));
         assert!(windows_down(Some(42)).contains("-InterfaceIndex 42"));
         assert!(!windows_down(None).contains("InterfaceIndex"));
     }

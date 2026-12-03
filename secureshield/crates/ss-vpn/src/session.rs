@@ -55,6 +55,9 @@ pub struct ConnectRequest {
     pub driver: Option<PathBuf>,
     /// Handshake timeout.
     pub timeout: Duration,
+    /// The web shield's DNS filter owns the system resolver (see
+    /// [`NetPlan::dns_local`]).
+    pub dns_local: bool,
 }
 
 /// What a connection changed (persisted for crash recovery).
@@ -134,6 +137,7 @@ impl Session {
             dns: gateway_ip,
             routes: tunnel_routes(&req.split, ep4, net),
             full: is_full(&req.split),
+            dns_local: req.dns_local,
         };
         let dns = match os::apply(&plan) {
             Ok(d) => d,

@@ -61,6 +61,10 @@ pub struct Config {
     pub vpn_timeout: Duration,
     /// VPN adapter name.
     pub vpn_iface: String,
+    /// Run the web / e-mail shield thread.
+    pub web: bool,
+    /// Local DNS filter.
+    pub dns: crate::web::DnsConfig,
 }
 
 impl Config {
@@ -79,6 +83,12 @@ impl Config {
             vpn: true,
             vpn_timeout: Duration::from_secs(10),
             vpn_iface: ss_vpn::session::IFACE.into(),
+            web: true,
+            dns: crate::web::DnsConfig {
+                listen: std::net::SocketAddr::from(([127, 0, 0, 1], 53)),
+                upstreams: None,
+                apply_os: cfg!(windows),
+            },
         }
     }
 }
@@ -103,7 +113,7 @@ pub struct Shared {
     scanned: AtomicU64,
     pub(crate) threats: AtomicU64,
     dropped: AtomicU64,
-    sig_gen: AtomicU64,
+    pub(crate) sig_gen: AtomicU64,
     scan_running: AtomicBool,
     scan_cancel: AtomicBool,
     pub(crate) last_threat: Mutex<Option<String>>,
@@ -115,6 +125,13 @@ pub struct Shared {
     pub(crate) firewall_status: Mutex<ss_ipc::FirewallStatus>,
     pub(crate) vpn_status: Mutex<ss_ipc::VpnStatus>,
     pub(crate) license_info: Mutex<ss_ipc::LicenseInfo>,
+    pub(crate) web_status: Mutex<ss_ipc::WebStatus>,
+    /// Current web shield (answers `web_check` on the control channel).
+    pub(crate) web_shield: Mutex<Arc<ss_web::Shield>>,
+    /// The DNS filter owns the system resolver (VPN must not add a `.` rule).
+    pub(crate) web_dns_os: AtomicBool,
+    /// Gateway the DNS filter forwards to while the VPN owns DNS.
+    pub(crate) vpn_dns: Mutex<Option<std::net::Ipv4Addr>>,
 }
 
 impl Shared {
@@ -141,6 +158,16 @@ impl Shared {
                 ..ss_ipc::VpnStatus::default()
             }),
             license_info: Mutex::new(ss_ipc::LicenseInfo::default()),
+            web_status: Mutex::new(ss_ipc::WebStatus::default()),
+            web_shield: Mutex::new(Arc::new(ss_web::Shield::new(
+                &ss_web::WebLists::default(),
+                ss_web::WebSettings {
+                    enabled: false,
+                    ..ss_web::WebSettings::default()
+                },
+            ))),
+            web_dns_os: AtomicBool::new(false),
+            vpn_dns: Mutex::new(None),
         }
     }
 
@@ -160,6 +187,7 @@ impl Shared {
         let firewall = lock(&self.firewall_status).clone();
         let vpn = lock(&self.vpn_status).clone();
         let license = lock(&self.license_info).clone();
+        let web = lock(&self.web_status).clone();
         let paused = self.paused_until.load(Ordering::Relaxed);
         ServiceStatus {
             version: env!("CARGO_PKG_VERSION").into(),
@@ -187,6 +215,7 @@ impl Shared {
             firewall,
             vpn,
             license,
+            web,
         }
     }
 }
@@ -199,6 +228,8 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 struct Cmds {
     maint: mpsc::Sender<MaintCmd>,
     vpn: mpsc::Sender<crate::vpn::VpnCmd>,
+    web: mpsc::Sender<crate::web::WebCmd>,
+    web_events: mpsc::SyncSender<ss_store::WebEventRow>,
 }
 
 enum MaintCmd {
@@ -280,6 +311,8 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
     let shared = Arc::new(Shared::new());
     let (cmd_tx, cmd_rx) = mpsc::channel::<MaintCmd>();
     let (vpn_tx, vpn_rx) = mpsc::channel::<crate::vpn::VpnCmd>();
+    let (web_tx, web_rx) = mpsc::channel::<crate::web::WebCmd>();
+    let (ev_tx, ev_rx) = mpsc::sync_channel::<ss_store::WebEventRow>(1024);
 
     if rt_agent.engine().is_none() {
         log::warn(
@@ -340,11 +373,24 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
     } else {
         drop(vpn_rx);
     }
+    if cfg.web {
+        let shared = shared.clone();
+        let data_dir = cfg.data_dir.clone();
+        let dns = cfg.dns.clone();
+        let tx = ev_tx.clone();
+        threads.push(spawn("web", move || {
+            crate::web::web_thread(&data_dir, dns, &web_rx, tx, &ev_rx, &shared);
+        }));
+    } else {
+        drop((web_rx, ev_rx));
+    }
     {
         let shared = shared.clone();
         let cmds = Cmds {
             maint: cmd_tx.clone(),
             vpn: vpn_tx.clone(),
+            web: web_tx.clone(),
+            web_events: ev_tx.clone(),
         };
         let db = db_path.clone();
         threads.push(spawn("ipc", move || {
@@ -356,6 +402,8 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
         let cmds = Cmds {
             maint: cmd_tx,
             vpn: vpn_tx,
+            web: web_tx,
+            web_events: ev_tx,
         };
         threads.push(spawn("ipc-user", move || {
             ipc_loop(user_server, true, &db_path, &cmds, &shared);
@@ -736,8 +784,22 @@ fn vpn_call(
         .unwrap_or_else(|_| Response::err("the VPN did not answer in time"))
 }
 
+/// Ask the web thread and wait for its answer.
+fn web_call(
+    tx: &mpsc::Sender<crate::web::WebCmd>,
+    make: impl FnOnce(mpsc::Sender<Response>) -> crate::web::WebCmd,
+) -> Response {
+    let (reply, rx) = mpsc::channel();
+    if tx.send(make(reply)).is_err() {
+        return Response::err("the web shield is not available");
+    }
+    rx.recv_timeout(Duration::from_secs(60))
+        .unwrap_or_else(|_| Response::err("the web shield did not answer in time"))
+}
+
 fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
     use crate::vpn::VpnCmd;
+    use crate::web::WebCmd;
     let tx = &cmds.maint;
     match req {
         Request::VpnGateways => return vpn_call(&cmds.vpn, VpnCmd::Gateways),
@@ -748,6 +810,17 @@ fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
         Request::VpnDisconnect => return vpn_call(&cmds.vpn, VpnCmd::Disconnect),
         Request::VpnLeakTest => return vpn_call(&cmds.vpn, VpnCmd::LeakTest),
         Request::VpnReload => return vpn_call(&cmds.vpn, VpnCmd::Reload),
+        Request::WebCheck { url } => return crate::web::check(shared, url),
+        Request::WebReport { url, action } => {
+            return crate::web::report(shared, &cmds.web_events, url, action)
+        }
+        Request::EmailScan { raw_b64 } => {
+            return match crate::web::decode_email(raw_b64) {
+                Ok(raw) => web_call(&cmds.web, move |r| WebCmd::Email(raw, r)),
+                Err(e) => Response::err(e),
+            }
+        }
+        Request::WebReload => return web_call(&cmds.web, WebCmd::Reload),
         _ => {}
     }
     match *req {
@@ -761,14 +834,19 @@ fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
         | Request::History { .. }
         | Request::Schedules
         | Request::Incidents { .. }
-        | Request::Connections => {
+        | Request::Connections
+        | Request::WebEvents { .. } => {
             Response::err("internal: data request routed to the command handler")
         }
         Request::VpnGateways
         | Request::VpnConnect { .. }
         | Request::VpnDisconnect
         | Request::VpnLeakTest
-        | Request::VpnReload => Response::err("internal: VPN request not routed"),
+        | Request::VpnReload
+        | Request::WebCheck { .. }
+        | Request::WebReport { .. }
+        | Request::EmailScan { .. }
+        | Request::WebReload => Response::err("internal: request not routed"),
         Request::Pause { minutes } => {
             if !(1..=1440).contains(&minutes) {
                 return Response::err("minutes must be between 1 and 1440");
@@ -904,6 +982,7 @@ fn data(req: &Request, store: Option<&ss_store::Store>) -> Option<Response> {
             connections: Some(crate::protect::connections()),
             ..Response::default()
         }),
+        Request::WebEvents { limit } => Ok(crate::web::events_response(store, limit)),
         _ => return None,
     };
     Some(r.unwrap_or_else(|e| Response::err(format!("database: {e}"))))
@@ -929,7 +1008,7 @@ fn ipc_loop(mut server: Server, user: bool, db: &std::path::Path, cmds: &Cmds, s
         }
         #[cfg(unix)]
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let resp = match ss_ipc::read_message::<Request>(&mut stream) {
+        let resp = match ss_ipc::read_request(&mut stream) {
             Ok(req) if user && !req.allowed_for_user() => Response::err(
                 "this action needs administrator rights (use the admin channel / UAC)",
             ),

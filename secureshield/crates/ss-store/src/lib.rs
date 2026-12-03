@@ -20,7 +20,29 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_cache_stamp.sql"),
     include_str!("../migrations/0003_schedules.sql"),
     include_str!("../migrations/0004_shield.sql"),
+    include_str!("../migrations/0005_web.sql"),
 ];
+
+/// A web / e-mail shield event.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WebEventRow {
+    /// Row id (ignored on insert).
+    pub id: i64,
+    /// Unix time.
+    pub ts: i64,
+    /// `dns`, `browser`, `email` or `check`.
+    pub source: String,
+    /// Host.
+    pub host: String,
+    /// Full URL (browser events).
+    pub url: Option<String>,
+    /// Category key.
+    pub category: Option<String>,
+    /// `block`, `warn` or `allow`.
+    pub action: String,
+    /// Explanation.
+    pub reason: String,
+}
 
 /// Store errors.
 #[derive(Debug, thiserror::Error)]
@@ -664,7 +686,69 @@ impl Store {
         n += self
             .conn
             .execute("DELETE FROM audit_log WHERE ts < ?1", [now_ts - 365 * DAY])?;
+        n += self
+            .conn
+            .execute("DELETE FROM web_event WHERE ts < ?1", [now_ts - 30 * DAY])?;
         Ok(n)
+    }
+
+    // ---- web shield ----------------------------------------------------------
+
+    /// Record a web / e-mail shield event. Text fields are truncated.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn add_web_event(&self, e: &WebEventRow) -> Result<i64> {
+        let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+        self.conn.execute(
+            "INSERT INTO web_event (ts, source, host, url, category, action, reason) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                e.ts,
+                cut(&e.source, 16),
+                cut(&e.host, 253),
+                e.url.as_deref().map(|u| cut(u, 1000)),
+                e.category.as_deref().map(|c| cut(c, 32)),
+                cut(&e.action, 16),
+                cut(&e.reason, 500)
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Most recent web events.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn web_events(&self, limit: u32) -> Result<Vec<WebEventRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, ts, source, host, url, category, action, reason FROM web_event ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit.min(500)], |r| {
+            Ok(WebEventRow {
+                id: r.get(0)?,
+                ts: r.get(1)?,
+                source: r.get(2)?,
+                host: r.get(3)?,
+                url: r.get(4)?,
+                category: r.get(5)?,
+                action: r.get(6)?,
+                reason: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Number of blocked web events since `ts`.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn web_blocked_since(&self, ts: i64) -> Result<u64> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM web_event WHERE ts >= ?1 AND action = 'block'",
+            [ts],
+            |r| r.get(0),
+        )?;
+        Ok(u64::try_from(n).unwrap_or(0))
     }
 
     // ---- quarantine --------------------------------------------------------
@@ -1224,6 +1308,7 @@ mod tests {
     fn migrates_to_latest() {
         let s = Store::open_in_memory().unwrap();
         assert_eq!(s.schema_version().unwrap(), MIGRATIONS.len());
+        web_events_roundtrip(&s);
     }
 
     #[test]
@@ -1538,5 +1623,32 @@ mod tests {
     #[test]
     fn json_escaping() {
         assert_eq!(json_string("a\"b\\c\n"), "\"a\\\"b\\\\c\\u000a\"");
+    }
+
+    fn web_events_roundtrip(s: &Store) {
+        let e = WebEventRow {
+            ts: 1000,
+            source: "dns".into(),
+            host: "x".repeat(300),
+            url: None,
+            category: Some("malware".into()),
+            action: "block".into(),
+            reason: "r".into(),
+            ..WebEventRow::default()
+        };
+        s.add_web_event(&e).unwrap();
+        s.add_web_event(&WebEventRow {
+            ts: 2000,
+            action: "warn".into(),
+            ..e.clone()
+        })
+        .unwrap();
+        let rows = s.web_events(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].ts, rows[1].host.len()), (2000, 253));
+        assert_eq!(s.web_blocked_since(0).unwrap(), 1);
+        assert_eq!(s.web_blocked_since(1500).unwrap(), 0);
+        assert_eq!(s.apply_retention(1000 + 31 * 86_400).unwrap(), 2);
+        assert_eq!(s.web_events(10).unwrap(), Vec::new());
     }
 }

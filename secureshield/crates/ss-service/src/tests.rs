@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 const BASELINE: &str = include_str!("../../../signatures/baseline.yar");
 const HASHES: &str = include_str!("../../../signatures/hashes.json");
+const WEB: &str = include_str!("../../../signatures/web.json");
 
 fn hex_key(b: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -48,7 +49,7 @@ fn fixture(name: &str) -> (Fx, Config) {
         &ss_sigdb::BundleBody {
             yara_rules: BASELINE.into(),
             hashes,
-            web: Default::default(),
+            web: serde_json::from_str(WEB).unwrap(),
         },
         1,
         now,
@@ -68,6 +69,11 @@ fn fixture(name: &str) -> (Fx, Config) {
     // Only the dedicated behaviour test runs a monitor: in a parallel run,
     // every service would otherwise kill the other tests' lookalike processes.
     cfg.behavior = false;
+    cfg.dns = crate::web::DnsConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        upstreams: Some(Vec::new()),
+        apply_os: false,
+    };
     (
         Fx {
             _tmp: tmp,
@@ -543,5 +549,184 @@ fn vpn_connects_through_a_tun_adapter() {
         usage.is_some_and(|u| !u.contains("\"bytes\":0")),
         "usage counted"
     );
+    h.shutdown();
+}
+
+fn dns_ask(server: std::net::SocketAddr, name: &str) -> Vec<std::net::IpAddr> {
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    sock.send_to(&ss_web::dns::build_query(0x4242, name, 1), server)
+        .unwrap();
+    let mut buf = [0u8; 1500];
+    let n = sock.recv(&mut buf).unwrap();
+    ss_web::dns::answer_ips(&buf[..n])
+}
+
+fn mail_with_eicar() -> String {
+    use base64::Engine as _;
+    let att = base64::engine::general_purpose::STANDARD.encode(eicar());
+    format!(
+        "From: \"PayPal Service\" <service@paypa1-secure.example>\r\n\
+         To: you@example.org\r\nSubject: Your account is suspended\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\nOpen http://malware.secureshield.test/x now\r\n\
+         --b\r\nContent-Type: application/octet-stream; name=\"invoice.pdf.exe\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{att}\r\n--b--\r\n"
+    )
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one end-to-end scenario
+fn web_shield_checks_filters_dns_and_scans_mail() {
+    use base64::Engine as _;
+    let (fx, cfg) = fixture("web");
+    let h = service::start(&cfg).unwrap();
+    assert!(wait_until(Duration::from_secs(10), || h
+        .shared()
+        .status()
+        .web
+        .dns_active));
+    let st = h.shared().status().web;
+    assert!(
+        st.available && st.enabled && st.email,
+        "trial has the web shield"
+    );
+    assert!(st.domains > 10 && st.brands > 10, "{st:?}");
+    assert!(st.block.contains(&"malware".to_owned()));
+
+    let v = call(
+        &h,
+        &Request::WebCheck {
+            url: "http://malware.secureshield.test/a.exe".into(),
+        },
+    )
+    .web
+    .unwrap();
+    assert_eq!(
+        (v.action.as_str(), v.category.as_deref()),
+        ("block", Some("malware"))
+    );
+    assert_eq!(v.source, "list");
+    let clean = call(
+        &h,
+        &Request::WebCheck {
+            url: "https://example.org/".into(),
+        },
+    );
+    assert_eq!(clean.web.unwrap().action, "allow");
+    assert!(
+        !call(
+            &h,
+            &Request::WebCheck {
+                url: "mailto:x@y".into()
+            }
+        )
+        .ok
+    );
+
+    // DNS filter: blocked names resolve to 0.0.0.0 and are logged.
+    let addr: std::net::SocketAddr = st.dns_listen.unwrap().parse().unwrap();
+    assert_eq!(
+        dns_ask(addr, "www.phishing.secureshield.test"),
+        vec![std::net::IpAddr::from([0, 0, 0, 0])]
+    );
+    assert!(wait_until(Duration::from_secs(5), || {
+        call(&h, &Request::WebEvents { limit: 50 })
+            .web_events
+            .unwrap()
+            .iter()
+            .any(|e| e.source == "dns" && e.host == "www.phishing.secureshield.test")
+    }));
+    assert!(wait_until(Duration::from_secs(40), || h
+        .shared()
+        .status()
+        .web
+        .blocked_24h
+        >= 1));
+
+    // Browser reports: category from our own verdict, bad actions refused.
+    let bad = call(
+        &h,
+        &Request::WebReport {
+            url: "http://c2.secureshield.test/".into(),
+            action: "delete".into(),
+        },
+    );
+    assert!(!bad.ok);
+    assert!(
+        call(
+            &h,
+            &Request::WebReport {
+                url: "http://c2.secureshield.test/".into(),
+                action: "proceed".into(),
+            },
+        )
+        .ok
+    );
+    assert!(wait_until(Duration::from_secs(5), || {
+        call(&h, &Request::WebEvents { limit: 50 })
+            .web_events
+            .unwrap()
+            .iter()
+            .any(|e| e.source == "browser" && e.category.as_deref() == Some("c2"))
+    }));
+
+    // E-mail: the user channel may scan; the EICAR attachment is malicious.
+    let raw = base64::engine::general_purpose::STANDARD.encode(mail_with_eicar());
+    let r = ss_ipc::call(h.user_endpoint(), &Request::EmailScan { raw_b64: raw }).unwrap();
+    assert!(r.ok, "{:?}", r.message);
+    let m = r.mail.unwrap();
+    assert_eq!(m.verdict, "malicious");
+    assert!(m.attachments.iter().any(|a| a.threat.is_some()), "{m:?}");
+    assert!(m.links.iter().any(|l| l.action == "block"));
+    let r = ss_ipc::call(h.user_endpoint(), &Request::WebReload).unwrap();
+    assert!(!r.ok, "reload is admin-only");
+    assert!(
+        !call(
+            &h,
+            &Request::EmailScan {
+                raw_b64: "!!".into()
+            }
+        )
+        .ok
+    );
+
+    // Turning the shield off stops the filter.
+    set_setting(
+        &fx.data,
+        ss_web::policy::SETTINGS_KEY,
+        &ss_web::WebSettings {
+            enabled: false,
+            ..ss_web::WebSettings::default()
+        }
+        .to_json(),
+    );
+    assert!(call(&h, &Request::WebReload).ok);
+    let st = h.shared().status().web;
+    assert!(!st.enabled && !st.dns_active, "{st:?}");
+    let v = call(
+        &h,
+        &Request::WebCheck {
+            url: "malware.secureshield.test".into(),
+        },
+    );
+    assert_eq!(v.web.unwrap().source, "disabled");
+
+    // Free: no web or e-mail shield.
+    set_setting(&fx.data, ss_web::policy::SETTINGS_KEY, "{}");
+    ss_store::Store::open(fx.data.join("secureshield.db"))
+        .unwrap()
+        .set_license(ss_core::entitlement::LicenseStatus::Free)
+        .unwrap();
+    assert!(call(&h, &Request::WebReload).ok);
+    let st = h.shared().status().web;
+    assert!(!st.available && !st.dns_active);
+    let r = call(
+        &h,
+        &Request::EmailScan {
+            raw_b64: base64::engine::general_purpose::STANDARD.encode(mail_with_eicar()),
+        },
+    );
+    assert!(!r.ok && r.message.unwrap().contains("Premium"));
     h.shutdown();
 }

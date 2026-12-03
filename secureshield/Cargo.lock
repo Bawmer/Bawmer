@@ -5514,6 +5514,7 @@ dependencies = [
 name = "ss-service"
 version = "0.5.0"
 dependencies = [
+ "base64 0.22.1",
  "ctrlc",
  "hex",
  "jiff",
@@ -5532,6 +5533,7 @@ dependencies = [
  "ss-store",
  "ss-update",
  "ss-vpn",
+ "ss-web",
  "tempfile",
  "windows-service",
 ]

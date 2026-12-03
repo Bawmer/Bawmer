@@ -234,6 +234,7 @@ fn connect(split: SplitConfig) -> Session {
         iface: IFACE.into(),
         driver: None,
         timeout: Duration::from_secs(5),
+        dns_local: false,
     })
     .expect("connect")
 }

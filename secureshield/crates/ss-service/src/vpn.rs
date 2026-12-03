@@ -75,9 +75,11 @@ struct Vpn {
     counted: u64,
     retry_at: Instant,
     error: Option<String>,
+    /// The web shield's DNS filter owns the system resolver.
+    dns_local: bool,
 }
 
-fn license_info(store: &Store) -> (Tier, LicenseInfo) {
+pub(crate) fn license_info(store: &Store) -> (Tier, LicenseInfo) {
     let Ok(l) = store.license() else {
         return (
             Tier::Free,
@@ -264,6 +266,7 @@ impl Vpn {
             iface: self.iface.clone(),
             driver: self.driver.clone(),
             timeout: self.timeout,
+            dns_local: self.dns_local,
         };
         let s = Session::connect(&req).map_err(|e| e.to_string())?;
         self.state.applied = Some(s.applied().clone());
@@ -295,6 +298,14 @@ impl Vpn {
         self.session = Some(s);
         self.error = None;
         Ok(())
+    }
+
+    /// Where the local DNS filter must forward while the tunnel owns DNS.
+    fn local_dns_upstream(&self) -> Option<std::net::Ipv4Addr> {
+        self.session
+            .as_ref()
+            .filter(|s| s.applied().plan.full && s.applied().plan.dns_local)
+            .map(|s| s.gateway_ip)
     }
 
     /// Close the tunnel; the kill switch stays unless `release`.
@@ -509,10 +520,12 @@ pub fn vpn_thread(
         counted: 0,
         retry_at: Instant::now(),
         error: None,
+        dns_local: false,
     };
     v.reload(shared);
     *lock(&shared.vpn_status) = v.status();
     while !shared.shutdown.load(Ordering::Relaxed) {
+        v.dns_local = shared.web_dns_os.load(Ordering::Relaxed);
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(VpnCmd::Connect(id, reply)) => {
                 let r = v.connect(id.as_deref());
@@ -549,7 +562,9 @@ pub fn vpn_thread(
             Err(RecvTimeoutError::Disconnected) => break,
         }
         *lock(&shared.vpn_status) = v.status();
+        *lock(&shared.vpn_dns) = v.local_dns_upstream();
     }
     v.close(true);
     *lock(&shared.vpn_status) = v.status();
+    *lock(&shared.vpn_dns) = None;
 }
