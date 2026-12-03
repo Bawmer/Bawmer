@@ -515,12 +515,15 @@ pub fn vpn_thread(
     while !shared.shutdown.load(Ordering::Relaxed) {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(VpnCmd::Connect(id, reply)) => {
-                let _ = reply.send(v.connect(id.as_deref()));
+                let r = v.connect(id.as_deref());
+                *lock(&shared.vpn_status) = v.status();
+                let _ = reply.send(r);
             }
             Ok(VpnCmd::Disconnect(reply)) => {
                 let was = v.desired.is_some();
                 v.close(true);
                 v.error = None;
+                *lock(&shared.vpn_status) = v.status();
                 let _ = reply.send(Response::ok(if was {
                     "VPN disconnected"
                 } else {
@@ -538,7 +541,9 @@ pub fn vpn_thread(
                 });
             }
             Ok(VpnCmd::Reload(reply)) => {
-                let _ = reply.send(v.apply_reload(shared));
+                let r = v.apply_reload(shared);
+                *lock(&shared.vpn_status) = v.status();
+                let _ = reply.send(r);
             }
             Err(RecvTimeoutError::Timeout) => v.tick(),
             Err(RecvTimeoutError::Disconnected) => break,
