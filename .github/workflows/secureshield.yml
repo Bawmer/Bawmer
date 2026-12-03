@@ -352,8 +352,10 @@ jobs:
             "--- full tunnel, kill switch on (internet is unreachable on purpose: responder-only gateway)"
             Ss vpn split all
             Ss vpn killswitch on
+            Get-NetAdapter -IncludeHidden | Format-Table Name, Status, InterfaceDescription
             Ss vpn connect demo-fra
             $st = & $ss vpn status; $st
+            Get-NetFirewallRule -Group 'SecureShield VPN' | Format-Table DisplayName, Action
             if ((RouteIf 1.1.1.1) -ne 'SecureShield') { throw "1.1.1.1 is routed via $(RouteIf 1.1.1.1), not the tunnel" }
             if (!(Get-NetFirewallRule -Group 'SecureShield VPN' -ErrorAction SilentlyContinue)) { throw 'kill-switch rules missing' }
             if ((Profiles) -notmatch 'Block') { throw "outbound default not blocked: $(Profiles)" }

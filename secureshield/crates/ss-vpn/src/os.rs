@@ -320,10 +320,16 @@ pub fn windows_killswitch_on(ks: &KillSwitch) -> io::Result<String> {
          $prev = Get-NetFirewallProfile | ForEach-Object {{ @{{ name=[string]$_.Name; outbound=[string]$_.DefaultOutboundAction }} }}; \
          try {{ \
          Remove-NetFirewallRule -Group $g -EA SilentlyContinue; \
-         $others = @(Get-NetAdapter | Where-Object {{ $_.Name -ne {tun} }} | ForEach-Object {{ [WildcardPattern]::Escape($_.Name) }}); \
-         if ($others.Count -gt 0) {{ \
-           New-NetFirewallRule -Group $g -DisplayName ($g+': block IPv4 outside tunnel') -Direction Outbound -Action Block -InterfaceAlias $others -RemoteAddress @({v4}) | Out-Null; \
-           New-NetFirewallRule -Group $g -DisplayName ($g+': block IPv6 outside tunnel') -Direction Outbound -Action Block -InterfaceAlias $others -RemoteAddress @({v6}) | Out-Null }}; \
+         $others = @(Get-NetIPInterface -ConnectionState Connected | Where-Object {{ $_.InterfaceAlias -ne {tun} -and $_.InterfaceAlias -notlike 'Loopback*' }} | ForEach-Object {{ $_.InterfaceAlias }} | Sort-Object -Unique); \
+         $covered = 0; \
+         foreach ($a in $others) {{ \
+           try {{ \
+             $e = [WildcardPattern]::Escape($a); \
+             New-NetFirewallRule -Group $g -DisplayName ($g+': block IPv4 outside tunnel ('+$a+')') -Direction Outbound -Action Block -InterfaceAlias $e -RemoteAddress @({v4}) | Out-Null; \
+             New-NetFirewallRule -Group $g -DisplayName ($g+': block IPv6 outside tunnel ('+$a+')') -Direction Outbound -Action Block -InterfaceAlias $e -RemoteAddress @({v6}) | Out-Null; \
+             $covered++ \
+           }} catch {{ Write-Warning ('kill switch: no rule for adapter '+$a+': '+$_) }} }}; \
+         if ($others.Count -gt 0 -and $covered -eq 0) {{ throw 'kill switch: no network adapter could be covered' }}; \
          New-NetFirewallRule -Group $g -DisplayName ($g+': tunnel') -Direction Outbound -Action Allow -InterfaceAlias {tun} | Out-Null; \
          New-NetFirewallRule -Group $g -DisplayName ($g+': endpoint') -Direction Outbound -Action Allow -Protocol UDP -RemoteAddress {ep} -RemotePort {port} | Out-Null; \
          {ep_v6}\
@@ -659,7 +665,7 @@ mod tests {
             .iter()
             .all(|n| !n.contains(Ipv4Addr::new(192, 168, 1, 1))));
         let s = windows_killswitch_on(&ks(true)).unwrap();
-        assert!(s.contains("-Action Block -InterfaceAlias $others"));
+        assert!(s.contains("-Action Block -InterfaceAlias $e"));
         assert!(s.contains("-DefaultOutboundAction Block"));
         assert!(s.contains("-RemoteAddress '203.0.113.7' -RemotePort 51821"));
         assert!(s.ends_with("ConvertTo-Json -Compress"));
