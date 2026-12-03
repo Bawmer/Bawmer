@@ -299,10 +299,12 @@ fun ProtectScreen(act: MainActivity, modifier: Modifier) {
                 }) { Text("Allow notification access") } else Text("Notification access granted", color = Good)
             }
             Section("Calls") {
-                val rm = act.getSystemService(RoleManager::class.java)
-                val held = rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
-                if (!held) Button(onClick = { refresh.launch(rm.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)) }) { Text("Turn on call filter") }
-                else Text("Call filter on", color = Good)
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val rm = act.getSystemService(RoleManager::class.java)
+                    val held = rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
+                    if (!held) Button(onClick = { refresh.launch(rm.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)) }) { Text("Turn on call filter") }
+                    else Text("Call filter on", color = Good)
+                } else Text("The call filter needs Android 10 or later.")
                 val c = prefs.calls
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Block hidden numbers", Modifier.weight(1f))

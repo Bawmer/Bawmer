@@ -36,7 +36,7 @@ object WifiReader {
         else visible.firstOrNull { it.bssid.equals(bssid, true) }?.security ?: WifiCheck.Security.UNKNOWN
         val current = WifiCheck.Network(ssid, bssid, security)
         val captive = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
-        val privateDns = net.let { cm.getLinkProperties(it)?.isPrivateDnsActive == true }
+        val privateDns = Build.VERSION.SDK_INT >= 28 && cm.getLinkProperties(net)?.isPrivateDnsActive == true
         return Result(true, current, WifiCheck.check(current, visible, captive, privateDns))
     }
 

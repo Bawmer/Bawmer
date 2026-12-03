@@ -13,12 +13,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(cd ../.. && pwd)"
 : "${ANDROID_HOME:=/opt/android-sdk}"
-: "${ANDROID_NDK_HOME:=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}"
+: "${ANDROID_NDK_HOME:=$ANDROID_HOME/ndk/28.2.13676358}"
 export ANDROID_HOME ANDROID_NDK_HOME
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
 
 echo "==> native core $VERSION"
 (cd "$ROOT" && cargo ndk -t arm64-v8a -t x86_64 -P 26 -o "$PWD/apps/android/app/src/main/jniLibs" build --release --locked -p ss-mobile)
+# cargo-ndk copies every cdylib in the graph; only ours is loaded.
+find app/src/main/jniLibs -name '*.so' ! -name 'libss_mobile.so' -delete
 
 mkdir -p app/src/main/assets
 rm -f app/src/main/assets/baseline.ssdb

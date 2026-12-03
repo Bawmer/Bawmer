@@ -1,6 +1,7 @@
 package com.secureshield.call
 
 import android.net.Uri
+import android.os.Build
 import android.provider.ContactsContract
 import android.telecom.Call
 import android.telecom.CallScreeningService
@@ -10,7 +11,8 @@ import com.secureshield.Prefs
 /** Call filter (needs the call-screening role, granted in Settings). */
 class ScreeningService : CallScreeningService() {
     override fun onScreenCall(details: Call.Details) {
-        if (details.callDirection != Call.Details.DIRECTION_INCOMING) {
+        // Before Android 10 only the default dialer may screen, and only incoming calls.
+        if (Build.VERSION.SDK_INT >= 29 && details.callDirection != Call.Details.DIRECTION_INCOMING) {
             respondToCall(details, CallResponse.Builder().build())
             return
         }
@@ -20,7 +22,7 @@ class ScreeningService : CallScreeningService() {
         val b = CallResponse.Builder()
         when (action) {
             CallRules.Action.REJECT -> b.setDisallowCall(true).setRejectCall(true).setSkipCallLog(false).setSkipNotification(true)
-            CallRules.Action.SILENCE -> b.setSilenceCall(true)
+            CallRules.Action.SILENCE -> if (Build.VERSION.SDK_INT >= 29) b.setSilenceCall(true)
             CallRules.Action.ALLOW -> {}
         }
         respondToCall(details, b.build())

@@ -140,7 +140,7 @@ class ShieldVpnService : VpnService() {
             .setContentText(text).setOngoing(true).setContentIntent(Notifier.openApp(this)).build()
         ServiceCompat.startForeground(
             this, 1, n,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED else 0,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
         )
     }
 

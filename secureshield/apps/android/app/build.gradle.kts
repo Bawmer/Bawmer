@@ -10,6 +10,8 @@ val ksPath: String? = System.getenv("SS_ANDROID_KEYSTORE")
 android {
     namespace = "com.secureshield"
     compileSdk = 36
+    // Lets AGP strip debug symbols from libss_mobile.so.
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.secureshield"
