@@ -290,7 +290,8 @@ pub fn blocked_v4(ks: &KillSwitch) -> Vec<Cidr4> {
 ///
 /// Block rules override every allow rule in Windows Firewall, so other
 /// applications' outbound allow rules cannot bypass them. They are bound to
-/// every adapter except the tunnel; adapters added later are covered by the
+/// every visible adapter except the tunnel; hidden adapters and adapters added
+/// later are covered by the
 /// default outbound action `Block` (plus allow rules for the tunnel).
 ///
 /// # Errors
@@ -319,7 +320,7 @@ pub fn windows_killswitch_on(ks: &KillSwitch) -> io::Result<String> {
          $prev = Get-NetFirewallProfile | ForEach-Object {{ @{{ name=[string]$_.Name; outbound=[string]$_.DefaultOutboundAction }} }}; \
          try {{ \
          Remove-NetFirewallRule -Group $g -EA SilentlyContinue; \
-         $others = @(Get-NetAdapter -IncludeHidden | Where-Object {{ $_.Name -ne {tun} }} | ForEach-Object {{ [WildcardPattern]::Escape($_.Name) }}); \
+         $others = @(Get-NetAdapter | Where-Object {{ $_.Name -ne {tun} }} | ForEach-Object {{ [WildcardPattern]::Escape($_.Name) }}); \
          if ($others.Count -gt 0) {{ \
            New-NetFirewallRule -Group $g -DisplayName ($g+': block IPv4 outside tunnel') -Direction Outbound -Action Block -InterfaceAlias $others -RemoteAddress @({v4}) | Out-Null; \
            New-NetFirewallRule -Group $g -DisplayName ($g+': block IPv6 outside tunnel') -Direction Outbound -Action Block -InterfaceAlias $others -RemoteAddress @({v6}) | Out-Null }}; \
