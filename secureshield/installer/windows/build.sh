@@ -117,3 +117,9 @@ OUT="$DIST/SecureShield-Setup-$VERSION-x64.exe"
 (cd "$HERE" && makensis -V2 -DVERSION="$VERSION" -DSTAGE="$STAGE" -DOUTFILE="$OUT" secureshield.nsi)
 (cd "$DIST" && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256")
 ls -la "$OUT"; cat "$OUT.sha256"
+
+echo "==> portable zip"
+PORT="$ROOT/target/SecureShield-$VERSION-x64-portable"
+rm -rf "$PORT" && cp -r "$STAGE" "$PORT" && cp installer/windows/portable/* "$PORT/"
+(cd "$ROOT/target" && rm -f "$DIST/SecureShield-$VERSION-x64-portable.zip" && zip -qr "$DIST/SecureShield-$VERSION-x64-portable.zip" "SecureShield-$VERSION-x64-portable")
+(cd "$DIST" && sha256sum "SecureShield-$VERSION-x64-portable.zip" | tee "SecureShield-$VERSION-x64-portable.zip.sha256")
