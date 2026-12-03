@@ -3,7 +3,13 @@
 All-in-one consumer security suite: antivirus, ransomware shield, firewall, no-logs VPN,
 web/email shield, password vault, breach monitor, cleanup — one dashboard, one subscription.
 
-**Status: Phase 8 complete** — performance tools (junk cleaner, Task Manager-compatible
+**Status: Phase 9 complete** — account backend (`ss-api`, Rust + PostgreSQL): zero-knowledge
+sign-in with TOTP 2FA and a device list, Ed25519-signed license tokens verified offline with a
+14-day grace period, 30-day trial, Paddle/Stripe hosted checkout and verified webhooks,
+cloud hash reputation as a fifth scan layer, k-anonymity breach lookups, opt-in anonymous
+telemetry and end-to-end encrypted sync; dashboard Account page and `ssctl account`
+([ADR-0016](docs/adr/0016-account-backend.md), deployment: [`backend/`](backend/docker-compose.yml)).
+Phase 8: performance tools (junk cleaner, Task Manager-compatible
 startup manager with impact estimate, large/duplicate finder, resource monitor, one-click Boost
 without registry cleaning, Do-Not-Disturb), file and browser-data shredders, Secure Browser (a
 hardened, isolated Chromium profile: forced HTTPS, third-party cookies and WebRTC leaks blocked,
@@ -45,9 +51,9 @@ Decisions taken: **Windows first** (Android second) · **Free + Premium subscrip
 Screenshots of the real app (`ss-ui`) rendering live data from a running `ssd`.
 
 ## Windows installer
-[`release/SecureShield-Setup-0.8.0-x64.exe`](release/SecureShield-Setup-0.8.0-x64.exe) (preview, Windows 10/11 x64, unsigned):
-dashboard (with password vault, breach monitor, privacy, performance tools, Secure Browser/Bank Mode) + protection service (real-time, ransomware shield, behaviour shield, firewall, VPN, web/e-mail shield, schedules, updates)
-+ CLI + browser extension / Thunderbird add-in with native messaging host + signed signatures v3 (incl. demo breach data),
+[`release/SecureShield-Setup-0.9.0-x64.exe`](release/SecureShield-Setup-0.9.0-x64.exe) (preview, Windows 10/11 x64, unsigned):
+dashboard (with account & subscription, password vault, breach monitor, privacy, performance tools, Secure Browser/Bank Mode) + protection service (real-time, ransomware shield, behaviour shield, firewall, VPN, web/e-mail shield, cloud reputation, license verification, schedules, updates)
++ CLI + browser extension / Thunderbird add-in with native messaging host + signed signatures v5 (incl. demo breach data),
 data locked to Administrators, autostart tray, Start-menu shortcuts and an uninstaller. Silent: `/S`; silent uninstall keeps data.
 Build: `SS_SIGNING_KEY=<release key> installer/windows/build.sh` (needs `mingw-w64`, `nsis`,
 Node ≥ 20, and the rustup target `x86_64-pc-windows-gnu`). Design: [ADR-0007](docs/adr/0007-windows-installer.md).
@@ -71,6 +77,8 @@ crates/ss-safebrowse  Secure Browser / Bank Mode: browser discovery, hardened is
 crates/ss-webhost     `ss-webhost`: native messaging host between the browser extension, the service and the vault agent
 crates/ss-vault       password vault: file format + crypto, agent, TOTP, strength, health audit, import/export, breach monitor state
 crates/ss-gateway     `ss-gateway`: demo/self-hosted WireGuard gateway (responder or NAT mode)
+crates/ss-api         `ss-api`: account backend (Axum + PostgreSQL): accounts, TOTP, devices, licenses, billing webhooks, reputation, breach ranges, telemetry, sync
+crates/ss-account     client for ss-api: zero-knowledge key derivation, license-token verification, E2E sync, local account state
 crates/ss-agent       orchestration: scans, real-time single-file path, schedules, updates
 crates/ss-ipc         service control protocol
 crates/ss-service     `ssd`: Windows service / daemon (real-time protection, schedules, updates)
@@ -80,6 +88,7 @@ signatures/           baseline YARA rules, hash list, web lists (demo content, n
 extension/            browser extension (MV3: Chrome/Edge/Firefox) + Thunderbird add-in, build script, tests
 scripts/              demo.sh (end-to-end walkthrough), bench.py (throughput benchmark)
 installer/windows/    NSIS installer, build script, icon, shipped README/licence
+backend/              docker compose: ss-api + Postgres + Caddy (TLS, signature CDN); webhook fixtures
 backend/vpn/          Dockerfile + compose file for the three demo gateways in NAT mode
 design/            design tokens (tokens.json → tokens.css), contrast gate, UI-kit preview
 docs/adr/          architecture decision records
@@ -91,7 +100,8 @@ in [ADR-0001](docs/adr/0001-architecture.md) and are created in the phase that f
 ## Build & run
 Requires Rust stable (≥ 1.89) and Node 22 (design tooling only).
 ```bash
-cargo test --workspace                  # 245 Rust unit + integration tests (VPN namespace/TUN tests: SS_NETNS_TESTS=1 SS_TUN_TESTS=1 as root)
+cargo test --workspace                  # Rust unit + integration tests (VPN namespace/TUN tests: SS_NETNS_TESTS=1 SS_TUN_TESTS=1 as root;
+                                        #  ss-api tests: SS_TEST_DATABASE_URL=postgres://… )
 cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/demo.sh                       # keygen → sign → install → scan EICAR → quarantine → restore
 python3 scripts/bench.py                # 20k-file / ~1 GB throughput benchmark
@@ -125,7 +135,10 @@ ssctl web status | check <url> | events | shield|dns|heuristics on|off | reset
 ssctl web category <malware|phishing|c2|suspicious|trackers|ads> block|warn|allow
 ssctl web allow|block|unlist <domain>
 ssctl email scan <file.eml> [--quarantine] | email shield on|off
-ssctl license show | set free|trial|premium [--days N]
+ssctl license show | set free|trial|premium [--days N]        # offline/dev override; accounts set it from signed tokens
+ssctl account server URL [--license-key HEX] | register|login EMAIL [--totp C] [--replace-device ID] | logout | status [--json] | refresh
+ssctl account trial | plans | upgrade --plan monthly|yearly | cancel | resume | devices | remove-device ID
+ssctl account totp setup|confirm CODE|disable CODE | password | delete --yes | sync [push|pull] | cloud|telemetry on|off
 ssctl vault init | unlock | lock | status | list [Q] | show ID [--reveal] | add|edit … [--generate] | rm ID | totp ID
 ssctl vault generate | strength | audit [--online] | import FILE | export --format csv|json | passwd | serve
 ssctl breach status | add|remove EMAIL | check | list [--all] | resolve ID [--email E]
@@ -136,7 +149,7 @@ ssctl clean boost | top [--sort cpu|memory|disk] [--watch] | dnd [off|auto|on]
 ssctl browser secure [URL] [--ephemeral] | bank URL | banks list|add SITE|remove SITE | info
 ss-gateway --demo all [--bind 0.0.0.0] [--upstream-dns 1.1.1.1:53] [--nat eth0]   # 3 demo gateways
 ssd run [--data-dir D] [--dns-listen ADDR]           # service in console mode (dev/Linux)
-secureshield [--page dashboard|protection|shield|firewall|vpn|web|passwords|breach|privacy|performance|browser|quarantine|history|settings] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
+secureshield [--page dashboard|protection|shield|firewall|vpn|web|passwords|breach|privacy|performance|browser|quarantine|history|account|settings] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
 ```
 
 ### Design tooling
@@ -171,6 +184,17 @@ ssctl vpn leaktest                        # exit address + DNS path through the 
 docker compose -f backend/vpn/docker-compose.yml up -d   # NAT gateways with real internet access
 ```
 Design and limits: [ADR-0012](docs/adr/0012-vpn.md).
+
+### Account backend
+```bash
+cd backend && cp .env.example .env && $EDITOR .env    # DB password, domain, Paddle/Stripe secrets
+docker compose up --build -d                           # postgres, keygen (once), ss-api, caddy
+docker compose logs keygen                             # license public key → pin in the client
+ssctl account server https://<domain> && ssctl account register you@example.com
+ss-api replay paddle fixtures/paddle_subscription_created.json https://<domain>   # test a webhook
+```
+Without Docker: `SS_API_DATABASE_URL=postgres://… SS_API_LICENSE_SEED_FILE=seed ss-api serve`
+(`ss-api keygen seed` creates the seed once). Design: [ADR-0016](docs/adr/0016-account-backend.md).
 
 ## Security
 Latest audit: [`docs/security-audit-2026-12-03-phase6.md`](docs/security-audit-2026-12-03-phase6.md) — Phase 6, 8 findings fixed (B-01…B-08), 4 accepted.

@@ -1,0 +1,30 @@
+# TLS front for the API and the signature CDN (ADR-0016).
+# {$SS_DOMAIN} defaults to localhost (Caddy's internal CA); set a real
+# domain to get a public certificate automatically.
+{$SS_DOMAIN:localhost} {
+	encode zstd gzip
+
+	# Signed signature/web-list bundles: static, immutable per version.
+	handle_path /sig/* {
+		root * /srv/sig
+		header Cache-Control "public, max-age=300"
+		file_server
+	}
+
+	handle /v1/* {
+		reverse_proxy api:8080
+	}
+	handle /healthz {
+		reverse_proxy api:8080
+	}
+
+	handle {
+		respond 404
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+}

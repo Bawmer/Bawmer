@@ -8,8 +8,8 @@ Until hosting is chosen, every backend service runs locally via `docker compose`
 
 | Service | MVP implementation |
 |---|---|
-| API (accounts, licensing, devices) | Go service + PostgreSQL |
-| Hash reputation | Go service, bloom filter + Postgres index, seeded from local corpus |
+| API (accounts, licensing, devices) | Rust `ss-api` + PostgreSQL (ADR-0016; was Go) |
+| Hash reputation | `ss-api`, bloom filter + Postgres index, seeded from local corpus |
 | Signature CDN | static file server (Caddy) serving signed bundles |
 | Breach data | local fixture dataset (no real breach data in repo) |
 | Billing | Paddle/Stripe **sandbox** webhooks, replayed from fixtures |

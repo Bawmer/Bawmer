@@ -16,7 +16,7 @@ Three strictly separated layers, each a top-level package:
 | Engine (scan pipeline, rules, crypto, reputation cache, entitlements) | `crates/` | Rust (no `unsafe` outside FFI crates) | runs inside the service |
 | Platform agents (minifilter, WFP callout, service, tray) | `platform/windows/` (Phase 2–4) | C (driver), Rust (service) | kernel / SYSTEM / user |
 | Clients (desktop UI, browser extension, Android) | `crates/ss-ui` (Phase 3), `apps/` later | Rust/egui (ADR-0010), TypeScript, Kotlin | user |
-| Backend (API, licensing, reputation, signatures CDN, VPN control plane) | `backend/` (Phase 5/9) | Go | server |
+| Backend (API, licensing, reputation, signatures CDN, VPN control plane) | `crates/ss-api`, `backend/` (Phase 5/9) | Rust (ADR-0016; was Go) | server |
 
 Planned crates:
 

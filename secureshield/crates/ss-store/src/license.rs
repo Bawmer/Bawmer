@@ -14,6 +14,10 @@ use ss_core::entitlement::{License, LicenseStatus};
 
 /// Setting key.
 pub const KEY: &str = "license";
+/// When the license server last confirmed [`KEY`] (Unix seconds). Present
+/// only for licenses that came from a verified server token (Phase 9);
+/// without it the local record counts as just verified.
+pub const VERIFIED_KEY: &str = "license.verified_at";
 
 fn encode(s: LicenseStatus) -> String {
     match s {
@@ -57,19 +61,42 @@ impl Store {
             self.set_setting(KEY, &encode(s))?;
             s
         };
-        // No license server yet: the local record counts as just verified.
+        // Account licenses carry the time of the last verified server check
+        // (offline grace runs from there); local records count as just verified.
+        let last_verified_at = self
+            .get_setting(VERIFIED_KEY)?
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or_else(unix_now);
         Ok(License {
             status,
-            last_verified_at: unix_now(),
+            last_verified_at,
         })
     }
 
-    /// Replace the license (administrator).
+    /// Replace the license with a local record (administrator; no account).
     ///
     /// # Errors
     /// SQLite errors.
     pub fn set_license(&self, status: LicenseStatus) -> Result<()> {
+        self.delete_setting(VERIFIED_KEY)?;
         self.set_setting(KEY, &encode(status))
+    }
+
+    /// Store a license confirmed by the server at `verified_at`.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn set_verified_license(&self, status: LicenseStatus, verified_at: u64) -> Result<()> {
+        self.set_setting(KEY, &encode(status))?;
+        self.set_setting(VERIFIED_KEY, &verified_at.to_string())
+    }
+
+    /// Whether the license came from an account (server-verified).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn license_from_account(&self) -> Result<bool> {
+        Ok(self.get_setting(VERIFIED_KEY)?.is_some())
     }
 }
 
@@ -97,6 +124,22 @@ mod tests {
         .unwrap();
         assert_eq!(s.license().unwrap().evaluate(unix_now()).0, Tier::Premium);
         s.set_license(LicenseStatus::Free).unwrap();
+        s.set_verified_license(
+            LicenseStatus::Premium {
+                paid_until: u64::MAX,
+            },
+            7,
+        )
+        .unwrap();
+        assert!(s.license_from_account().unwrap());
+        assert_eq!(s.license().unwrap().last_verified_at, 7);
+        assert_eq!(
+            s.license().unwrap().evaluate(unix_now()).0,
+            Tier::Free,
+            "grace from day 7 is long over"
+        );
+        s.set_license(LicenseStatus::Free).unwrap();
+        assert!(!s.license_from_account().unwrap());
         assert_eq!(s.license().unwrap().evaluate(unix_now()).0, Tier::Free);
     }
 

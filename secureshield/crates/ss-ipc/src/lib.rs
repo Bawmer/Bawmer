@@ -125,6 +125,141 @@ pub enum Request {
         /// Days back (1–400).
         days: u32,
     },
+    /// Account and subscription ([`AccountAction`]).
+    Account {
+        /// What to do.
+        action: AccountAction,
+    },
+}
+
+/// Account actions (handled by the service, which holds the session).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum AccountAction {
+    /// Current state (refreshes devices and plan from the server when signed in).
+    Status,
+    /// Sign in or create an account. The password stays on this device:
+    /// only a derived key goes to the server.
+    SignIn {
+        /// E-mail.
+        email: String,
+        /// Password.
+        password: String,
+        /// Create a new account.
+        #[serde(default)]
+        register: bool,
+        /// Authenticator code.
+        #[serde(default)]
+        totp: Option<String>,
+        /// Sign this device out to make room (device limit).
+        #[serde(default)]
+        replace_device: Option<i64>,
+    },
+    /// Sign out (the device falls back to Free).
+    SignOut,
+    /// Start the 30-day trial.
+    StartTrial,
+    /// Checkout link for `monthly` / `yearly` (completes at once on a demo server).
+    Checkout {
+        /// Plan id.
+        plan: String,
+    },
+    /// Stop (false) or restart (true) renewal.
+    Renewal {
+        /// Renew at period end.
+        renew: bool,
+    },
+    /// Remove a device from the account.
+    RemoveDevice {
+        /// Device id.
+        id: i64,
+    },
+    /// Fetch and verify the license now.
+    Refresh,
+    /// Cloud reputation lookups on/off.
+    Cloud {
+        /// On.
+        on: bool,
+    },
+    /// Anonymous usage statistics on/off (opt-in).
+    Telemetry {
+        /// On.
+        on: bool,
+    },
+}
+
+/// A device on the account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceItem {
+    /// Id.
+    pub id: i64,
+    /// Name.
+    pub name: String,
+    /// `windows`, `linux`, `macos`, …
+    pub platform: String,
+    /// Last seen (`YYYY-MM-DD`).
+    pub last_seen_day: String,
+    /// This device.
+    pub current: bool,
+}
+
+/// A plan in the comparison table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanItem {
+    /// `free`, `monthly`, `yearly`.
+    pub id: String,
+    /// Price in cents.
+    pub price: u32,
+    /// Currency.
+    pub currency: String,
+    /// Devices.
+    pub devices: u32,
+}
+
+/// Account state for the dashboard and `ssctl account status`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent flags on the wire
+pub struct AccountInfo {
+    /// Server URL (`None`: accounts not configured).
+    pub server: Option<String>,
+    /// Signed in.
+    pub signed_in: bool,
+    /// E-mail.
+    pub email: Option<String>,
+    /// `free`, `trial` or `premium` (what the account has).
+    pub plan: String,
+    /// Effective tier now (`free` when expired or grace exhausted).
+    pub tier: String,
+    /// Trial / paid-period end.
+    pub until: Option<i64>,
+    /// Trial can still be started.
+    pub trial_available: bool,
+    /// Subscription renews (`None`: no subscription).
+    pub renews: Option<bool>,
+    /// Payment provider.
+    pub provider: Option<String>,
+    /// Devices.
+    pub devices: Vec<DeviceItem>,
+    /// Device limit of the plan.
+    pub device_limit: u32,
+    /// Two-factor sign-in on.
+    pub totp_enabled: bool,
+    /// Last successful license check.
+    pub last_refresh: Option<i64>,
+    /// Days of offline grace left (shown after 24 h without a check).
+    pub grace_days_left: Option<u32>,
+    /// Banner notice (`verification_required`, `trial_ended`, `subscription_expired`).
+    pub notice: Option<String>,
+    /// Cloud reputation on.
+    pub cloud: bool,
+    /// Telemetry on.
+    pub telemetry: bool,
+    /// Checkout link to open in the browser.
+    pub checkout_url: Option<String>,
+    /// Plans.
+    pub plans: Vec<PlanItem>,
+    /// Error code of the last action (`totp_required`, `device_limit`, …).
+    pub error: Option<String>,
 }
 
 /// Blocked requests of one tracker network.
@@ -178,6 +313,7 @@ impl Request {
                 | Self::TrackerStats { .. }
                 | Self::Update
                 | Self::ScanNow { full: false }
+                | Self::Account { .. }
         )
     }
 }
@@ -609,6 +745,9 @@ pub struct Response {
     /// Payload for [`Request::TrackerStats`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trackers: Option<Vec<TrackerStatItem>>,
+    /// Payload for [`Request::Account`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountInfo>,
 }
 
 /// Web shield verdict.

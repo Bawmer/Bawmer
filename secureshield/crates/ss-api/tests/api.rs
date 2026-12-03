@@ -1076,4 +1076,192 @@ fn reputation_breach_telemetry_sync() {
         .0,
         413
     );
+
+    // Devices unused for 180 days are purged, and their sessions with them.
+    s.app.advance_clock(181 * 86_400);
+    s.rt.block_on(async { ss_api::db::purge(&app).await.unwrap() });
+    let left: i64 = s.rt.block_on(async {
+        app.conn()
+            .await
+            .unwrap()
+            .query_one("SELECT count(*) FROM devices", &[])
+            .await
+            .unwrap()
+            .get(0)
+    });
+    assert_eq!(left, 0);
+    s.app.advance_clock(-181 * 86_400);
+    assert_eq!(s.call("GET", "/v1/me", Some(&tok), None).0, 401);
+}
+
+#[test]
+fn client_round_trip_with_ss_account() {
+    use ss_account::{state, Kdf, LoginOpts};
+    let Some(s) = start("client", |_| {}) else {
+        return;
+    };
+    let (_, pk) = s.call("GET", "/v1/license/key", None, None);
+    let server_key = pk["public_key"].as_str().unwrap().to_owned();
+    let d1 = tempfile::tempdir().unwrap();
+    let d2 = tempfile::tempdir().unwrap();
+    let pc1 = ss_store::Store::open(d1.path().join("db")).unwrap();
+    let pc2 = ss_store::Store::open(d2.path().join("db")).unwrap();
+    let kdf = Kdf::insecure_for_tests();
+    // Without the server's key configured the token is rejected.
+    state::set_server(&pc1, &s.base, &[]).unwrap();
+    let err = state::sign_in(
+        &pc1,
+        true,
+        "ivy@example.com",
+        "correct horse",
+        &LoginOpts::default(),
+        kdf,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("rejected"), "{err}");
+    state::set_server(&pc1, &s.base, std::slice::from_ref(&server_key)).unwrap();
+    let claims = state::refresh_license(&pc1, u64::try_from(s.app.now()).unwrap()).unwrap();
+    assert_eq!(claims.st, "free");
+    assert!(pc1.license_from_account().unwrap());
+    assert_eq!(
+        pc1.license().unwrap().status,
+        ss_core::entitlement::LicenseStatus::Free
+    );
+
+    // Trial through the client; the cached license follows.
+    state::client(&pc1).unwrap().start_trial().unwrap();
+    let c = state::refresh_license(&pc1, u64::try_from(s.app.now()).unwrap()).unwrap();
+    assert_eq!(c.st, "trial");
+    let lic = pc1.license().unwrap();
+    assert_eq!(
+        lic.evaluate(u64::try_from(s.app.now()).unwrap()).0,
+        ss_core::entitlement::Tier::Trial
+    );
+
+    // Second PC: wrong password, then sign in (trial allows 10 devices).
+    state::set_server(&pc2, &s.base, std::slice::from_ref(&server_key)).unwrap();
+    let e = state::sign_in(
+        &pc2,
+        false,
+        "ivy@example.com",
+        "wrong",
+        &LoginOpts::default(),
+        kdf,
+    )
+    .unwrap_err();
+    assert_eq!(e.code(), Some("invalid_credentials"));
+    state::sign_in(
+        &pc2,
+        false,
+        "IVY@example.com",
+        "correct horse",
+        &LoginOpts::default(),
+        kdf,
+    )
+    .unwrap();
+
+    // E2E sync: settings and exclusions travel encrypted; merges on conflict.
+    pc1.set_setting("web.config", "{\"block_ads\":true}")
+        .unwrap();
+    assert_eq!(
+        state::sync_push(&pc1, "settings", &state::settings_doc(&pc1).unwrap()).unwrap(),
+        1
+    );
+    let doc = state::sync_pull(&pc2, "settings").unwrap().unwrap();
+    state::apply_settings(&pc2, &doc).unwrap();
+    assert_eq!(
+        pc2.get_setting("web.config").unwrap().as_deref(),
+        Some("{\"block_ads\":true}")
+    );
+    pc1.add_exclusion(ss_store::ExclusionKind::Path, "/srv/a", "t")
+        .unwrap();
+    pc2.add_exclusion(ss_store::ExclusionKind::Path, "/srv/b", "t")
+        .unwrap();
+    state::sync_merge(
+        &pc1,
+        "exclusions",
+        &state::exclusions_doc(&pc1).unwrap(),
+        state::merge_exclusions,
+    )
+    .unwrap();
+    // pc2 has never seen the document: its push conflicts, the merge recovers.
+    let merged = state::sync_merge(
+        &pc2,
+        "exclusions",
+        &state::exclusions_doc(&pc2).unwrap(),
+        state::merge_exclusions,
+    )
+    .unwrap();
+    assert_eq!(merged["exclusions"].as_array().unwrap().len(), 2);
+    let back = state::sync_pull(&pc1, "exclusions").unwrap().unwrap();
+    assert_eq!(state::apply_exclusions(&pc1, &back).unwrap(), 1);
+    // The server only ever saw ciphertext.
+    let app = s.app.clone();
+    let raw: Vec<u8> = s.rt.block_on(async move {
+        app.conn()
+            .await
+            .unwrap()
+            .query_one(
+                "SELECT ciphertext FROM sync_docs WHERE kind = 'settings'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    });
+    assert!(!String::from_utf8_lossy(&raw).contains("block_ads"));
+
+    // Cloud reputation through the client.
+    assert_eq!(
+        state::anonymous(&pc1)
+            .unwrap()
+            .reputation(&["00".repeat(32)])
+            .unwrap(),
+        Vec::new()
+    );
+    state::anonymous(&pc1)
+        .unwrap()
+        .telemetry(
+            &"cd".repeat(16),
+            &jiff::Timestamp::from_second(s.app.now())
+                .unwrap()
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .date()
+                .to_string(),
+            &[json!({"event":"app_start","props":{}})],
+        )
+        .unwrap();
+
+    // pc1 removes pc2; pc2's next refresh signs it out and drops to Free.
+    let dev2 = state::session(&pc2).unwrap().device_id;
+    state::client(&pc1).unwrap().remove_device(dev2).unwrap();
+    let e = state::refresh_license(&pc2, u64::try_from(s.app.now()).unwrap()).unwrap_err();
+    assert!(e.to_string().contains("signed out"), "{e}");
+    assert!(state::session(&pc2).is_none());
+    assert!(!pc2.license_from_account().unwrap());
+    // Signing in again re-uses the remembered device only while it exists.
+    state::sign_out(&pc1).unwrap();
+    assert!(state::session(&pc1).is_none());
+    state::sign_in(
+        &pc1,
+        false,
+        "ivy@example.com",
+        "correct horse",
+        &LoginOpts::default(),
+        kdf,
+    )
+    .unwrap();
+    assert_eq!(
+        s.call(
+            "GET",
+            "/v1/me",
+            Some(&state::session(&pc1).unwrap().token),
+            None
+        )
+        .1["devices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }

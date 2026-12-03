@@ -6,6 +6,7 @@ use crate::model::{self, Issue, State, TileState};
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
+mod account_page;
 mod identity_page;
 mod perf_page;
 mod vpn_page;
@@ -38,6 +39,8 @@ pub enum Page {
     SecureBrowser,
     /// Quarantine.
     Quarantine,
+    /// Account, plan and devices.
+    Account,
     /// Scan history.
     History,
     /// Settings.
@@ -84,6 +87,7 @@ pub struct App {
     vf: identity_page::VaultForm,
     /// Performance and Secure Browser pages.
     pf: perf_page::PerfForm,
+    af: account_page::AccountForm,
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
 }
@@ -134,6 +138,7 @@ impl App {
             identity,
             vf: identity_page::VaultForm::default(),
             pf: perf_page::PerfForm::default(),
+            af: account_page::AccountForm::default(),
             #[cfg(windows)]
             tray,
         }
@@ -278,6 +283,7 @@ impl App {
             (Page::SecureBrowser, "nav.secure_browser"),
             (Page::Quarantine, "nav.quarantine"),
             (Page::History, "nav.history"),
+            (Page::Account, "nav.account"),
             (Page::Settings, "nav.settings"),
         ] {
             let selected = self.page == page;
@@ -1165,6 +1171,7 @@ impl eframe::App for App {
                             Page::SecureBrowser => self.secure_browser(ui, p, &snap),
                             Page::Quarantine => self.quarantine(ui, p, &snap),
                             Page::History => self.history(ui, p, &snap),
+                            Page::Account => self.account(ui, p),
                             Page::Settings => self.settings(ui, p, &snap),
                         }
                     });

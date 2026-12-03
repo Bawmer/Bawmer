@@ -151,6 +151,11 @@ pub(crate) fn finish(r: &Response) -> ExitCode {
     }
 }
 
+/// Tell a running service that the license changed.
+pub(crate) fn notify_license(data_dir: &Path) {
+    notify(data_dir);
+}
+
 /// Tell a running service about changed settings; silent if none runs.
 fn notify(data_dir: &Path) {
     match ss_ipc::call(&endpoint(data_dir), &Request::VpnReload) {

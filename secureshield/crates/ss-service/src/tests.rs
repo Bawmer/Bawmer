@@ -847,3 +847,144 @@ fn breach_lookups_and_password_ranges() {
     );
     h.shutdown();
 }
+
+/// Minimal stand-in for the account server: answers a few routes and
+/// records request paths.
+fn fake_account_server(bad_sha: String) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log2 = log.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            if r.read_line(&mut line).is_err() {
+                continue;
+            }
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+            let mut len = 0;
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                    break;
+                }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; len];
+            let _ = r.read_exact(&mut body);
+            log2.lock().unwrap().push(path.clone());
+            let (code, json) = match path.as_str() {
+                "/v1/reputation" => {
+                    let hit = String::from_utf8_lossy(&body).contains(&bad_sha);
+                    let results = if hit {
+                        format!("[{{\"sha256\":\"{bad_sha}\",\"level\":\"malicious\",\"name\":\"Cloud.Fake\"}}]")
+                    } else {
+                        "[]".into()
+                    };
+                    (200, format!("{{\"results\":{results},\"checked\":1}}"))
+                }
+                "/v1/plans" => (200, r#"{"currency":"EUR","plans":[{"id":"free","price":0,"devices":1},{"id":"yearly","price":5999,"devices":10}]}"#.into()),
+                "/v1/sessions" => (401, r#"{"error":"totp_required","message":"enter the code from your authenticator app"}"#.into()),
+                _ => (404, r#"{"error":"not_found","message":"not found"}"#.into()),
+            };
+            let mut s = s;
+            let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}", json.len());
+        }
+    });
+    (base, log)
+}
+
+#[test]
+fn account_actions_and_cloud_reputation() {
+    use sha2::Digest;
+    use ss_ipc::AccountAction;
+    let (fx, mut cfg) = fixture("acct");
+    cfg.account_kdf = ss_account::Kdf::insecure_for_tests();
+    let content = b"looks harmless, known bad in the cloud".to_vec();
+    let sha = hex::encode(sha2::Sha256::digest(&content));
+    let (base, log) = fake_account_server(sha);
+    let h = service::start(&cfg).unwrap();
+    let acct = |a: AccountAction| {
+        ss_ipc::call(h.user_endpoint(), &Request::Account { action: a }).unwrap()
+    };
+
+    // Not configured: status works, sign-in explains.
+    let r = acct(AccountAction::Status);
+    let info = r.account.unwrap();
+    assert!(r.ok && info.server.is_none() && !info.signed_in);
+    assert!(info.cloud && !info.telemetry);
+    let r = acct(AccountAction::SignIn {
+        email: "a@b.de".into(),
+        password: "pw".into(),
+        register: false,
+        totp: None,
+        replace_device: None,
+    });
+    assert!(!r.ok && r.message.unwrap().contains("no account server"));
+
+    // Configured: plans load, server error codes come through.
+    let st = ss_store::Store::open(fx.data.join("secureshield.db")).unwrap();
+    ss_account::state::set_server(&st, &base, &[]).unwrap();
+    let r = acct(AccountAction::SignIn {
+        email: "a@b.de".into(),
+        password: "pw".into(),
+        register: false,
+        totp: None,
+        replace_device: None,
+    });
+    assert_eq!(r.account.unwrap().error.as_deref(), Some("totp_required"));
+    let info = acct(AccountAction::Status).account.unwrap();
+    assert_eq!(info.server.as_deref(), Some(base.as_str()));
+    assert_eq!(info.plans.len(), 2);
+    assert!(
+        acct(AccountAction::Telemetry { on: true })
+            .account
+            .unwrap()
+            .telemetry
+    );
+    assert!(!acct(AccountAction::StartTrial).ok, "not signed in");
+
+    // Cloud layer: the account thread pointed the scanners at the server.
+    assert!(wait_until(Duration::from_secs(5), || !h
+        .shared()
+        .status()
+        .realtime
+        .watched
+        .is_empty()));
+    let bad = fx.watched.join("cloud.bin");
+    std::fs::write(&bad, &content).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(15), || !bad.exists()),
+        "cloud hit not quarantined"
+    );
+    assert!(log.lock().unwrap().iter().any(|p| p == "/v1/reputation"));
+    // Switched off: no more lookups.
+    assert!(
+        !acct(AccountAction::Cloud { on: false })
+            .account
+            .unwrap()
+            .cloud
+    );
+    let n = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|p| *p == "/v1/reputation")
+        .count();
+    std::fs::write(fx.watched.join("other.bin"), b"something else").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|p| *p == "/v1/reputation")
+            .count(),
+        n
+    );
+    assert!(acct(AccountAction::SignOut).ok);
+    h.shutdown();
+}

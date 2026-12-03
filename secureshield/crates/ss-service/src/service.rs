@@ -65,6 +65,8 @@ pub struct Config {
     pub web: bool,
     /// Local DNS filter.
     pub dns: crate::web::DnsConfig,
+    /// Password key derivation cost for account sign-in.
+    pub account_kdf: ss_account::Kdf,
 }
 
 impl Config {
@@ -89,6 +91,7 @@ impl Config {
                 upstreams: None,
                 apply_os: cfg!(windows),
             },
+            account_kdf: ss_account::Kdf::default(),
         }
     }
 }
@@ -240,6 +243,7 @@ struct Cmds {
     vpn: mpsc::Sender<crate::vpn::VpnCmd>,
     web: mpsc::Sender<crate::web::WebCmd>,
     web_events: mpsc::SyncSender<ss_store::WebEventRow>,
+    account: mpsc::Sender<crate::account::AccountCmd>,
 }
 
 enum MaintCmd {
@@ -305,10 +309,15 @@ impl Handle {
 #[allow(clippy::too_many_lines)] // linear thread start-up; splitting it hides the order
 pub fn start(cfg: &Config) -> Result<Handle, String> {
     check_data_dir(&cfg.data_dir)?;
-    let rt_agent =
+    let mut rt_agent =
         Agent::open(&cfg.data_dir, Limits::default()).map_err(|e| format!("open agent: {e}"))?;
-    let maint_agent =
+    let mut maint_agent =
         Agent::open(&cfg.data_dir, Limits::default()).map_err(|e| format!("open agent: {e}"))?;
+    // Cloud reputation (layer 5): one client for both scanning agents; the
+    // account thread points it at the configured server.
+    let cloud = Arc::new(crate::account::Cloud::default());
+    rt_agent.set_cloud(Some(cloud.clone()));
+    maint_agent.set_cloud(Some(cloud.clone()));
     let behavior_agent =
         Agent::open(&cfg.data_dir, Limits::default()).map_err(|e| format!("open agent: {e}"))?;
     let endpoint = Endpoint::for_data_dir(&cfg.data_dir, &cfg.instance);
@@ -323,6 +332,7 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
     let (vpn_tx, vpn_rx) = mpsc::channel::<crate::vpn::VpnCmd>();
     let (web_tx, web_rx) = mpsc::channel::<crate::web::WebCmd>();
     let (ev_tx, ev_rx) = mpsc::sync_channel::<ss_store::WebEventRow>(1024);
+    let (acct_tx, acct_rx) = mpsc::channel::<crate::account::AccountCmd>();
 
     if rt_agent.engine().is_none() {
         log::warn(
@@ -396,11 +406,20 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
     }
     {
         let shared = shared.clone();
+        let db = db_path.clone();
+        let kdf = cfg.account_kdf;
+        threads.push(spawn("account", move || {
+            crate::account::account_thread(&db, kdf, &acct_rx, &shared, &cloud);
+        }));
+    }
+    {
+        let shared = shared.clone();
         let cmds = Cmds {
             maint: cmd_tx.clone(),
             vpn: vpn_tx.clone(),
             web: web_tx.clone(),
             web_events: ev_tx.clone(),
+            account: acct_tx.clone(),
         };
         let db = db_path.clone();
         threads.push(spawn("ipc", move || {
@@ -414,6 +433,7 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
             vpn: vpn_tx,
             web: web_tx,
             web_events: ev_tx,
+            account: acct_tx,
         };
         threads.push(spawn("ipc-user", move || {
             ipc_loop(user_server, true, &db_path, &cmds, &shared);
@@ -808,6 +828,25 @@ fn web_call(
         .unwrap_or_else(|_| Response::err("the web shield did not answer in time"))
 }
 
+fn account_call(action: &ss_ipc::AccountAction, cmds: &Cmds) -> Response {
+    let (reply, rx) = mpsc::channel();
+    if cmds
+        .account
+        .send(crate::account::AccountCmd::Call(action.clone(), reply))
+        .is_err()
+    {
+        return Response::err("accounts are not available");
+    }
+    let r = rx
+        .recv_timeout(Duration::from_secs(28))
+        .unwrap_or_else(|_| Response::err("the account server did not answer in time"));
+    // Tier may have changed: let the VPN thread (and through it the shared
+    // license info) pick it up.
+    let (vr, _vrx) = mpsc::channel();
+    let _ = cmds.vpn.send(crate::vpn::VpnCmd::Reload(vr));
+    r
+}
+
 fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
     use crate::vpn::VpnCmd;
     use crate::web::WebCmd;
@@ -834,6 +873,7 @@ fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
         Request::WebReload => return web_call(&cmds.web, WebCmd::Reload),
         Request::BreachCheck { keys } => return crate::breach::check(shared, keys),
         Request::PwnedRange { prefix } => return crate::breach::pwned_range(shared, prefix),
+        Request::Account { action } => return account_call(action, cmds),
         _ => {}
     }
     match *req {
@@ -863,7 +903,8 @@ fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
         | Request::EmailScan { .. }
         | Request::WebReload
         | Request::BreachCheck { .. }
-        | Request::PwnedRange { .. } => Response::err("internal: request not routed"),
+        | Request::PwnedRange { .. }
+        | Request::Account { .. } => Response::err("internal: request not routed"),
         Request::Pause { minutes } => {
             if !(1..=1440).contains(&minutes) {
                 return Response::err("minutes must be between 1 and 1440");

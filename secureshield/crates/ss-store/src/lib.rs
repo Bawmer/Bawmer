@@ -970,6 +970,16 @@ impl Store {
         Ok(())
     }
 
+    /// Remove a setting (no error if missing).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn delete_setting(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM setting WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     // ---- schedules ---------------------------------------------------------
 
     /// Add a schedule; returns its id.

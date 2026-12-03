@@ -3,7 +3,7 @@
 //! ```text
 //! secureshield                     open the dashboard
 //! secureshield --minimized         start in the tray (autostart at sign-in)
-//! secureshield --page quarantine   open on a page (dashboard|protection|shield|firewall|vpn|web|passwords|breach|privacy|quarantine|history|settings)
+//! secureshield --page quarantine   open on a page (dashboard|protection|shield|firewall|vpn|web|passwords|breach|privacy|performance|browser|quarantine|history|account|settings)
 //! secureshield --theme light|dark --lang en|de
 //! secureshield --self-test FILE    headless: query the service over the user channel, write
 //!                                  the status JSON to FILE, exit 0 if reachable (CI)
@@ -62,6 +62,7 @@ fn main() -> ExitCode {
         Some("browser" | "secure-browser") => app::Page::SecureBrowser,
         Some("quarantine") => app::Page::Quarantine,
         Some("history") => app::Page::History,
+        Some("account") => app::Page::Account,
         Some("settings") => app::Page::Settings,
         _ => app::Page::Dashboard,
     };

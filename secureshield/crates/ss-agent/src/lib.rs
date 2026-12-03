@@ -215,6 +215,19 @@ impl Layout {
     }
 }
 
+/// Cloud hash reputation (the service implements it over `ss-account`;
+/// master spec §3.1 layer 5). Called only for files the local layers did
+/// not flag, in batches of at most [`CLOUD_BATCH`] hashes.
+pub trait CloudLookup: Send + Sync {
+    /// Known hashes among `hashes` (hex SHA-256): `(sha256, level, name)`.
+    /// Offline, timeouts and errors return an empty list (fail open: the
+    /// local verdict stands).
+    fn lookup(&self, hashes: &[String]) -> Vec<(String, ThreatLevel, String)>;
+}
+
+/// Most hashes per cloud request.
+pub const CLOUD_BATCH: usize = 500;
+
 /// The agent.
 pub struct Agent {
     layout: Layout,
@@ -223,6 +236,45 @@ pub struct Agent {
     vault: Vault,
     engine: Option<Engine>,
     limits: Limits,
+    cloud: Option<std::sync::Arc<dyn CloudLookup>>,
+}
+
+/// Raise the verdicts of `outs` with cloud results (suspicious or worse only).
+fn apply_cloud(cloud: &dyn CloudLookup, outs: &mut [&mut ScanOutcome]) {
+    let want: Vec<String> = outs
+        .iter()
+        .filter(|o| !o.is_threat())
+        .map(|o| o.sha256_hex())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if want.is_empty() {
+        return;
+    }
+    let mut hits = std::collections::HashMap::new();
+    for chunk in want.chunks(CLOUD_BATCH) {
+        for (sha, level, name) in cloud.lookup(chunk) {
+            if level >= ThreatLevel::Suspicious {
+                hits.insert(sha.to_ascii_lowercase(), (level, name));
+            }
+        }
+    }
+    for o in outs.iter_mut() {
+        if let Some((level, name)) = hits.get(&o.sha256_hex()) {
+            let v = Verdict::new(
+                *level,
+                ss_core::verdict::DetectionLayer::CloudReputation,
+                Some(name),
+                95,
+            );
+            o.findings.push(ss_engine::Finding {
+                verdict: v.clone(),
+                inner_path: None,
+                details: vec!["cloud reputation".into()],
+            });
+            o.verdict = o.verdict.clone().combine(v);
+        }
+    }
 }
 
 impl std::fmt::Debug for Agent {
@@ -410,7 +462,13 @@ impl Agent {
             vault,
             engine,
             limits,
+            cloud: None,
         })
+    }
+
+    /// Enable (or with `None` disable) the cloud reputation layer.
+    pub fn set_cloud(&mut self, cloud: Option<std::sync::Arc<dyn CloudLookup>>) {
+        self.cloud = cloud;
     }
 
     /// On-disk layout.
@@ -616,7 +674,7 @@ impl Agent {
         }
 
         // Layers 2–4: engine, in parallel.
-        let results: Vec<(Job, std::io::Result<ScanOutcome>)> = pool.install(|| {
+        let mut results: Vec<(Job, std::io::Result<ScanOutcome>)> = pool.install(|| {
             todo.into_par_iter()
                 .map_init(
                     || engine.scanner(),
@@ -627,6 +685,15 @@ impl Agent {
                 )
                 .collect()
         });
+
+        // Layer 5: cloud reputation for what the local layers let through.
+        if let Some(cloud) = self.cloud.as_deref() {
+            let mut pending: Vec<&mut ScanOutcome> = results
+                .iter_mut()
+                .filter_map(|(_, r)| r.as_mut().ok())
+                .collect();
+            apply_cloud(cloud, &mut pending);
+        }
 
         let mut cache_rows = Vec::new();
         for (job, res) in results {
@@ -774,7 +841,10 @@ impl Agent {
                 }
             }
         }
-        let out = scan_secure(&mut engine.scanner(), path)?;
+        let mut out = scan_secure(&mut engine.scanner(), path)?;
+        if let Some(cloud) = self.cloud.as_deref() {
+            apply_cloud(cloud, &mut [&mut out]);
+        }
         let sha = out.sha256_hex();
         if out.is_threat() && !excl.hashes.contains(&sha) {
             return self.handle_threat(path, &out, policy, None).map(Some);

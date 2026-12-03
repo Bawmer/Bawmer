@@ -481,3 +481,74 @@ fn realtime_roots_exist() {
         assert!(r.is_dir());
     }
 }
+
+struct FakeCloud {
+    bad: String,
+    calls: std::sync::Mutex<Vec<usize>>,
+}
+
+impl CloudLookup for FakeCloud {
+    fn lookup(&self, hashes: &[String]) -> Vec<(String, ThreatLevel, String)> {
+        self.calls.lock().unwrap().push(hashes.len());
+        hashes
+            .iter()
+            .filter(|h| **h == self.bad)
+            .map(|h| (h.clone(), ThreatLevel::Malicious, "Cloud.Test".into()))
+            .chain(std::iter::once((
+                "00".repeat(32),
+                ThreatLevel::Clean,
+                "ignored".into(),
+            )))
+            .collect()
+    }
+}
+
+#[test]
+fn cloud_layer_flags_files_the_local_layers_pass() {
+    use sha2::Digest;
+    let f = fixture();
+    let mut a = agent(&f);
+    let bad = f.files.join("cloudbad.bin");
+    fs::write(&bad, b"harmless-looking but known bad in the cloud").unwrap();
+    fs::write(f.files.join("ok.txt"), b"fine").unwrap();
+    let sha = hex::encode(sha2::Sha256::digest(fs::read(&bad).unwrap()));
+    let cloud = std::sync::Arc::new(FakeCloud {
+        bad: sha,
+        calls: std::sync::Mutex::default(),
+    });
+    let opts = ScanOptions {
+        policy: ActionPolicy::ReportOnly,
+        use_cache: false,
+        ..ScanOptions::default()
+    };
+    assert!(
+        scan(&mut a, &f.files, &opts).threats.is_empty(),
+        "no cloud: nothing found"
+    );
+    a.set_cloud(Some(cloud.clone()));
+    let r = scan(&mut a, &f.files, &opts);
+    assert_eq!(r.threats.len(), 1);
+    assert_eq!(
+        r.threats[0].verdict.layer,
+        ss_core::verdict::DetectionLayer::CloudReputation
+    );
+    assert_eq!(r.threats[0].verdict.name.as_deref(), Some("Cloud.Test"));
+    assert_eq!(
+        cloud.calls.lock().unwrap().as_slice(),
+        [2],
+        "one batched call"
+    );
+    let hit = a
+        .scan_file_realtime(&bad, ActionPolicy::ReportOnly)
+        .unwrap();
+    assert!(hit.is_some());
+    assert!(a
+        .scan_file_realtime(&f.files.join("ok.txt"), ActionPolicy::ReportOnly)
+        .unwrap()
+        .is_none());
+    a.set_cloud(None);
+    assert!(a
+        .scan_file_realtime(&bad, ActionPolicy::ReportOnly)
+        .unwrap()
+        .is_none());
+}

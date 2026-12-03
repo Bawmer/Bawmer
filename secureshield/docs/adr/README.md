@@ -16,3 +16,4 @@
 | [0013](0013-web-email-shield.md) | Web/e-mail shield and browser extension without TLS interception | Accepted |
 | [0014](0014-identity-privacy.md) | Password vault, breach monitor and privacy dashboard (local-first) | Accepted |
 | [0015](0015-performance-secure-browser.md) | Performance tools, data shredders, Secure Browser and Bank Mode | Accepted |
+| [0016](0016-account-backend.md) | Account backend (Rust), signed licenses, billing webhooks, cloud reputation, telemetry, E2E sync | Accepted |

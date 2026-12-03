@@ -1,0 +1,72 @@
+# SecureShield backend: API + Postgres + Caddy (TLS, signature CDN). ADR-0016.
+#
+#   cd backend && cp .env.example .env   # edit secrets
+#   docker compose up --build -d
+#   docker compose logs keygen           # public key to pin in the client
+#
+# Clients: ssctl account server https://<SS_DOMAIN>
+#
+# The license seed is created once in the `keys` volume and never
+# overwritten. Back it up: losing it invalidates every issued license token
+# (clients re-verify within 14 days, so a new key needs a client release).
+services:
+  postgres:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ss
+      POSTGRES_PASSWORD: ${SS_DB_PASSWORD:?set SS_DB_PASSWORD in .env}
+      POSTGRES_DB: ss
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ss"]
+      interval: 5s
+      retries: 20
+
+  keygen:
+    build:
+      context: ..
+      dockerfile: backend/api/Dockerfile
+    image: secureshield/ss-api:dev
+    command: ["keygen", "/keys/license.seed"]
+    volumes: ["keys:/keys"]
+
+  api:
+    image: secureshield/ss-api:dev
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      keygen: { condition: service_completed_successfully }
+    environment:
+      SS_API_DATABASE_URL: postgres://ss:${SS_DB_PASSWORD}@postgres/ss
+      SS_API_LISTEN: 0.0.0.0:8080
+      SS_API_LICENSE_SEED_FILE: /keys/license.seed
+      SS_API_TRUST_PROXY: "1"
+      SS_API_MOCK_BILLING: ${SS_API_MOCK_BILLING:-0}
+      SS_API_PADDLE_WEBHOOK_SECRET: ${SS_API_PADDLE_WEBHOOK_SECRET:-}
+      SS_API_PADDLE_API_KEY: ${SS_API_PADDLE_API_KEY:-}
+      SS_API_PADDLE_CHECKOUT_URL: ${SS_API_PADDLE_CHECKOUT_URL:-}
+      SS_API_STRIPE_WEBHOOK_SECRET: ${SS_API_STRIPE_WEBHOOK_SECRET:-}
+      SS_API_STRIPE_API_KEY: ${SS_API_STRIPE_API_KEY:-}
+      SS_API_STRIPE_LINK_MONTHLY: ${SS_API_STRIPE_LINK_MONTHLY:-}
+      SS_API_STRIPE_LINK_YEARLY: ${SS_API_STRIPE_LINK_YEARLY:-}
+    volumes: ["keys:/keys:ro"]
+    # Not published: only Caddy reaches it.
+    expose: ["8080"]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [api]
+    environment:
+      SS_DOMAIN: ${SS_DOMAIN:-localhost}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${SS_SIG_DIR:-../dist/sig}:/srv/sig:ro
+      - caddy_data:/data
+
+volumes:
+  pgdata:
+  keys:
+  caddy_data:

@@ -53,6 +53,29 @@ jobs:
             secureshield/target/release/ssctl.exe
           if-no-files-found: ignore
 
+  # Account backend against a real PostgreSQL (the Windows leg of `test`
+  # skips these: no service containers there).
+  api-postgres:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: ss, POSTGRES_PASSWORD: ss, POSTGRES_DB: ss_test }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ss" --health-interval 5s --health-retries 20
+    env:
+      SS_TEST_DATABASE_URL: postgres://ss:ss@127.0.0.1:5432/ss_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: secureshield }
+      - run: cargo test --locked -p ss-api -p ss-account
+      - name: Compose file is valid
+        working-directory: secureshield/backend
+        run: SS_DB_PASSWORD=x docker compose config -q
+
   supply-chain:
     runs-on: ubuntu-24.04
     steps:
@@ -70,6 +93,15 @@ jobs:
 
   coverage:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: ss, POSTGRES_PASSWORD: ss, POSTGRES_DB: ss_test }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ss" --health-interval 5s --health-retries 20
+    env:
+      SS_TEST_DATABASE_URL: postgres://ss:ss@127.0.0.1:5432/ss_test
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

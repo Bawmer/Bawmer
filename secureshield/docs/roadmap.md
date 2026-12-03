@@ -12,7 +12,7 @@
 | 6 | Web shield (signed category lists, heuristics, DNS filter for every app), e-mail shield (attachments, links, headers, quarantine, Thunderbird add-in), browser extension for Chrome/Edge/Firefox (ADR-0013; HTTPS interception, mail proxy and Outlook add-in deferred) | ✅ done — awaiting sign-off |
 | 7 | Password vault (AES-256-GCM + Argon2id, agent, autofill, TOTP, health, imports), breach monitor (local salted-key index, guidance, monthly report), privacy dashboard (camera/mic use and alerts, app permissions, tracker networks) (ADR-0014; sync and hosted breach feed in Phase 9) | ✅ done — awaiting sign-off |
 | 8 | Junk cleaner, startup manager (Task Manager-compatible), large/duplicate finder, resource monitor, Boost (working-set trim, no registry cleaning), Do-Not-Disturb, file and browser-data shredders, Secure Browser (hardened isolated Chromium profile) and Bank Mode (ephemeral profile, clipboard protection) (ADR-0015) | ✅ done — awaiting sign-off |
-| 9 | Account backend, licensing, Paddle/Stripe hooks, cloud reputation, telemetry | |
+| 9 | Account backend in Rust (`ss-api`: zero-knowledge sign-in, TOTP, devices, sliding sessions), Ed25519-signed license tokens with 14-day offline grace, 30-day trial, Paddle/Stripe checkout and verified webhooks, cloud hash reputation (bloom filter) as fifth scan layer, k-anonymity breach lookups, opt-in telemetry, E2E-encrypted sync, docker compose with Caddy/TLS and signature CDN (ADR-0016; OAuth, mail verification and Redis deferred) | ✅ done — awaiting sign-off |
 | 10 | Android app core | |
 | 11 | macOS + iOS ports | |
 | 12 | Hardening, benchmarks, legal docs, release checklist | |

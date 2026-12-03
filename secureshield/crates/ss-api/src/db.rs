@@ -81,6 +81,13 @@ pub async fn purge(app: &App) -> ApiResult<u64> {
             &[&now],
         )
         .await?;
+    // Devices unused for 180 days (their sessions go with them).
+    n += c
+        .execute(
+            "DELETE FROM devices WHERE last_seen_day < (to_timestamp($1::bigint) AT TIME ZONE 'UTC')::date - 180",
+            &[&now],
+        )
+        .await?;
     n += c
         .execute(
             "DELETE FROM audit_log WHERE ts < $1",

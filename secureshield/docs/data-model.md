@@ -30,21 +30,25 @@ end-to-end encrypted; server cannot read) · **Opt-in** (only with telemetry con
 | **AuditLog** | id, ts, actor (user/service/policy), action, target | 1 year | No |
 | **License (cache)** | status, paid_until / started_at, last_verified_at, signed_token | until replaced | — (comes from server) |
 
-## Server (backend, PostgreSQL)
+## Server (backend, PostgreSQL — `crates/ss-api/migrations`, ADR-0016)
 
-| Entity | Key fields | Retention |
+| Table | Key fields | Retention |
 |---|---|---|
-| **User** | id, email (unique), password_hash (Argon2id), totp_secret_enc, created_at, locale | account lifetime; delete within 30 days of request |
-| **Device** | id, user_id, platform, name, public_key, last_seen_day (date, not timestamp) | until removed; 180 days inactivity → purge |
-| **Subscription** | id, user_id, provider (paddle/stripe), provider_ref, status, tier, paid_until, trial_started_at | account lifetime + 10 years for invoices (German HGB/AO) |
-| **VpnLocation** | id, country, city, flags (streaming/p2p), gateway_pool | static |
-| **VpnAccountKey** | device_id, wg_public_key, issued_at, expires_at (≤24 h) | deleted on expiry |
-| **VpnUsage** | device_id, month, bytes_total | 2 months (Free quota only) |
-| **BreachSubscription** | id, user_id, address key (same salted SHA-256 as the bundle), verified_at — Phase 9; in the MVP the watch list stays on the device | until removed |
-| **BreachRecord** | id, source_name, breach_date, exposed_fields[], address keys `sha256("ss-breach-v1\|" + normalised address)`; shipped to clients in the signed bundle (`BundleBody.breaches`) | per source licence |
-| **ReputationHash** | sha256, level, first_seen, last_seen, source | indefinite (no personal data) |
-| **SignatureBundle** | version, url, sha256, signature, published_at | indefinite |
-| **TelemetryEvent** | random install_id (rotated monthly), event, props_json, day | 90 days, opt-in only |
+| **users** | id, email (normalised, unique), auth_hash (Argon2id of the client-derived auth key — never the password), totp_secret / totp_pending (base32), totp_last_step, locale, created_at, trial_started_at | until the user deletes the account (`DELETE /v1/me`, immediate; refused while a paid subscription renews) |
+| **devices** | id, user_id, name, platform, created_at, last_seen_day (a date, never a timestamp) | until removed; purged after 180 days without use |
+| **sessions** | token_hash (SHA-256 of the bearer token), user_id, device_id, created_at, expires_at | 30 days, sliding; purged on expiry, logout, password change (others) or device removal |
+| **subscriptions** | user_id, provider (paddle/stripe/mock), provider_subscription, provider_customer, status, paid_until, cancel_at_period_end, updated_at | account lifetime (invoices stay with the merchant of record, Paddle/Stripe) |
+| **webhook_events** | provider, event_id (replay guard), received_at | 30 days |
+| **reputation_hashes** | sha256, level (clean/suspicious/malicious), name, source, updated_at | indefinite (no personal data) |
+| **breach_records** | id, data (source name, date, exposed fields, guidance) | per source licence |
+| **breach_keys** | key = `sha256("ss-breach-v1\|" + normalised address)`, breach_id; served only by 20-bit range (k-anonymity) | per source licence |
+| **telemetry_queue → telemetry_events** | random install_id (rotated monthly), event (allowlist), props (validated), day | queue drained continuously; events 90 days; opt-in only, no IP stored |
+| **sync_docs** | user_id, kind (settings / exclusions / breach_emails), version, ciphertext (AES-256-GCM under a key the server never sees), updated_at | until replaced or the account is deleted |
+| **audit_log** | ts, user_id (NULL after account deletion), action, detail | 1 year |
+
+Not yet built (later phases): **VpnLocation / VpnAccountKey / VpnUsage** (hosted VPN control
+plane: keys ≤ 24 h, monthly byte counts for the Free quota only, kept 2 months) and
+**SignatureBundle** metadata (bundles are static files on the CDN today).
 
 ## Never collected
 Browsing history, DNS queries, VPN source IPs, VPN connection timestamps, traffic contents,

@@ -34,6 +34,9 @@ ureq.workspace = true
 
 [dev-dependencies]
 ureq.workspace = true
+ss-account.workspace = true
+ss-store.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

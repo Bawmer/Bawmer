@@ -4,6 +4,7 @@
 //! Data directory: `--data-dir`, else `SS_DATA_DIR`, else
 //! `%ProgramData%\SecureShield` (Windows) / `$XDG_DATA_HOME/secureshield`.
 
+mod account;
 mod breach;
 mod clean;
 mod privacy;
@@ -99,6 +100,9 @@ enum Cmd {
     /// Local license (Free / Trial / Premium).
     #[command(subcommand)]
     License(vpn::LicenseCmd),
+    /// Account: sign in, trial, upgrade, devices, two-step sign-in, sync.
+    #[command(subcommand)]
+    Account(account::AccountCmd),
     /// Web shield: check addresses, categories, allow/block lists, DNS filter.
     #[command(subcommand)]
     Web(web::WebCmd),
@@ -399,6 +403,10 @@ fn run(cmd: Cmd, data_dir: &Path) -> CmdResult {
         Cmd::License(c) => {
             open(data_dir)?;
             vpn::license(data_dir, &c)
+        }
+        Cmd::Account(c) => {
+            open(data_dir)?;
+            account::account(data_dir, c)
         }
         Cmd::Web(c) => {
             if !matches!(

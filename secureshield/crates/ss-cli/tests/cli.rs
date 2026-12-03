@@ -486,3 +486,44 @@ fn clean_and_browser_workflow() {
         Some(2)
     );
 }
+
+#[test]
+fn account_commands_without_a_server() {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+    let out = ok(&ssctl(&data, &["account", "status"]));
+    assert!(
+        out.contains("not signed in") && out.contains("cloud     on"),
+        "{out}"
+    );
+    let o = ssctl(&data, &["account", "server", "http://example.com"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("https://"));
+    let o = ssctl(
+        &data,
+        &[
+            "account",
+            "server",
+            "https://api.example.com",
+            "--license-key",
+            "zz",
+        ],
+    );
+    assert!(!o.status.success());
+    ok(&ssctl(&data, &["account", "cloud", "off"]));
+    ok(&ssctl(&data, &["account", "telemetry", "on"]));
+    let out = ok(&ssctl(&data, &["account", "status", "--json"]));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (
+            v["cloud"].as_bool(),
+            v["telemetry"].as_bool(),
+            v["signed_in"].as_bool()
+        ),
+        (Some(false), Some(true), Some(false))
+    );
+    let o = ssctl(&data, &["account", "trial"]);
+    assert!(!o.status.success());
+    let o = ssctl(&data, &["account", "delete"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--yes"));
+    ok(&ssctl(&data, &["account", "logout"]));
+}

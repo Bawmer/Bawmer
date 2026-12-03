@@ -5,6 +5,7 @@
 //! ss-api migrate                   apply database migrations
 //! ss-api seed <signatures-dir>     load hashes.json and breaches.json
 //! ss-api keygen                    print a new license seed and its public key
+//! ss-api keygen <seed-file>        create the seed file once (0600); print the public key
 //! ss-api replay <paddle|stripe> <event.json> [base-url]
 //!                                  sign a fixture with the webhook secret and post it
 //! ```
@@ -12,12 +13,31 @@
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ss-api serve | migrate | seed <signatures-dir> | keygen | replay <paddle|stripe> <event.json> [base-url]");
+    eprintln!("usage: ss-api serve | migrate | seed <signatures-dir> | keygen [seed-file] | replay <paddle|stripe> <event.json> [base-url]");
     ExitCode::from(2)
 }
 
 fn app() -> Result<std::sync::Arc<ss_api::App>, String> {
     ss_api::App::new(ss_api::Config::from_env()?)
+}
+
+/// Creates the seed file if it does not exist (never overwrites a key) and
+/// returns the public key for it.
+fn keygen_file(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Write as _;
+    if !path.exists() {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o
+            .open(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        writeln!(f, "{}", ss_api::license::new_seed()).map_err(|e| e.to_string())?;
+    }
+    let seed = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let key = ss_api::license::Key::from_hex(seed.trim())?;
+    Ok(key.public_hex())
 }
 
 fn replay(provider: &str, file: &str, base: &str) -> Result<String, String> {
@@ -81,6 +101,18 @@ fn main() -> ExitCode {
         );
         println!("kid:                                     {}", key.kid);
         return ExitCode::SUCCESS;
+    }
+    if let ["keygen", path] = a.as_slice() {
+        return match keygen_file(std::path::Path::new(path)) {
+            Ok(public) => {
+                println!("{public}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("ss-api: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if let ["replay", provider, file, rest @ ..] = a.as_slice() {
         let base = rest.first().copied().unwrap_or("http://127.0.0.1:8080");

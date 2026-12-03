@@ -30,6 +30,7 @@ ss-store.workspace = true
 ss-update.workspace = true
 ss-vpn.workspace = true
 ss-web.workspace = true
+ss-account.workspace = true
 base64 = "0.22"
 serde.workspace = true
 hex.workspace = true
@@ -41,6 +42,7 @@ ctrlc = "3.4"
 windows-service = "0.8"
 
 [dev-dependencies]
+sha2.workspace = true
 tempfile.workspace = true
 ss-sigdb.workspace = true
 
