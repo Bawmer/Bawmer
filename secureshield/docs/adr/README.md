@@ -15,3 +15,4 @@
 | [0012](0012-vpn.md) | WireGuard VPN: userspace data plane, kill switch, split tunnel, demo gateways | Accepted |
 | [0013](0013-web-email-shield.md) | Web/e-mail shield and browser extension without TLS interception | Accepted |
 | [0014](0014-identity-privacy.md) | Password vault, breach monitor and privacy dashboard (local-first) | Accepted |
+| [0015](0015-performance-secure-browser.md) | Performance tools, data shredders, Secure Browser and Bank Mode | Accepted |

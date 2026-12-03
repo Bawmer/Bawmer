@@ -3,7 +3,12 @@
 All-in-one consumer security suite: antivirus, ransomware shield, firewall, no-logs VPN,
 web/email shield, password vault, breach monitor, cleanup — one dashboard, one subscription.
 
-**Status: Phase 7 complete** — password vault (AES-256-GCM, Argon2id, auto-lock, browser
+**Status: Phase 8 complete** — performance tools (junk cleaner, Task Manager-compatible
+startup manager with impact estimate, large/duplicate finder, resource monitor, one-click Boost
+without registry cleaning, Do-Not-Disturb), file and browser-data shredders, Secure Browser (a
+hardened, isolated Chromium profile: forced HTTPS, third-party cookies and WebRTC leaks blocked,
+tracker blocking via the extension) and Bank Mode (ephemeral profile, clipboard protection)
+([ADR-0015](docs/adr/0015-performance-secure-browser.md)). Phase 7: password vault (AES-256-GCM, Argon2id, auto-lock, browser
 autofill, TOTP, secure notes, password health, imports from browsers/Bitwarden/1Password/LastPass),
 breach monitor (salted local address index, guidance, notifications, monthly privacy report) and
 privacy dashboard (camera/microphone use with alerts, app permissions, tracker networks), all
@@ -33,11 +38,15 @@ Decisions taken: **Windows first** (Android second) · **Free + Premium subscrip
 |---|---|
 | ![Passwords](docs/screenshots/passwords-light.png) | ![Breach monitor](docs/screenshots/breach-light.png) |
 
+| Performance | Secure Browser and Bank Mode |
+|---|---|
+| ![Performance](docs/screenshots/performance-light.png) | ![Secure Browser](docs/screenshots/secure-browser-light.png) |
+
 Screenshots of the real app (`ss-ui`) rendering live data from a running `ssd`.
 
 ## Windows installer
-[`release/SecureShield-Setup-0.7.0-x64.exe`](release/SecureShield-Setup-0.7.0-x64.exe) (preview, Windows 10/11 x64, unsigned):
-dashboard (with password vault, breach monitor, privacy) + protection service (real-time, ransomware shield, behaviour shield, firewall, VPN, web/e-mail shield, schedules, updates)
+[`release/SecureShield-Setup-0.8.0-x64.exe`](release/SecureShield-Setup-0.8.0-x64.exe) (preview, Windows 10/11 x64, unsigned):
+dashboard (with password vault, breach monitor, privacy, performance tools, Secure Browser/Bank Mode) + protection service (real-time, ransomware shield, behaviour shield, firewall, VPN, web/e-mail shield, schedules, updates)
 + CLI + browser extension / Thunderbird add-in with native messaging host + signed signatures v3 (incl. demo breach data),
 data locked to Administrators, autostart tray, Start-menu shortcuts and an uninstaller. Silent: `/S`; silent uninstall keeps data.
 Build: `SS_SIGNING_KEY=<release key> installer/windows/build.sh` (needs `mingw-w64`, `nsis`,
@@ -57,6 +66,8 @@ crates/ss-behavior    behaviour rules on new processes, ransomware suspect termi
 crates/ss-firewall    Windows Firewall management (rules, stealth, connections)
 crates/ss-vpn         WireGuard VPN: tunnel (boringtun), split-tunnel routes, OS routes/DNS/kill switch, leak test
 crates/ss-web         web/e-mail shield: URL targets (PSL), signed lists, heuristics, policy, DNS filter, mail analysis
+crates/ss-clean       performance & data tools: junk, startup manager, large/duplicate files, shredders, Boost, monitor, DND
+crates/ss-safebrowse  Secure Browser / Bank Mode: browser discovery, hardened isolated profile, sessions, clipboard guard
 crates/ss-webhost     `ss-webhost`: native messaging host between the browser extension, the service and the vault agent
 crates/ss-vault       password vault: file format + crypto, agent, TOTP, strength, health audit, import/export, breach monitor state
 crates/ss-gateway     `ss-gateway`: demo/self-hosted WireGuard gateway (responder or NAT mode)
@@ -119,9 +130,13 @@ ssctl vault init | unlock | lock | status | list [Q] | show ID [--reveal] | add|
 ssctl vault generate | strength | audit [--online] | import FILE | export --format csv|json | passwd | serve
 ssctl breach status | add|remove EMAIL | check | list [--all] | resolve ID [--email E]
 ssctl privacy usage [--watch] | permissions | trackers [--days N] | report [--month YYYY-MM] [--json]
+ssctl clean junk [--apply] [--category KEY] | startup list|disable ID|enable ID | large [--path P] [--min-mb N]
+ssctl clean dupes [--apply] [--keep oldest|newest] | shred PATH... [--passes N] --yes | browser [--item KEY] [--apply]
+ssctl clean boost | top [--sort cpu|memory|disk] [--watch] | dnd [off|auto|on]
+ssctl browser secure [URL] [--ephemeral] | bank URL | banks list|add SITE|remove SITE | info
 ss-gateway --demo all [--bind 0.0.0.0] [--upstream-dns 1.1.1.1:53] [--nat eth0]   # 3 demo gateways
 ssd run [--data-dir D] [--dns-listen ADDR]           # service in console mode (dev/Linux)
-secureshield [--page dashboard|protection|shield|firewall|vpn|web|passwords|breach|privacy|quarantine|history|settings] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
+secureshield [--page dashboard|protection|shield|firewall|vpn|web|passwords|breach|privacy|performance|browser|quarantine|history|settings] [--theme light|dark] [--lang en|de] [--minimized] | --self-test FILE
 ```
 
 ### Design tooling

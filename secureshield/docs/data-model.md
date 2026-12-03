@@ -26,6 +26,7 @@ end-to-end encrypted; server cannot read) · **Opt-in** (only with telemetry con
 | **VaultEntry** | In the user's `vault.ssv`, not in SQLite (ADR-0014): id, rev, updated, nonce, ct (AES-256-GCM under the data key; AAD binds vault id, entry id, revision). Header: vault_id, Argon2id params + salt, wrapped data key | until deleted | E2E (sync, Phase 9) |
 | **BreachWatch** | In the user's `monitor.json`: watched addresses (normalised), findings (breach id, name, date, exposed fields, first_seen, resolved), last check + data version, last report month | until removed | No (lookups send salted address keys to the local service only) |
 | **TrackerDaily** | `tracker_daily` (migration 0006): day, owner (company on the signed list or "Other"), count | 400 days | No |
+| **UserPrefs (performance/browser)** | Files in the user folder (`%APPDATA%\SecureShield`): `dnd.json` (mode off/auto/on), `banks.json` (Bank Mode hosts), `SecureBrowser/` (isolated Chromium profile); Bank Mode profiles are temporary and deleted on exit (ADR-0015) | until changed / session end | No |
 | **AuditLog** | id, ts, actor (user/service/policy), action, target | 1 year | No |
 | **License (cache)** | status, paid_until / started_at, last_verified_at, signed_token | until replaced | — (comes from server) |
 

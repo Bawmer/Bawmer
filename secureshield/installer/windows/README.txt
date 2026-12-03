@@ -1,12 +1,11 @@
-SecureShield Premium 0.7 (Preview) - Quick start
+SecureShield Premium 0.8 (Preview) - Quick start
 ================================================
 
 This preview contains the SecureShield dashboard app, the SecureShield Protection
 service (real-time protection, scheduled scans, signature updates, firewall,
 VPN, web and e-mail shield), the password vault, breach monitor and privacy
-dashboard, the scan engine, the browser extension and the `ssctl`
-command-line tool. Cleanup tools and the secure browser arrive in a later
-release.
+dashboard, the performance tools, Secure Browser and Bank Mode, the scan
+engine, the browser extension and the `ssctl` command-line tool.
 
 Dashboard
 ---------
@@ -122,6 +121,39 @@ extension blocked, and the monthly privacy report.
   ssctl breach add <email> | list
   ssctl privacy usage | permissions | trackers | report
 
+Performance and data tools
+--------------------------
+Dashboard > Performance (or "Run Cleanup" on the dashboard):
+- Junk cleaner: temp files, browser caches, thumbnails, crash dumps; Recycle
+  Bin and old installers in Downloads are offered but not preselected.
+- Startup programs: switch items off and on. This uses the same setting as
+  Task Manager; nothing is deleted. Items for all users need ssctl run as
+  administrator. Impact is an estimate from the program size.
+- Resource monitor (CPU, memory, disk per app; total network).
+- File shredder: overwrites, then deletes. On SSDs and cloud folders copies
+  can survive elsewhere on the device; BitLocker is the real protection.
+- Premium: Boost (frees unused memory of your apps, suggests startup items to
+  switch off; no registry cleaning), duplicate finder, Do-Not-Disturb (silence
+  notifications in games, full screen and presentations), browser data
+  shredder (cookies, history, open tabs, cache of closed browsers; saved
+  passwords, bookmarks and autofill are never touched).
+  ssctl clean junk [--apply] | startup list | large | dupes | shred | boost | top
+
+Secure Browser and Bank Mode
+----------------------------
+Dashboard > Secure Browser opens Edge, Chrome, Brave or Chromium in a
+separate window with its own profile: HTTPS forced, third-party cookies and
+WebRTC leaks blocked, no sync or saved passwords, the address checked by the
+web shield first. Tracker blocking needs the SecureShield extension; current
+Google Chrome does not load it automatically - Edge is used first when
+installed.
+Bank Mode (Premium): a fresh window that is erased when you close it, no
+other extensions, the clipboard cleared at the start, at the end and 30 s
+after you copy something. Add your bank's site to the list and it always
+opens in Bank Mode. Windows does not let SecureShield block screenshots of a
+browser window.
+  ssctl browser secure [URL] | bank URL | banks add mybank.com
+
 Uninstall
   Settings > Apps > SecureShield Premium (Preview), or the Start-menu entry.
   You are asked whether to keep the quarantine and history (default: keep).
@@ -139,5 +171,8 @@ Known limitations of this preview
   * HTTPS traffic is not decrypted: the web shield judges addresses (DNS and
     browser extension), not page content. The extension is not in the browser
     stores yet, so it is added in developer mode (see the extension guide).
+  * Secure Browser needs Edge, Chrome, Brave or Chromium installed. It cannot
+    block screenshots of the browser window, and anti-fingerprinting is
+    limited to a clean, separate profile.
   * Detection uses a small demo rule set. It is not a substitute for Microsoft
     Defender, so keep Defender enabled.

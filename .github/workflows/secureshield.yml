@@ -471,6 +471,34 @@ jobs:
           $r = & $ss privacy report --json | ConvertFrom-Json
           if ($r.monitored -ne 1 -or $r.open_breaches -lt 1) { throw "report: $($r | ConvertTo-Json -Compress)" }
           if ($null -eq $r.camera_apps) { throw 'camera usage not read on Windows' }
+      - name: "Performance tools and Secure Browser"
+        run: |
+          $ss = "$env:ProgramFiles\SecureShield\ssctl.exe"
+          $env:SS_USER_DIR = "$env:RUNNER_TEMP\ss-user"
+          & $ss clean junk; if ($LASTEXITCODE -ne 0) { throw "clean junk exit $LASTEXITCODE" }
+          # Startup manager writes Task Manager's StartupApproved value and back.
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $appr = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+          New-ItemProperty -Force -Path $run -Name SSCiItem -Value '"C:\Windows\notepad.exe" /x' | Out-Null
+          $l = & $ss clean startup list; $l
+          if (-not ($l -match 'run_user:SSCiItem')) { throw 'startup item not listed' }
+          & $ss clean startup disable SSCiItem; if ($LASTEXITCODE -ne 0) { throw "disable exit $LASTEXITCODE" }
+          $v = (Get-ItemProperty -Path $appr -Name SSCiItem).SSCiItem
+          if ($v.Length -ne 12 -or $v[0] -ne 3) { throw "StartupApproved after disable: $v" }
+          & $ss clean startup enable SSCiItem; if ($LASTEXITCODE -ne 0) { throw "enable exit $LASTEXITCODE" }
+          if ((Get-ItemProperty -Path $appr -Name SSCiItem).SSCiItem[0] -ne 2) { throw 'not re-enabled' }
+          Remove-ItemProperty -Path $run -Name SSCiItem; Remove-ItemProperty -Path $appr -Name SSCiItem
+          $t = & $ss clean top -n 3; $t
+          if (-not ($t -match 'CPU')) { throw 'resource monitor' }
+          $b = & $ss clean boost; $b
+          if (-not ($b -match 'Freed .* from \d+ app')) { throw 'boost did not trim' }
+          & $ss clean dnd auto; if ($LASTEXITCODE -ne 0) { throw "dnd exit $LASTEXITCODE" }
+          $f = "$env:RUNNER_TEMP\shred-me.txt"; Set-Content $f 'account 1234'
+          & $ss clean shred --yes $f; if ($LASTEXITCODE -ne 0 -or (Test-Path $f)) { throw 'shred failed' }
+          $i = & $ss browser info; $i
+          if (-not ($i -match 'msedge\.exe|chrome\.exe')) { throw 'no browser found' }
+          if (-not ($i -match 'extensions\\chrome')) { throw 'installed extension not found' }
+          & $ss browser banks add mybank.example; if ($LASTEXITCODE -ne 0) { throw "banks add exit $LASTEXITCODE" }
       - name: Dashboard as a non-admin user (user channel yes, admin actions no)
         run: |
           $ui = "$env:ProgramFiles\SecureShield\SecureShield.exe"
