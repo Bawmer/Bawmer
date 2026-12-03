@@ -189,6 +189,8 @@ Section "SecureShield" SecMain
   File "${STAGE}\ssctl.exe"
   File "${STAGE}\ssd.exe"
   File "${STAGE}\SecureShield.exe"
+  File "${STAGE}\wintun.dll"
+  File "${STAGE}\wintun-LICENSE.txt"
   File "${STAGE}\README.txt"
   File "${STAGE}\LICENSE.txt"
   File "${STAGE}\THIRD-PARTY-NOTICES.txt"
@@ -294,6 +296,9 @@ Section "Uninstall"
   ; stealth mode restores the firewall settings saved there).
   nsExec::ExecToLog '"$INSTDIR\ssctl.exe" --data-dir "$DataDir" firewall reset'
   Pop $0
+  ; VPN: kill-switch rules, routes, NRPT entries left by a crash.
+  nsExec::ExecToLog '"$INSTDIR\ssctl.exe" --data-dir "$DataDir" vpn reset'
+  Pop $0
   nsExec::ExecToLog '"$INSTDIR\ssctl.exe" --data-dir "$DataDir" shield remove-decoys'
   Pop $0
 
@@ -317,6 +322,8 @@ Section "Uninstall"
   Delete "$INSTDIR\ssctl.exe"
   Delete "$INSTDIR\ssd.exe"
   Delete "$INSTDIR\SecureShield.exe"
+  Delete "$INSTDIR\wintun.dll"
+  Delete "$INSTDIR\wintun-LICENSE.txt"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"

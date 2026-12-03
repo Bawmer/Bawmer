@@ -95,6 +95,28 @@ jobs:
       - run: ./scripts/demo.sh
       - run: python3 scripts/bench.py --files 5000 --mib 256
 
+  # VPN end to end on Linux: real TUN adapters, WireGuard handshakes, routes,
+  # DNS, nftables kill switch and leak tests across three network namespaces
+  # (client, gateway with NAT, "internet"). Needs root.
+  vpn-netns:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: secureshield }
+      - run: sudo apt-get update && sudo apt-get install -y nftables iproute2
+      - run: cargo test --locked -p ss-gateway -p ss-platform -p ss-service --no-run
+      - name: Namespaces, TUN, kill switch, leak tests (root)
+        run: >
+          sudo -E env "PATH=$PATH" SS_NETNS_TESTS=1 SS_TUN_TESTS=1
+          cargo test --locked -p ss-gateway -p ss-platform -p ss-service -- --nocapture --test-threads 1
+      - name: Host network left as it was
+        run: |
+          ! sudo nft list tables | grep -E 'secureshield|ss_gw'
+          ! ip link | grep -E 'sstest|ssgw|SecureShield'
+          ip netns list | (! grep -E '^ss[cgi]( |$)')
+
   design-tokens:
     runs-on: ubuntu-24.04
     steps:
@@ -123,10 +145,18 @@ jobs:
           ./target/release/ssctl sigdb keygen --out "$KEYS"
           export SS_TEST_PINNED_KEY="$(cat "$KEYS/signing.pub")" SS_ALLOW_TEST_KEY=1
           SS_SIGNING_KEY="$KEYS/signing.key" ./installer/windows/build.sh
+      # Demo gateway for the Windows VPN test (not part of the installer).
+      - run: cargo build --release --locked --target x86_64-pc-windows-gnu -p ss-gateway
       - uses: actions/upload-artifact@v4
         with:
           name: installer-ci
           path: secureshield/dist/SecureShield-Setup-*-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vpn-test-tools
+          path: |
+            secureshield/target/x86_64-pc-windows-gnu/release/ss-gateway.exe
+            secureshield/target/wintun/wintun-*.zip
 
   installer-test:
     needs: installer-build
@@ -275,6 +305,76 @@ jobs:
           foreach ($f in $orig.Keys) { if ([IO.File]::ReadAllText($f) -ne $orig[$f]) { throw "$f not restored" } }
           Start-Sleep 4
           if ((& $exe shield status | Out-String) -match 'ACTIVE') { throw 'incident still active after rollback' }
+      - uses: actions/download-artifact@v4
+        with: { name: vpn-test-tools, path: vpn-tools }
+      - name: "VPN: Wintun, connect, leak test, split tunnel, kill switch, reset"
+        run: |
+          $ss = "$env:ProgramFiles\SecureShield\ssctl.exe"
+          function Ss { & $ss @args; if ($LASTEXITCODE -ne 0) { throw "ssctl $args failed ($LASTEXITCODE)" } }
+          function Profiles { (Get-NetFirewallProfile | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.DefaultOutboundAction)" }) -join ',' }
+          $dll = "$env:ProgramFiles\SecureShield\wintun.dll"
+          $sig = Get-AuthenticodeSignature $dll
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*WireGuard LLC*') { throw "wintun.dll signature: $($sig.Status) $($sig.SignerCertificate.Subject)" }
+          $gw = Start-Process (Get-ChildItem -Recurse vpn-tools -Filter ss-gateway.exe).FullName -ArgumentList '--demo','all' -PassThru -RedirectStandardOutput gw.log -RedirectStandardError gw.err
+          for ($i = 0; $i -lt 30 -and !(Select-String -Quiet -Path gw.log -Pattern '^ready'); $i++) { Start-Sleep 1 }
+          Get-Content gw.log
+          if (!(Select-String -Quiet -Path gw.log -Pattern '^ready')) { Get-Content gw.err; throw 'gateway did not start' }
+          $before = Profiles
+          try {
+            Ss license show
+            $g = & $ss vpn gateways; $g
+            if (($g | Select-String 'available').Count -ne 3) { throw 'trial should unlock all three demo locations' }
+
+            "--- include split, kill switch off"
+            Ss vpn killswitch off
+            Ss vpn split include 100.97.0.0/16
+            Ss vpn connect demo-ams
+            Ss vpn status
+            if (!(Get-NetAdapter -Name SecureShield -ErrorAction SilentlyContinue)) { throw 'Wintun adapter missing' }
+            if (!(Get-NetRoute -DestinationPrefix 100.97.0.0/16 -ErrorAction SilentlyContinue)) { throw 'split route missing' }
+            if (Get-NetRoute -DestinationPrefix 0.0.0.0/1 -ErrorAction SilentlyContinue) { throw 'include mode must not route everything' }
+            if (!(Get-DnsClientNrptRule | Where-Object Namespace -eq '.secureshield.test')) { throw 'NRPT rule missing' }
+            if (!(Test-Connection 100.97.0.1 -Count 2 -Quiet)) { throw 'gateway not reachable through the tunnel' }
+            Ss vpn leaktest
+            Ss vpn disconnect
+            Start-Sleep 2
+            if (Get-NetRoute -DestinationPrefix 100.97.0.0/16 -ErrorAction SilentlyContinue) { throw 'route left after disconnect' }
+            if (Get-DnsClientNrptRule | Where-Object Comment -eq 'SecureShield VPN') { throw 'NRPT rule left after disconnect' }
+
+            "--- full tunnel, kill switch on (internet is unreachable on purpose: responder-only gateway)"
+            Ss vpn split all
+            Ss vpn killswitch on
+            Ss vpn connect demo-fra
+            $st = & $ss vpn status; $st
+            if (!(Get-NetRoute -DestinationPrefix 0.0.0.0/1 -ErrorAction SilentlyContinue)) { throw 'full tunnel routes missing' }
+            if (!(Get-NetFirewallRule -Group 'SecureShield VPN' -ErrorAction SilentlyContinue)) { throw 'kill-switch rules missing' }
+            if ((Profiles) -notmatch 'Block') { throw "outbound default not blocked: $(Profiles)" }
+            Ss vpn leaktest
+            $leak = Test-NetConnection 1.1.1.1 -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue
+            if ($leak) { throw 'traffic reached the internet outside the tunnel' }
+            Ss vpn disconnect
+            Start-Sleep 2
+            if (Get-NetFirewallRule -Group 'SecureShield VPN' -ErrorAction SilentlyContinue) { throw 'kill-switch rules left after disconnect' }
+            if ((Profiles) -ne $before) { throw "firewall defaults not restored: $before -> $(Profiles)" }
+            if (Get-NetRoute -DestinationPrefix 0.0.0.0/1 -ErrorAction SilentlyContinue) { throw 'full tunnel route left' }
+            if (!(Test-NetConnection github.com -Port 443 -InformationLevel Quiet)) { throw 'internet not back after disconnect' }
+
+            "--- service crash while connected: restart recovery or reset releases everything"
+            Ss vpn connect demo-fra
+            Stop-Process -Name ssd -Force
+            Start-Sleep 1
+            Ss vpn reset
+            if (Get-NetFirewallRule -Group 'SecureShield VPN' -ErrorAction SilentlyContinue) { throw 'kill-switch rules left after crash + reset' }
+            if ((Profiles) -ne $before) { throw "firewall defaults not restored after crash: $(Profiles)" }
+            if (Get-NetRoute -DestinationPrefix 0.0.0.0/1 -ErrorAction SilentlyContinue) { throw 'full tunnel route left after crash' }
+            for ($i = 0; $i -lt 60 -and (Get-Service SecureShield).Status -ne 'Running'; $i++) { Start-Sleep 1 }
+            for ($i = 0; $i -lt 20; $i++) { & $ss service status *> $null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 1 }
+            Ss vpn killswitch on
+            Ss vpn split all
+          } finally {
+            & $ss vpn reset
+            Stop-Process -Id $gw.Id -Force -ErrorAction SilentlyContinue
+          }
       - name: Dashboard as a non-admin user (user channel yes, admin actions no)
         run: |
           $ui = "$env:ProgramFiles\SecureShield\SecureShield.exe"
@@ -308,6 +408,9 @@ jobs:
           if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -like '*\SecureShield*') { throw 'PATH not cleaned' }
           if (!(Test-Path "$env:ProgramData\SecureShield\secureshield.db")) { throw 'data should be kept by silent uninstall' }
           if (Get-Service SecureShield -ErrorAction SilentlyContinue) { throw 'service not removed by uninstall' }
+          if (Get-NetFirewallRule -Group 'SecureShield VPN' -ErrorAction SilentlyContinue) { throw 'VPN firewall rules left' }
+          if (Get-DnsClientNrptRule | Where-Object Comment -eq 'SecureShield VPN') { throw 'VPN NRPT rules left' }
+          if (Test-Path "$env:ProgramFiles\SecureShield\wintun.dll") { throw 'wintun.dll not removed' }
           $setup = (Get-ChildItem SecureShield-Setup-*-x64.exe).FullName
           Start-Process $setup -ArgumentList '/S' -Wait
           if (Get-ChildItem "$env:ProgramData" -Filter 'SecureShield.untrusted-*') { throw 'own data dir was moved aside' }

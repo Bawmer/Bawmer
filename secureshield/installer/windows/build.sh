@@ -4,8 +4,11 @@
 #   without the development trust store), signs the baseline signature bundle,
 #   proves the bundle is accepted by the pinned key, then runs makensis.
 #
-# Requirements: rustup target x86_64-pc-windows-gnu, mingw-w64, nsis.
-# Usage: SS_SIGNING_KEY=/path/to/signing.key [SIG_VERSION=1] installer/windows/build.sh
+# Requirements: rustup target x86_64-pc-windows-gnu, mingw-w64, nsis, unzip.
+# Usage: SS_SIGNING_KEY=/path/to/signing.key [SIG_VERSION=1] [WINTUN_ZIP=/path/wintun-0.14.1.zip] \
+#          installer/windows/build.sh
+# Without WINTUN_ZIP the Wintun driver package is downloaded from wintun.net.
+# Either way it must match the pinned SHA-256.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -27,6 +30,19 @@ echo "==> ssctl.exe + ssd.exe + SecureShield.exe ($TARGET, release configuration
 cargo build --release --locked --target "$TARGET" -p ss-cli -p ss-service -p ss-ui --no-default-features
 cp "target/$TARGET/release/ssctl.exe" "target/$TARGET/release/ssd.exe" "$STAGE/"
 cp "target/$TARGET/release/secureshield.exe" "$STAGE/SecureShield.exe"
+
+echo "==> Wintun driver (VPN adapter), pinned"
+WINTUN_VERSION=0.14.1
+WINTUN_SHA256=07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
+WT="$ROOT/target/wintun"; mkdir -p "$WT"
+if [[ -z "${WINTUN_ZIP:-}" ]]; then
+  WINTUN_ZIP="$WT/wintun-$WINTUN_VERSION.zip"
+  [[ -f "$WINTUN_ZIP" ]] || curl -fsSL --retry 3 -o "$WINTUN_ZIP" "https://www.wintun.net/builds/wintun-$WINTUN_VERSION.zip"
+fi
+echo "$WINTUN_SHA256  $WINTUN_ZIP" | sha256sum -c -
+rm -rf "$WT/x"; unzip -q "$WINTUN_ZIP" -d "$WT/x"
+cp "$WT/x/wintun/bin/amd64/wintun.dll" "$STAGE/wintun.dll"
+sed 's/\r*$/\r/' "$WT/x/wintun/LICENSE.txt" > "$STAGE/wintun-LICENSE.txt"
 
 echo "==> host ssctl (release configuration) for signing + verification"
 cargo build --release --locked -p ss-cli --no-default-features
@@ -50,6 +66,8 @@ cp "$HERE/README.txt" "$HERE/LICENSE.txt" "$STAGE/"
   echo "and each crate's repository on https://crates.io/."
   echo
   echo "Bundled native code: SQLite (public domain), zstd (BSD-3-Clause)."
+  echo "wintun.dll: Wintun $WINTUN_VERSION by WireGuard LLC, unmodified prebuilt and signed"
+  echo "binary, redistributed under its licence (wintun-LICENSE.txt)."
   echo
   cargo tree --locked -p ss-cli -p ss-service -p ss-ui --no-default-features --target "$TARGET" -e normal,build \
       --prefix none --format '{p} | {l}' 2>/dev/null \

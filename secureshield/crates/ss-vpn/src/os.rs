@@ -460,6 +460,17 @@ pub enum DnsState {
 
 const RESOLV: &str = "/etc/resolv.conf";
 
+/// Whether a resolv.conf hands queries to systemd-resolved (its stub
+/// listener). Only then is `resolvectl` the right tool: inside a network
+/// namespace with its own resolv.conf it would reconfigure the host's
+/// resolver instead.
+pub fn uses_resolved(resolv_conf: &str) -> bool {
+    resolv_conf.lines().any(|l| {
+        let mut w = l.split_whitespace();
+        w.next() == Some("nameserver") && matches!(w.next(), Some("127.0.0.53" | "127.0.0.54"))
+    })
+}
+
 /// Apply a plan.
 ///
 /// # Errors
@@ -478,14 +489,13 @@ pub fn apply(plan: &NetPlan) -> io::Result<DnsState> {
             run_cmd(&c)?;
         }
     }
-    let resolved = linux_resolvectl(plan).iter().all(|c| run_cmd(c).is_ok());
-    if resolved {
+    let old = std::fs::read_to_string(RESOLV).unwrap_or_default();
+    if uses_resolved(&old) && linux_resolvectl(plan).iter().all(|c| run_cmd(c).is_ok()) {
         return Ok(DnsState::Resolved);
     }
     if !plan.full {
         return Ok(DnsState::Untouched);
     }
-    let old = std::fs::read_to_string(RESOLV).unwrap_or_default();
     std::fs::write(
         RESOLV,
         format!(
@@ -580,6 +590,14 @@ mod tests {
             .iter()
             .any(|c| c.join(" ").contains("::/1")));
         assert_eq!(linux_down(&plan(true)).len(), 4);
+        assert_eq!(
+            linux_resolvectl(&plan(true))[1].join(" "),
+            "resolvectl domain ssvpn0 ~."
+        );
+        assert!(uses_resolved("# x\nnameserver 127.0.0.53\noptions edns0\n"));
+        assert!(!uses_resolved(
+            "nameserver 10.200.2.2\n# nameserver 127.0.0.53\n"
+        ));
         assert_eq!(
             linux_resolvectl(&plan(true))[1].join(" "),
             "resolvectl domain ssvpn0 ~."
