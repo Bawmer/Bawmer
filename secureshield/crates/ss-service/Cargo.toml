@@ -17,6 +17,11 @@ dev-trust-store = ["ss-agent/dev-trust-store"]
 
 [dependencies]
 ss-agent.workspace = true
+ss-behavior.workspace = true
+ss-core.workspace = true
+ss-firewall.workspace = true
+ss-shield.workspace = true
+serde_json.workspace = true
 ss-engine.workspace = true
 ss-ipc.workspace = true
 ss-platform.workspace = true
@@ -32,7 +37,6 @@ windows-service = "0.8"
 [dev-dependencies]
 tempfile.workspace = true
 ss-sigdb.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

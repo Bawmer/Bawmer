@@ -9,6 +9,7 @@
 //! `SecureShield` running as `LocalSystem`, with restart-on-failure recovery.
 
 mod log;
+mod protect;
 mod service;
 
 use std::path::PathBuf;

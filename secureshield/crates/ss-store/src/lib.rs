@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_cache_stamp.sql"),
     include_str!("../migrations/0003_schedules.sql"),
+    include_str!("../migrations/0004_shield.sql"),
 ];
 
 /// Store errors.
@@ -157,6 +158,8 @@ pub enum ThreatAction {
     Ignored,
     /// Remediation failed (e.g. file locked).
     Failed,
+    /// The offending process was terminated (behaviour shield).
+    Blocked,
 }
 
 impl ThreatAction {
@@ -168,6 +171,7 @@ impl ThreatAction {
             Self::Allowed => "allowed",
             Self::Ignored => "ignored",
             Self::Failed => "failed",
+            Self::Blocked => "blocked",
         }
     }
 }
@@ -285,6 +289,40 @@ pub struct ScheduleRow {
     pub created_at: i64,
     /// Last run (Unix seconds).
     pub last_run: Option<i64>,
+}
+
+/// A stored file version (ransomware shield).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionRow {
+    /// Protected file path.
+    pub path: String,
+    /// Content hash (blob name).
+    pub sha256: String,
+    /// Size in bytes.
+    pub size: u64,
+    /// Capture time (Unix seconds).
+    pub captured_at: i64,
+}
+
+/// A ransomware incident.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncidentRow {
+    /// Id.
+    pub id: i64,
+    /// Start (Unix seconds).
+    pub started_at: i64,
+    /// End.
+    pub ended_at: Option<i64>,
+    /// Why it was raised.
+    pub reason: String,
+    /// `active`, `rolled_back` or `resolved`.
+    pub status: String,
+    /// Files changed during the incident (JSON array of paths).
+    pub affected_json: String,
+    /// Renames during the incident (JSON array of `[from, to]`).
+    pub renamed_json: String,
+    /// Suspect processes (JSON array).
+    pub suspects_json: String,
 }
 
 /// The database handle.
@@ -873,6 +911,206 @@ impl Store {
         Ok(())
     }
 
+    // ---- ransomware shield ---------------------------------------------------
+
+    /// Record a captured version.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn add_version(&self, path: &str, sha256: &str, size: u64, at: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO shield_version (path, sha256, size, captured_at) VALUES (?1, ?2, ?3, ?4)",
+            params![path, sha256, to_i64(size), at],
+        )?;
+        Ok(())
+    }
+
+    /// Newest version of `path` captured at or before `before`.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn latest_version(&self, path: &str, before: i64) -> Result<Option<VersionRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT path, sha256, size, captured_at FROM shield_version WHERE path = ?1 AND captured_at <= ?2
+                 ORDER BY captured_at DESC, id DESC LIMIT 1",
+                params![path, before],
+                |r| Ok(VersionRow { path: r.get(0)?, sha256: r.get(1)?, size: to_u64(r.get(2)?), captured_at: r.get(3)? }),
+            )
+            .optional()?)
+    }
+
+    /// `(versions, distinct blobs, blob bytes, protected files)`.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn version_stats(&self) -> Result<(u64, u64, u64, u64)> {
+        Ok(self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM shield_version),
+                    (SELECT COUNT(DISTINCT sha256) FROM shield_version),
+                    (SELECT COALESCE(SUM(size), 0) FROM (SELECT sha256, MAX(size) AS size FROM shield_version GROUP BY sha256)),
+                    (SELECT COUNT(DISTINCT path) FROM shield_version)",
+            [],
+            |r| Ok((to_u64(r.get(0)?), to_u64(r.get(1)?), to_u64(r.get(2)?), to_u64(r.get(3)?))),
+        )?)
+    }
+
+    /// Keep at most `keep` versions per path; then, while blob bytes exceed
+    /// `quota`, drop the oldest non-latest versions (and finally the oldest
+    /// latest ones). Returns blob hashes no longer referenced (delete them).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn prune_versions(&self, keep: u32, quota: u64) -> Result<Vec<String>> {
+        let distinct = |c: &Connection| -> Result<std::collections::BTreeSet<String>> {
+            let mut st = c.prepare("SELECT DISTINCT sha256 FROM shield_version")?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let before = distinct(&self.conn)?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM shield_version WHERE id IN (
+               SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY path ORDER BY captured_at DESC, id DESC) AS rn
+                               FROM shield_version) WHERE rn > ?1)",
+            [keep],
+        )?;
+        loop {
+            let bytes: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(size), 0) FROM (SELECT sha256, MAX(size) AS size FROM shield_version GROUP BY sha256)",
+                [],
+                |r| r.get(0),
+            )?;
+            if to_u64(bytes) <= quota {
+                break;
+            }
+            // Oldest version that is not the newest of its path; else the oldest overall.
+            let victim: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM (SELECT id, captured_at, ROW_NUMBER() OVER (PARTITION BY path ORDER BY captured_at DESC, id DESC) AS rn
+                                     FROM shield_version) ORDER BY (rn = 1), captured_at ASC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match victim {
+                Some(id) => {
+                    tx.execute("DELETE FROM shield_version WHERE id = ?1", [id])?;
+                }
+                None => break,
+            }
+        }
+        tx.commit()?;
+        let after = distinct(&self.conn)?;
+        Ok(before.difference(&after).cloned().collect())
+    }
+
+    /// Whether any version still references blob `sha256`.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn blob_referenced(&self, sha256: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM shield_version WHERE sha256 = ?1)",
+            [sha256],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Open a new incident.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn create_incident(&self, reason: &str, at: i64, affected_json: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO shield_incident (started_at, reason, status, affected_json) VALUES (?1, ?2, 'active', ?3)",
+            params![at, reason, affected_json],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.audit("shield", "incident.open", &format!("{id} {reason}"))?;
+        Ok(id)
+    }
+
+    /// The active incident, if any.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn active_incident(&self) -> Result<Option<IncidentRow>> {
+        Ok(self
+            .incidents_where("WHERE status = 'active' ORDER BY id DESC LIMIT 1")?
+            .into_iter()
+            .next())
+    }
+
+    /// Recent incidents, newest first.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn incidents(&self, limit: u32) -> Result<Vec<IncidentRow>> {
+        self.incidents_where(&format!("ORDER BY id DESC LIMIT {}", limit.min(500)))
+    }
+
+    /// Incident by id.
+    ///
+    /// # Errors
+    /// [`StoreError::NotFound`] or SQLite errors.
+    pub fn incident(&self, id: i64) -> Result<IncidentRow> {
+        self.incidents_where(&format!("WHERE id = {id}"))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| StoreError::NotFound(format!("incident {id}")))
+    }
+
+    fn incidents_where(&self, tail: &str) -> Result<Vec<IncidentRow>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT id, started_at, ended_at, reason, status, affected_json, renamed_json, suspects_json FROM shield_incident {tail}"
+        ))?;
+        let rows = st.query_map([], |r| {
+            Ok(IncidentRow {
+                id: r.get(0)?,
+                started_at: r.get(1)?,
+                ended_at: r.get(2)?,
+                reason: r.get(3)?,
+                status: r.get(4)?,
+                affected_json: r.get(5)?,
+                renamed_json: r.get(6)?,
+                suspects_json: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Replace the JSON lists of an incident.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn update_incident_lists(
+        &self,
+        id: i64,
+        affected: &str,
+        renamed: &str,
+        suspects: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE shield_incident SET affected_json = ?2, renamed_json = ?3, suspects_json = ?4 WHERE id = ?1",
+            params![id, affected, renamed, suspects],
+        )?;
+        Ok(())
+    }
+
+    /// Close an incident (`rolled_back` or `resolved`).
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn finish_incident(&self, id: i64, status: &str, at: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE shield_incident SET status = ?2, ended_at = ?3 WHERE id = ?1",
+            params![id, status, at],
+        )?;
+        self.audit("user", &format!("incident.{status}"), &id.to_string())
+    }
+
     // ---- verdict cache -----------------------------------------------------
 
     /// Cached level for `path` if size, change stamp and signature version still match.
@@ -1241,6 +1479,58 @@ mod tests {
         );
         s.remove_schedule(id).unwrap();
         assert!(s.remove_schedule(id).is_err());
+    }
+
+    #[test]
+    fn shield_versions_prune_and_incidents() {
+        let s = Store::open_in_memory().unwrap();
+        for (i, sha) in ["a", "b", "c", "d"].iter().enumerate() {
+            s.add_version("/doc.txt", sha, 100, 10 + i64::try_from(i).unwrap())
+                .unwrap();
+        }
+        s.add_version("/other.txt", "z", 50, 5).unwrap();
+        assert_eq!(
+            s.latest_version("/doc.txt", 11).unwrap().unwrap().sha256,
+            "b"
+        );
+        let gone = s.prune_versions(3, u64::MAX).unwrap();
+        assert_eq!(gone, vec!["a".to_owned()], "keep 3 per path");
+        // Quota: 3x100 + 50 = 350 bytes > 260 -> the oldest non-latest version goes.
+        let gone = s.prune_versions(3, 260).unwrap();
+        assert_eq!(gone, vec!["b".to_owned()]);
+        assert!(s.blob_referenced("d").unwrap() && s.blob_referenced("z").unwrap());
+        let (versions, blobs, bytes, files) = s.version_stats().unwrap();
+        assert_eq!((versions, blobs, bytes, files), (3, 3, 250, 2));
+
+        let id = s
+            .create_incident("canary modified", 100, "[\"/doc.txt\"]")
+            .unwrap();
+        assert_eq!(s.active_incident().unwrap().unwrap().id, id);
+        s.update_incident_lists(id, "[\"/doc.txt\",\"/b\"]", "[]", "[]")
+            .unwrap();
+        s.finish_incident(id, "rolled_back", 200).unwrap();
+        assert!(s.active_incident().unwrap().is_none());
+        assert_eq!(s.incident(id).unwrap().status, "rolled_back");
+        assert_eq!(s.incidents(5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn blocked_action_is_accepted() {
+        let s = Store::open_in_memory().unwrap();
+        let ev = ThreatEvent {
+            id: 0,
+            scan_id: None,
+            ts: 1,
+            path: "p".into(),
+            inner_path: None,
+            sha256: String::new(),
+            detection_name: "Behavior.X".into(),
+            layer: "behavior".into(),
+            level: "malicious".into(),
+            confidence: 100,
+            action: ThreatAction::Blocked.key().into(),
+        };
+        s.record_threat(&ev).unwrap();
     }
 
     #[test]

@@ -22,6 +22,7 @@ struct Fx {
     _tmp: tempfile::TempDir,
     data: PathBuf,
     watched: PathBuf,
+    docs: PathBuf,
 }
 
 /// Data dir with trusted dev key + installed baseline signatures.
@@ -29,8 +30,10 @@ fn fixture(name: &str) -> (Fx, Config) {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
     let watched = tmp.path().join("watched");
+    let docs = tmp.path().join("Documents");
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&watched).unwrap();
+    std::fs::create_dir_all(&docs).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -59,11 +62,17 @@ fn fixture(name: &str) -> (Fx, Config) {
     cfg.debounce = Duration::from_millis(100);
     cfg.first_update_delay = Duration::from_secs(3600);
     cfg.watch_roots = Some(vec![watched.clone()]);
+    cfg.shield_roots = Some(vec![docs.clone()]);
+    cfg.firewall_refresh = Duration::ZERO;
+    // Only the dedicated behaviour test runs a monitor: in a parallel run,
+    // every service would otherwise kill the other tests' lookalike processes.
+    cfg.behavior = false;
     (
         Fx {
             _tmp: tmp,
             data,
             watched,
+            docs,
         },
         cfg,
     )
@@ -244,5 +253,120 @@ fn user_channel_serves_data_but_refuses_admin_actions() {
     );
     // The admin channel still serves data requests too.
     assert!(call(&h, &Request::Quarantine).quarantine.is_some());
+    h.shutdown();
+}
+
+fn random_bytes(n: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+#[test]
+fn ransomware_attack_is_detected_frozen_and_rolled_back() {
+    let (fx, cfg) = fixture("rw");
+    let h = service::start(&cfg).unwrap();
+    let mut originals = Vec::new();
+    for i in 0..6u64 {
+        let p = fx.docs.join(format!("contract-{i}.docx"));
+        let content = [b"PK\x03\x04".as_slice(), &random_bytes(4000, 10 + i)].concat();
+        std::fs::write(&p, &content).unwrap();
+        originals.push((p, content));
+    }
+    // Wait until every original has been versioned.
+    assert!(
+        wait_until(Duration::from_secs(15), || h
+            .shared()
+            .status()
+            .shield
+            .protected_files
+            >= 6),
+        "{:?}",
+        h.shared().status().shield
+    );
+
+    // Attack: overwrite with random bytes.
+    for (i, (p, _)) in originals.iter().enumerate() {
+        std::fs::write(p, random_bytes(4000, 900 + i as u64)).unwrap();
+    }
+    assert!(
+        wait_until(Duration::from_secs(15), || h
+            .shared()
+            .status()
+            .shield
+            .incident
+            .is_some()),
+        "incident raised"
+    );
+    let st = call(&h, &Request::Status).status.unwrap();
+    let inc = st.shield.incident.unwrap();
+    assert!(inc.reason.contains("no longer match"), "{}", inc.reason);
+    assert!(st.realtime.last_threat.unwrap().contains("Ransomware"));
+    let listed = ss_ipc::call(h.user_endpoint(), &Request::Incidents { limit: 5 })
+        .unwrap()
+        .incidents
+        .unwrap();
+    assert_eq!(listed[0].status, "active");
+
+    let rep = ss_shield::rollback(&fx.data, inc.id).unwrap();
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    for (p, content) in &originals {
+        assert_eq!(
+            &std::fs::read(p).unwrap(),
+            content,
+            "{} restored",
+            p.display()
+        );
+    }
+    assert!(
+        wait_until(Duration::from_secs(6), || h
+            .shared()
+            .status()
+            .shield
+            .incident
+            .is_none()),
+        "unfrozen after rollback"
+    );
+    h.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn behavior_shield_stops_a_shadow_copy_deletion_lookalike() {
+    let (fx, mut cfg) = fixture("beh");
+    cfg.behavior = true;
+    let h = service::start(&cfg).unwrap();
+    assert!(wait_until(Duration::from_secs(5), || h
+        .shared()
+        .status()
+        .behavior
+        .enabled));
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "sleep 30 # vssadmin delete shadows /all"])
+        .spawn()
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(10), || child
+            .try_wait()
+            .unwrap()
+            .is_some()),
+        "process terminated"
+    );
+    let st = h.shared().status();
+    assert!(st.behavior.detections >= 1);
+    assert!(st.behavior.last.unwrap().contains("BH-001"));
+    let threats = ss_store::Store::open(fx.data.join("secureshield.db"))
+        .unwrap()
+        .threats(0, 10)
+        .unwrap();
+    assert!(threats
+        .iter()
+        .any(|t| t.detection_name == "Behavior.ShadowCopyDeletion" && t.action == "blocked"));
     h.shutdown();
 }

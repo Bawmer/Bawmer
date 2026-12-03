@@ -1,0 +1,18 @@
+[package]
+name = "ss-behavior"
+description = "SecureShield behaviour shield: process rules (shadow-copy deletion, Office spawning shells, encoded PowerShell, LOLBin downloads, masquerading executables, reverse shells) and persistence watch."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ss-core.workspace = true
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+
+[lints]
+workspace = true

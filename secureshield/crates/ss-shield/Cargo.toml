@@ -1,0 +1,25 @@
+[package]
+name = "ss-shield"
+description = "SecureShield ransomware shield: canary files, last-known-good versions of protected folders, encryption burst detection, incident freeze and rollback."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ss-store.workspace = true
+ss-platform.workspace = true
+sha2.workspace = true
+hex.workspace = true
+zstd.workspace = true
+getrandom.workspace = true
+serde_json.workspace = true
+walkdir.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

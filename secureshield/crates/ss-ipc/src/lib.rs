@@ -49,6 +49,13 @@ pub enum Request {
     },
     /// Scheduled scans with their next run.
     Schedules,
+    /// Ransomware incidents.
+    Incidents {
+        /// Maximum rows (≤ 100).
+        limit: u32,
+    },
+    /// Active network connections.
+    Connections,
 }
 
 impl Request {
@@ -63,10 +70,121 @@ impl Request {
                 | Self::Quarantine
                 | Self::History { .. }
                 | Self::Schedules
+                | Self::Incidents { .. }
+                | Self::Connections
                 | Self::Update
                 | Self::ScanNow { full: false }
         )
     }
+}
+
+/// A ransomware incident.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncidentItem {
+    /// Id.
+    pub id: i64,
+    /// Start (Unix seconds).
+    pub started_at: i64,
+    /// End.
+    pub ended_at: Option<i64>,
+    /// Reason.
+    pub reason: String,
+    /// `active`, `rolled_back`, `resolved`.
+    pub status: String,
+    /// Files affected.
+    pub affected: Vec<String>,
+    /// Suspect processes (`name (pid) path`).
+    pub suspects: Vec<String>,
+}
+
+/// Ransomware shield state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShieldStatus {
+    /// Shield running.
+    pub enabled: bool,
+    /// Protected folders.
+    pub roots: Vec<String>,
+    /// Files with a stored version.
+    pub protected_files: u64,
+    /// Stored versions.
+    pub versions: u64,
+    /// Bytes stored (uncompressed).
+    pub stored_bytes: u64,
+    /// The active incident.
+    pub incident: Option<IncidentItem>,
+}
+
+/// Behaviour shield state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BehaviorStatus {
+    /// Running.
+    pub enabled: bool,
+    /// Number of rules.
+    pub rules: u32,
+    /// Detections since start.
+    pub detections: u64,
+    /// Last detection.
+    pub last: Option<String>,
+}
+
+/// A firewall profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FwProfile {
+    /// `Domain` / `Private` / `Public`.
+    pub name: String,
+    /// On.
+    pub enabled: bool,
+    /// Default inbound action.
+    pub default_inbound: String,
+    /// Inbound allow rules apply.
+    pub allow_inbound_rules: bool,
+}
+
+/// A SecureShield firewall rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FwRuleItem {
+    /// Rule name.
+    pub name: String,
+    /// `in` / `out`.
+    pub direction: String,
+    /// `allow` / `block`.
+    pub action: String,
+    /// Program.
+    pub program: String,
+    /// Enabled.
+    pub enabled: bool,
+}
+
+/// Firewall state (Windows).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirewallStatus {
+    /// Management available on this OS.
+    pub available: bool,
+    /// Stealth mode on the Public profile.
+    pub stealth: bool,
+    /// Profiles.
+    pub profiles: Vec<FwProfile>,
+    /// Categories of connected networks.
+    pub active_categories: Vec<String>,
+    /// SecureShield rules.
+    pub rules: Vec<FwRuleItem>,
+}
+
+/// An active connection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnItem {
+    /// `tcp` / `tcp6`.
+    pub proto: String,
+    /// Local address.
+    pub local: String,
+    /// Remote address.
+    pub remote: String,
+    /// State.
+    pub state: String,
+    /// Process id.
+    pub pid: Option<u32>,
+    /// Process name.
+    pub process: Option<String>,
 }
 
 /// One detection.
@@ -185,6 +303,15 @@ pub struct ServiceStatus {
     pub schedules: usize,
     /// A scheduled or requested scan is running.
     pub scan_running: bool,
+    /// Ransomware shield.
+    #[serde(default)]
+    pub shield: ShieldStatus,
+    /// Behaviour shield.
+    #[serde(default)]
+    pub behavior: BehaviorStatus,
+    /// Firewall.
+    #[serde(default)]
+    pub firewall: FirewallStatus,
 }
 
 /// Responses.
@@ -210,6 +337,12 @@ pub struct Response {
     /// Payload for [`Request::Schedules`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedules: Option<Vec<ScheduleItem>>,
+    /// Payload for [`Request::Incidents`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incidents: Option<Vec<IncidentItem>>,
+    /// Payload for [`Request::Connections`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connections: Option<Vec<ConnItem>>,
 }
 
 impl Response {

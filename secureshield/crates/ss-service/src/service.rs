@@ -49,6 +49,12 @@ pub struct Config {
     pub schedule_poll: Duration,
     /// Override of the watched roots (tests); `None` = `targets::realtime_roots()`.
     pub watch_roots: Option<Vec<PathBuf>>,
+    /// Override of the ransomware-shield folders; `None` = `ss_shield::default_roots()`.
+    pub shield_roots: Option<Vec<PathBuf>>,
+    /// Run the behaviour shield (process rules).
+    pub behavior: bool,
+    /// How often the firewall status is refreshed.
+    pub firewall_refresh: Duration,
 }
 
 impl Config {
@@ -61,6 +67,9 @@ impl Config {
             first_update_delay: Duration::from_secs(120),
             schedule_poll: Duration::from_secs(30),
             watch_roots: None,
+            shield_roots: None,
+            behavior: true,
+            firewall_refresh: Duration::from_secs(60),
         }
     }
 }
@@ -79,19 +88,22 @@ struct Snapshot {
 /// State shared by all threads.
 #[derive(Debug)]
 pub struct Shared {
-    shutdown: AtomicBool,
+    pub(crate) shutdown: AtomicBool,
     paused_until: AtomicI64,
     events: AtomicU64,
     scanned: AtomicU64,
-    threats: AtomicU64,
+    pub(crate) threats: AtomicU64,
     dropped: AtomicU64,
     sig_gen: AtomicU64,
     scan_running: AtomicBool,
     scan_cancel: AtomicBool,
-    last_threat: Mutex<Option<String>>,
+    pub(crate) last_threat: Mutex<Option<String>>,
     watched: Mutex<Vec<String>>,
     snapshot: Mutex<Snapshot>,
     started: Instant,
+    pub(crate) shield_status: Mutex<ss_ipc::ShieldStatus>,
+    pub(crate) behavior_status: Mutex<ss_ipc::BehaviorStatus>,
+    pub(crate) firewall_status: Mutex<ss_ipc::FirewallStatus>,
 }
 
 impl Shared {
@@ -110,6 +122,9 @@ impl Shared {
             watched: Mutex::new(Vec::new()),
             snapshot: Mutex::new(Snapshot::default()),
             started: Instant::now(),
+            shield_status: Mutex::new(ss_ipc::ShieldStatus::default()),
+            behavior_status: Mutex::new(ss_ipc::BehaviorStatus::default()),
+            firewall_status: Mutex::new(ss_ipc::FirewallStatus::default()),
         }
     }
 
@@ -124,6 +139,9 @@ impl Shared {
         // mutex inside one expression would deadlock.
         let watched = lock(&self.watched).clone();
         let last_threat = lock(&self.last_threat).clone();
+        let shield = lock(&self.shield_status).clone();
+        let behavior = lock(&self.behavior_status).clone();
+        let firewall = lock(&self.firewall_status).clone();
         let paused = self.paused_until.load(Ordering::Relaxed);
         ServiceStatus {
             version: env!("CARGO_PKG_VERSION").into(),
@@ -146,11 +164,14 @@ impl Shared {
             update_last_error: snap.update_last_error,
             schedules: snap.schedules,
             scan_running: self.scan_running.load(Ordering::Relaxed),
+            shield,
+            behavior,
+            firewall,
         }
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -220,6 +241,8 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
         Agent::open(&cfg.data_dir, Limits::default()).map_err(|e| format!("open agent: {e}"))?;
     let maint_agent =
         Agent::open(&cfg.data_dir, Limits::default()).map_err(|e| format!("open agent: {e}"))?;
+    let behavior_agent =
+        Agent::open(&cfg.data_dir, Limits::default()).map_err(|e| format!("open agent: {e}"))?;
     let endpoint = Endpoint::for_data_dir(&cfg.data_dir, &cfg.instance);
     let server = Server::bind(&endpoint)
         .map_err(|e| format!("control channel {}: {e}", endpoint.0.display()))?;
@@ -241,6 +264,30 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
         .unwrap_or_else(ss_agent::targets::realtime_roots);
 
     let mut threads = Vec::new();
+    let (beh_tx, beh_rx) = mpsc::channel::<crate::protect::BehaviorCmd>();
+    {
+        let shared = shared.clone();
+        let data_dir = cfg.data_dir.clone();
+        let shield_roots = cfg
+            .shield_roots
+            .clone()
+            .unwrap_or_else(ss_shield::default_roots);
+        let debounce = cfg.debounce;
+        let tx = beh_tx.clone();
+        threads.push(spawn("shield", move || {
+            crate::protect::shield_thread(&data_dir, shield_roots, debounce, &shared, &tx);
+        }));
+    }
+    if cfg.behavior {
+        let shared = shared.clone();
+        let data_dir = cfg.data_dir.clone();
+        threads.push(spawn("behavior", move || {
+            crate::protect::behavior_thread(&behavior_agent, &data_dir, &beh_rx, &shared);
+        }));
+    } else {
+        drop((behavior_agent, beh_rx));
+    }
+    drop(beh_tx);
     {
         let shared = shared.clone();
         let debounce = cfg.debounce;
@@ -587,6 +634,7 @@ fn run_scan(agent: &mut Agent, shared: &Shared, full: Option<bool>) {
 fn maintenance(mut agent: Agent, cfg: &Config, rx: &mpsc::Receiver<MaintCmd>, shared: &Shared) {
     let mut next_update = Instant::now() + cfg.first_update_delay;
     let mut next_schedule = Instant::now();
+    let mut next_firewall = Instant::now();
     let mut seen_gen = shared.sig_gen.load(Ordering::Relaxed);
     refresh_snapshot(&agent, shared);
     while !shared.shutdown.load(Ordering::Relaxed) {
@@ -618,6 +666,10 @@ fn maintenance(mut agent: Agent, cfg: &Config, rx: &mpsc::Receiver<MaintCmd>, sh
             next_update = Instant::now() + update_interval(&agent);
             do_update(&mut agent, shared);
         }
+        if !cfg.firewall_refresh.is_zero() && Instant::now() >= next_firewall {
+            next_firewall = Instant::now() + cfg.firewall_refresh;
+            crate::protect::refresh_firewall(shared);
+        }
         refresh_snapshot(&agent, shared);
     }
 }
@@ -636,7 +688,9 @@ fn handle(req: &Request, tx: &mpsc::Sender<MaintCmd>, shared: &Shared) -> Respon
         Request::Threats { .. }
         | Request::Quarantine
         | Request::History { .. }
-        | Request::Schedules => {
+        | Request::Schedules
+        | Request::Incidents { .. }
+        | Request::Connections => {
             Response::err("internal: data request routed to the command handler")
         }
         Request::Pause { minutes } => {
@@ -763,6 +817,16 @@ fn data(req: &Request, store: Option<&ss_store::Store>) -> Option<Response> {
                 ),
                 ..Response::default()
             }
+        }),
+        Request::Incidents { limit } => Ok(Response {
+            ok: true,
+            incidents: Some(crate::protect::incidents(store, limit)),
+            ..Response::default()
+        }),
+        Request::Connections => Ok(Response {
+            ok: true,
+            connections: Some(crate::protect::connections()),
+            ..Response::default()
         }),
         _ => return None,
     };
