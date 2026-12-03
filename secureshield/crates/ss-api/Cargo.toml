@@ -1,0 +1,39 @@
+[package]
+name = "ss-api"
+description = "SecureShield account backend: accounts, sessions, TOTP 2FA, devices, signed licenses, Paddle/Stripe webhooks, cloud hash reputation, hosted breach lookups, opt-in telemetry, E2E sync storage. PostgreSQL."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ss-api"
+path = "src/main.rs"
+
+[dependencies]
+ss-core.workspace = true
+ss-sigdb.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+deadpool-postgres = "0.15"
+argon2 = "0.5"
+hmac = "0.12"
+sha1 = "0.10"
+sha2.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+data-encoding = "2.6"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+jiff = "0.2"
+ureq.workspace = true
+
+[dev-dependencies]
+ureq.workspace = true
+
+[lints]
+workspace = true

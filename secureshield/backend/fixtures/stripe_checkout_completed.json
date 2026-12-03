@@ -1,0 +1,16 @@
+{
+  "id": "evt_stripe_checkout",
+  "object": "event",
+  "type": "checkout.session.completed",
+  "data": {
+    "object": {
+      "id": "cs_test_1",
+      "object": "checkout.session",
+      "mode": "subscription",
+      "client_reference_id": "__USER_ID__",
+      "customer": "cus_test1",
+      "subscription": "sub_stripe1",
+      "payment_status": "paid"
+    }
+  }
+}

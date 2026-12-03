@@ -1,0 +1,17 @@
+{
+  "event_id": "evt_01paddle_created",
+  "event_type": "subscription.created",
+  "occurred_at": "2026-12-01T10:00:00.000000Z",
+  "notification_id": "ntf_01test",
+  "data": {
+    "id": "sub_01test",
+    "status": "active",
+    "customer_id": "ctm_01test",
+    "currency_code": "EUR",
+    "billing_cycle": { "interval": "year", "frequency": 1 },
+    "current_billing_period": { "starts_at": "2026-12-01T10:00:00Z", "ends_at": "2100-01-01T00:00:00Z" },
+    "scheduled_change": null,
+    "items": [ { "price": { "id": "pri_01yearly" }, "quantity": 1 } ],
+    "custom_data": { "user_id": "__USER_ID__" }
+  }
+}

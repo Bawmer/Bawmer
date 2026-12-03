@@ -18,6 +18,7 @@ members = [
     "crates/ss-vault",
     "crates/ss-clean",
     "crates/ss-safebrowse",
+    "crates/ss-api",
     "crates/ss-ipc",
     "crates/ss-service",
     "crates/ss-ui",

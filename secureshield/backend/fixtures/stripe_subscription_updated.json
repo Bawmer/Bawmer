@@ -1,0 +1,16 @@
+{
+  "id": "evt_stripe_sub_updated",
+  "object": "event",
+  "type": "customer.subscription.updated",
+  "data": {
+    "object": {
+      "id": "sub_stripe1",
+      "object": "subscription",
+      "customer": "cus_test1",
+      "status": "active",
+      "cancel_at_period_end": false,
+      "metadata": {},
+      "items": { "data": [ { "id": "si_1", "current_period_end": 4102444800, "price": { "id": "price_yearly" } } ] }
+    }
+  }
+}
