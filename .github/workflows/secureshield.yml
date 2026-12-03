@@ -172,7 +172,6 @@ jobs:
         with: { workspaces: secureshield }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.14.3" }
       - uses: actions/setup-node@v4
@@ -181,7 +180,8 @@ jobs:
         run: "! grep -rn 'unsafe *{' crates/ss-mobile/src"
       - run: node crates/ss-api/console/console_test.mjs
       - run: cargo install cargo-ndk --version 4.1.2 --locked
-      - run: sdkmanager --install "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0"
+      # The runner image ships the SDK (ANDROID_HOME); add the pinned NDK/platform.
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0" > /dev/null
       - run: ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358 ./apps/android/build.sh
       - uses: actions/upload-artifact@v4
         with:
