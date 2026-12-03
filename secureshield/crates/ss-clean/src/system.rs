@@ -252,6 +252,34 @@ impl DndMode {
     pub fn silenced(self) -> bool {
         self.silenced_with(ss_platform::perf::quiet_time())
     }
+
+    /// The setting file in the user folder.
+    pub fn path() -> std::path::PathBuf {
+        crate::user_dir().join("dnd.json")
+    }
+
+    /// Load from `path`; missing or unreadable = [`DndMode::Auto`].
+    pub fn load(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| {
+                let v: serde_json::Value = serde_json::from_str(&t).ok()?;
+                Self::from_key(v.get("mode")?.as_str()?)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Save to `path`.
+    ///
+    /// # Errors
+    /// I/O.
+    pub fn save(self, path: &std::path::Path) -> crate::Result<()> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(path, format!("{{\"mode\":\"{}\"}}\n", self.key()))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -312,5 +340,13 @@ mod tests {
         }
         assert_eq!(DndMode::from_key("x"), None);
         let _ = DndMode::Auto.silenced();
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x/dnd.json");
+        assert_eq!(DndMode::load(&p), DndMode::Auto);
+        DndMode::On.save(&p).unwrap();
+        assert_eq!(DndMode::load(&p), DndMode::On);
+        std::fs::write(&p, "{bad").unwrap();
+        assert_eq!(DndMode::load(&p), DndMode::Auto);
+        assert!(DndMode::path().ends_with("dnd.json"));
     }
 }

@@ -88,6 +88,27 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
+/// Per-user settings folder (`%APPDATA%\\SecureShield`,
+/// `$XDG_DATA_HOME/secureshield` or `~/.local/share/secureshield`; the
+/// `SS_USER_DIR` variable overrides it). Holds the Do-Not-Disturb setting,
+/// the Bank Mode site list and the Secure Browser profile.
+pub fn user_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("SS_USER_DIR") {
+        return PathBuf::from(p);
+    }
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join(".local/share")));
+    base.unwrap_or_else(std::env::temp_dir).join(if cfg!(windows) {
+        "SecureShield"
+    } else {
+        "secureshield"
+    })
+}
+
 /// Folders the tools never write to, whatever the user selects: the system
 /// and program folders, and the root of a drive.
 pub fn protected(path: &Path) -> bool {
@@ -154,5 +175,6 @@ mod tests {
             assert!(!protected(&h.join("Downloads/a.zip")));
         }
         assert!(now() > 1_700_000_000);
+        assert!(user_dir().ends_with(if cfg!(windows) { "SecureShield" } else { "secureshield" }) || std::env::var_os("SS_USER_DIR").is_some());
     }
 }

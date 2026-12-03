@@ -328,3 +328,157 @@ fn vault_one_shot_workflow() {
     let raw = std::fs::read_to_string(d.path().join("v.ssv")).unwrap();
     assert!(!raw.contains("S3cret") && !raw.contains("Mail"));
 }
+
+fn clean_cmd(data: &Path, home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ssctl"))
+        .arg("--data-dir")
+        .arg(data)
+        .args(args)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("SS_USER_DIR", home.join("user"))
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .expect("run ssctl")
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one workflow over the Phase 8 commands
+fn clean_and_browser_workflow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let home = tmp.path().join("home");
+    let docs = home.join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let run = |args: &[&str]| clean_cmd(&data, &home, args);
+
+    std::fs::write(docs.join("a.bin"), vec![3u8; 4096]).unwrap();
+    std::fs::write(docs.join("b.bin"), vec![3u8; 4096]).unwrap();
+    std::fs::write(docs.join("big.iso"), vec![1u8; 9000]).unwrap();
+
+    // Free features.
+    let o = ok(&run(&[
+        "clean",
+        "large",
+        "--path",
+        &s(&docs),
+        "--min-mb",
+        "0",
+        "--top",
+        "1",
+    ]));
+    assert!(o.contains("big.iso") && o.contains("1 file(s)"), "{o}");
+    assert!(ok(&run(&["clean", "junk"])).contains("can be freed"));
+    assert!(ok(&run(&["clean", "startup", "list"])).contains("item(s)"));
+    assert!(ok(&run(&["clean", "top", "-n", "3"])).contains("CPU"));
+    assert!(ok(&run(&["clean", "dnd"])).contains("do-not-disturb auto"));
+    assert!(ok(&run(&["browser", "info"])).contains("profile"));
+
+    let secret = docs.join("secret.txt");
+    std::fs::write(&secret, b"pin 1234").unwrap();
+    assert!(ok(&run(&["clean", "shred", &s(&secret)])).contains("add --yes"));
+    assert!(secret.exists());
+    assert!(ok(&run(&["clean", "shred", "--yes", &s(&secret)])).contains("shredded 1 file(s)"));
+    assert!(!secret.exists());
+
+    // Premium features are refused on Free (new installs start on the trial).
+    ok(&run(&["license", "set", "free"]));
+    for args in [
+        &["clean", "dupes", "--path", &s(&docs), "--min-kb", "1"][..],
+        &["clean", "boost"],
+        &["clean", "dnd", "on"],
+        &["clean", "browser"],
+        &["browser", "bank", "mybank.example"],
+    ] {
+        let o = run(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&o.stderr).contains("Premium"),
+            "{args:?}"
+        );
+    }
+
+    ok(&run(&["license", "set", "trial"]));
+    let o = ok(&run(&[
+        "clean",
+        "dupes",
+        "--path",
+        &s(&docs),
+        "--min-kb",
+        "1",
+    ]));
+    assert!(o.contains("1 group(s)"), "{o}");
+    let o = ok(&run(&[
+        "clean",
+        "dupes",
+        "--path",
+        &s(&docs),
+        "--min-kb",
+        "1",
+        "--apply",
+    ]));
+    assert!(o.contains("freed 4.0 KB"), "{o}");
+    assert!(docs.join("a.bin").exists() != docs.join("b.bin").exists());
+    assert!(ok(&run(&["clean", "dnd", "on"])).contains("do-not-disturb on"));
+    assert!(ok(&run(&["clean", "boost"])).contains("startup"));
+
+    // Browser data of a (fake, closed) Chromium profile.
+    let prof = home.join(".config/chromium/Default");
+    std::fs::create_dir_all(prof.join("Sessions")).unwrap();
+    std::fs::write(prof.join("Preferences"), "{}").unwrap();
+    std::fs::write(prof.join("Sessions/s1"), b"tabs").unwrap();
+    std::fs::write(prof.join("Login Data"), b"keep").unwrap();
+    let o = ok(&run(&[
+        "clean",
+        "browser",
+        "--browser",
+        "chromium",
+        "--item",
+        "sessions",
+    ]));
+    assert!(o.contains("Would clear sessions"), "{o}");
+    if cfg!(unix) {
+        let o = ok(&run(&[
+            "clean",
+            "browser",
+            "--browser",
+            "chromium",
+            "--item",
+            "sessions",
+            "--apply",
+        ]));
+        assert!(o.contains("removed 1 file(s)"), "{o}");
+        assert!(!prof.join("Sessions").exists() && prof.join("Login Data").exists());
+    }
+    assert_eq!(
+        run(&["clean", "browser", "--item", "passwords"])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // Bank Mode site list.
+    assert!(ok(&run(&[
+        "browser",
+        "banks",
+        "add",
+        "https://www.mybank.example/login"
+    ]))
+    .contains("added mybank.example"));
+    assert!(ok(&run(&["browser", "banks", "list"])).contains("1 site(s)"));
+    assert!(ok(&run(&["browser", "banks", "remove", "mybank.example"])).contains("removed"));
+    assert_eq!(
+        run(&["browser", "banks", "remove", "mybank.example"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run(&["browser", "secure", "javascript:alert(1)"])
+            .status
+            .code(),
+        Some(2)
+    );
+}

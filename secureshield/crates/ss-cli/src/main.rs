@@ -5,6 +5,7 @@
 //! `%ProgramData%\SecureShield` (Windows) / `$XDG_DATA_HOME/secureshield`.
 
 mod breach;
+mod clean;
 mod privacy;
 mod protect;
 mod vault;
@@ -112,6 +113,12 @@ enum Cmd {
     /// Camera/microphone use, app permissions, trackers, monthly report.
     #[command(subcommand)]
     Privacy(privacy::PrivacyCmd),
+    /// Junk cleaner, startup manager, large/duplicate files, shredder, Boost, monitor, DND.
+    #[command(subcommand)]
+    Clean(clean::CleanCmd),
+    /// Secure Browser and Bank Mode.
+    #[command(subcommand)]
+    Browser(clean::BrowserCmd),
     /// Detection history.
     Threats {
         /// Number of events to show.
@@ -406,6 +413,8 @@ fn run(cmd: Cmd, data_dir: &Path) -> CmdResult {
         Cmd::Vault(a) => vault::vault(data_dir, a),
         Cmd::Breach(c) => breach::breach(data_dir, c),
         Cmd::Privacy(c) => privacy::privacy(data_dir, c),
+        Cmd::Clean(c) => clean::clean(data_dir, c),
+        Cmd::Browser(c) => clean::browser(data_dir, c),
     }
 }
 

@@ -151,6 +151,18 @@ pub fn find() -> Option<BrowserBin> {
         })
 }
 
+/// The unpacked SecureShield Chromium extension: `SS_EXTENSION_DIR`, else
+/// `extensions/chrome` next to the running program (installed layout).
+pub fn extension_dir() -> Option<PathBuf> {
+    let dir = std::env::var_os("SS_EXTENSION_DIR").map(PathBuf::from).or_else(|| {
+        std::env::current_exe()
+            .ok()?
+            .parent()
+            .map(|d| d.join("extensions").join("chrome"))
+    })?;
+    dir.join("manifest.json").is_file().then_some(dir)
+}
+
 /// Host of an `http(s)` URL (lower case, without port or brackets).
 pub fn host_of(url: &str) -> Option<String> {
     let rest = url

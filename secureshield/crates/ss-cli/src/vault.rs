@@ -158,7 +158,7 @@ pub enum VaultCmd {
 
 /// Is Premium (or the trial) active? Asked from the service; the local
 /// database as fallback; Free if neither answers.
-fn premium(data_dir: &Path) -> bool {
+pub(crate) fn premium(data_dir: &Path) -> bool {
     if let Ok(r) = crate::vpn::call(data_dir, &ss_ipc::Request::Status) {
         if let Some(st) = r.status {
             return st.license.tier != "free";

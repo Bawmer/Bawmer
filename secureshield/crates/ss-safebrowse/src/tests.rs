@@ -213,6 +213,14 @@ fn real_browser_sessions() {
 }
 
 #[test]
+fn extension_lookup() {
+    // Test binaries have no installed extension next to them.
+    if std::env::var_os("SS_EXTENSION_DIR").is_none() {
+        assert_eq!(extension_dir(), None);
+    }
+}
+
+#[test]
 fn launch_errors_clean_up() {
     let mut o = LaunchOptions::new(Mode::Bank, "https://a.example".into());
     o.browser = Some(PathBuf::from("/definitely/not/a/browser"));
