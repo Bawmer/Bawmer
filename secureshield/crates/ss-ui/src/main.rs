@@ -53,6 +53,7 @@ fn main() -> ExitCode {
         Some("shield") => app::Page::Shield,
         Some("firewall") => app::Page::Firewall,
         Some("vpn") => app::Page::Vpn,
+        Some("web") => app::Page::Web,
         Some("quarantine") => app::Page::Quarantine,
         Some("history") => app::Page::History,
         Some("settings") => app::Page::Settings,

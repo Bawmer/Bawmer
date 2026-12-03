@@ -247,6 +247,11 @@ pub fn tiles(status: Option<&ServiceStatus>, now: i64) -> Vec<Tile> {
         Some(b) if b.enabled => (TileState::On, b.detections.to_string()),
         _ => (TileState::Off, String::new()),
     };
+    let web = match status.map(|s| &s.web) {
+        Some(w) if w.enabled && w.error.is_some() => (TileState::Warn, String::new()),
+        Some(w) if w.enabled => (TileState::On, w.blocked_24h.to_string()),
+        _ => (TileState::Off, String::new()),
+    };
     let coming = |title| Tile {
         title,
         state: TileState::Coming,
@@ -290,7 +295,12 @@ pub fn tiles(status: Option<&ServiceStatus>, now: i64) -> Vec<Tile> {
             detail: vpn.1,
             premium: false,
         },
-        coming("tile.web"),
+        Tile {
+            title: "tile.web",
+            state: web.0,
+            detail: web.1,
+            premium: true,
+        },
         coming("tile.identity"),
     ]
 }
@@ -410,8 +420,9 @@ mod tests {
         let t = tiles(Some(&healthy()), NOW);
         assert_eq!(t[0].state, TileState::On);
         // Modules the service does not report as running are never "On".
-        assert!(t[2..6].iter().all(|x| x.state == TileState::Off), "{t:?}");
-        assert!(t[6..].iter().all(|x| x.state == TileState::Coming));
+        assert!(t[2..7].iter().all(|x| x.state == TileState::Off), "{t:?}");
+        assert!(t[7..].iter().all(|x| x.state == TileState::Coming));
+
         assert!(tiles(None, NOW).iter().all(|x| x.state != TileState::On));
     }
 
@@ -498,5 +509,26 @@ mod tests {
         let o = overview(Some(&st), &[], &[], Some(0), 1);
         assert!(o.issues.contains(&Issue::VpnBlocked));
         assert_eq!(o.state, State::Attention);
+    }
+
+    #[test]
+    fn web_tile_follows_the_shield() {
+        let mut st = healthy();
+        let web_tile = |st: &ServiceStatus| {
+            tiles(Some(st), 0)
+                .into_iter()
+                .find(|t| t.title == "tile.web")
+                .unwrap()
+        };
+        assert_eq!(web_tile(&st).state, TileState::Off);
+        st.web.enabled = true;
+        st.web.blocked_24h = 7;
+        let t = web_tile(&st);
+        assert_eq!(
+            (t.state, t.detail.as_str(), t.premium),
+            (TileState::On, "7", true)
+        );
+        st.web.error = Some("port 53 in use".into());
+        assert_eq!(web_tile(&st).state, TileState::Warn);
     }
 }

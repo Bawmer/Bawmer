@@ -5,7 +5,7 @@
 
 use ss_ipc::{
     ConnItem, GatewayItem, IncidentItem, LeakItem, QuarantineItem, Request, Response, ScanItem,
-    ScheduleItem, ServiceStatus, ThreatItem,
+    ScheduleItem, ServiceStatus, ThreatItem, WebEventItem, WebVerdictItem,
 };
 use ss_platform::ipc::Endpoint;
 use std::path::PathBuf;
@@ -36,6 +36,10 @@ pub struct Snapshot {
     pub gateways: Vec<GatewayItem>,
     /// Last leak-test result.
     pub leak: Option<LeakItem>,
+    /// Recent web / e-mail shield events.
+    pub web_events: Vec<WebEventItem>,
+    /// Result of the last "check a website".
+    pub web_check: Option<WebVerdictItem>,
     /// A VPN action (connect, leak test) is running.
     pub vpn_busy: bool,
     /// Number of completed polls (tests / first-paint).
@@ -154,6 +158,9 @@ impl Client {
             if let Ok(r) = self.call(&Request::Incidents { limit: 20 }) {
                 snap.incidents = r.incidents.unwrap_or_default();
             }
+            if let Ok(r) = self.call(&Request::WebEvents { limit: 20 }) {
+                snap.web_events = r.web_events.unwrap_or_default();
+            }
             if let Ok(r) = self.call(&Request::VpnGateways) {
                 snap.gateways = r.gateways.unwrap_or_default();
             }
@@ -270,6 +277,17 @@ impl Client {
     /// Run the leak test.
     pub fn vpn_leaktest(&self) {
         self.vpn(Request::VpnLeakTest);
+    }
+
+    /// Check a URL or host with the web shield.
+    pub fn web_check(&self, url: String) {
+        let c = self.clone();
+        lock(&self.snapshot).web_check = None;
+        std::thread::spawn(move || match c.call(&Request::WebCheck { url }) {
+            Ok(r) if r.ok => lock(&c.snapshot).web_check = r.web,
+            Ok(r) => c.set_notice(false, r.message.unwrap_or_default()),
+            Err(e) => c.set_notice(false, e.to_string()),
+        });
     }
 
     /// Run `ssctl args…` elevated (UAC) in the background, then refresh.

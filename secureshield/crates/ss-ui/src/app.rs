@@ -7,6 +7,7 @@ use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
 mod vpn_page;
+mod web_page;
 
 /// Pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,8 @@ pub enum Page {
     Firewall,
     /// VPN.
     Vpn,
+    /// Web & e-mail shield.
+    Web,
     /// Quarantine.
     Quarantine,
     /// Scan history.
@@ -59,6 +62,10 @@ pub struct App {
     vpn_choice: Option<String>,
     /// Split-tunnel form.
     split: vpn_page::SplitForm,
+    /// "Check a website" field.
+    web_url: String,
+    /// Allow/block domain field.
+    web_domain: String,
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
 }
@@ -99,6 +106,8 @@ impl App {
             block_path: String::new(),
             vpn_choice: None,
             split: vpn_page::SplitForm::default(),
+            web_url: String::new(),
+            web_domain: String::new(),
             #[cfg(windows)]
             tray,
         }
@@ -220,6 +229,7 @@ impl App {
             (Page::Shield, "nav.shield"),
             (Page::Firewall, "nav.firewall"),
             (Page::Vpn, "nav.vpn"),
+            (Page::Web, "nav.web"),
             (Page::Quarantine, "nav.quarantine"),
             (Page::History, "nav.history"),
             (Page::Settings, "nav.settings"),
@@ -402,6 +412,9 @@ impl App {
                                     }
                                     (TileState::On, "tile.behavior", _) => {
                                         format!("{} {}", tile.detail, self.tr("beh.detections"))
+                                    }
+                                    (TileState::On, "tile.web", _) => {
+                                        format!("{} {}", tile.detail, self.tr("web.blocked_24h"))
                                     }
                                     (TileState::On, "tile.firewall", _)
                                         if !tile.detail.is_empty() =>
@@ -1042,6 +1055,7 @@ impl eframe::App for App {
                             Page::Shield => self.shield(ui, p, &snap),
                             Page::Firewall => self.firewall(ui, p, &snap),
                             Page::Vpn => self.vpn(ui, p, &snap),
+                            Page::Web => self.web(ui, p, &snap),
                             Page::Quarantine => self.quarantine(ui, p, &snap),
                             Page::History => self.history(ui, p, &snap),
                             Page::Settings => self.settings(ui, p, &snap),
