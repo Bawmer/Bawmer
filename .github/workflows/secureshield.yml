@@ -224,7 +224,8 @@ jobs:
           if ($p.AllowInboundRules -ne 'False' -or $p.DefaultInboundAction -ne 'Block') { throw "stealth not applied: $($p | Out-String)" }
           & $exe firewall stealth off
           $p = Get-NetFirewallProfile -Name Public
-          if ($p.AllowInboundRules -ne $before.AllowInboundRules) { throw 'stealth off did not restore AllowInboundRules' }
+          if ("$($p.AllowInboundRules)" -ne "$($before.AllowInboundRules)") { throw "AllowInboundRules: $($p.AllowInboundRules), was $($before.AllowInboundRules)" }
+          if ("$($p.DefaultInboundAction)" -ne "$($before.DefaultInboundAction)") { throw "DefaultInboundAction: $($p.DefaultInboundAction), was $($before.DefaultInboundAction)" }
           & $exe firewall block "$env:SystemRoot\System32\calc.exe" --in
           & $exe firewall reset
           if (Get-NetFirewallRule -Group SecureShield -ErrorAction SilentlyContinue) { throw 'reset left rules behind' }

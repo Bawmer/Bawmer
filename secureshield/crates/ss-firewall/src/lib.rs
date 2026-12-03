@@ -91,6 +91,10 @@ pub struct Profile {
     pub default_inbound: String,
     /// Whether inbound allow rules apply (false = stealth / shields up).
     pub allow_inbound_rules: bool,
+    /// `AllowInboundRules` as configured: `True`, `False` or `NotConfigured`
+    /// (restored exactly when stealth mode is switched off).
+    #[serde(default)]
+    pub allow_inbound_raw: String,
 }
 
 /// Firewall state.
@@ -227,14 +231,28 @@ pub fn parse_status(json: &str) -> Result<Status> {
             _ => "NotConfigured".into(),
         }
     };
+    // GpoBoolean: 0 False, 1 True, 2 NotConfigured.
+    let gpo = |x: &serde_json::Value, k: &str| -> String {
+        match &x[k] {
+            serde_json::Value::Number(n) => match n.as_i64() {
+                Some(0) => "False".into(),
+                Some(1) => "True".into(),
+                _ => "NotConfigured".into(),
+            },
+            serde_json::Value::Bool(b) => if *b { "True" } else { "False" }.into(),
+            serde_json::Value::String(t) if t.eq_ignore_ascii_case("true") => "True".into(),
+            serde_json::Value::String(t) if t.eq_ignore_ascii_case("false") => "False".into(),
+            _ => "NotConfigured".into(),
+        }
+    };
     let profiles: Vec<Profile> = as_list(&v["profiles"])
         .iter()
         .map(|p| Profile {
             name: s(p, "Name"),
             enabled: gp(p, "Enabled"),
             default_inbound: action_name(p, "DefaultInboundAction"),
-            allow_inbound_rules: !matches!(&p["AllowInboundRules"], serde_json::Value::Number(n) if n.as_i64() == Some(0))
-                && !matches!(&p["AllowInboundRules"], serde_json::Value::String(t) if t.eq_ignore_ascii_case("false")),
+            allow_inbound_rules: gpo(p, "AllowInboundRules") != "False",
+            allow_inbound_raw: gpo(p, "AllowInboundRules"),
         })
         .collect();
     let stealth = profiles
@@ -386,26 +404,41 @@ pub fn remove_all() -> Result<()> {
     }
 }
 
+/// PowerShell that restores the Public profile after stealth mode. Values
+/// are normalised to the three accepted spellings, so nothing from the
+/// database reaches the command line verbatim. Without saved values the
+/// Windows defaults (`NotConfigured`) are restored.
+pub fn stealth_off_script(previous: Option<(&str, &str)>) -> String {
+    let (inb, allow) = previous.unwrap_or(("NotConfigured", "NotConfigured"));
+    let norm = |v: &str, yes: &'static str, no: &'static str| {
+        if v.eq_ignore_ascii_case(yes) {
+            yes
+        } else if v.eq_ignore_ascii_case(no) {
+            no
+        } else {
+            "NotConfigured"
+        }
+    };
+    format!(
+        "Set-NetFirewallProfile -Name Public -DefaultInboundAction {} -AllowInboundRules {}",
+        norm(inb, "Allow", "Block"),
+        norm(allow, "True", "False")
+    )
+}
+
 /// Switch stealth mode on the Public profile. `previous` is the
-/// `(default_inbound, allow_inbound_rules)` to restore when switching off.
+/// `(default_inbound, allow_inbound_rules)` to restore when switching off,
+/// each `Allow`/`Block`/`NotConfigured` and `True`/`False`/`NotConfigured`.
 ///
 /// # Errors
 /// Unsupported platform, command errors.
-pub fn set_stealth(on: bool, previous: Option<(&str, bool)>) -> Result<()> {
+pub fn set_stealth(on: bool, previous: Option<(&str, &str)>) -> Result<()> {
     #[cfg(windows)]
     {
         let script = if on {
             "Set-NetFirewallProfile -Name Public -Enabled True -DefaultInboundAction Block -AllowInboundRules False -NotifyOnListen False".to_owned()
         } else {
-            let (inb, allow) = previous.unwrap_or(("Block", true));
-            let inb = if inb.eq_ignore_ascii_case("allow") {
-                "Allow"
-            } else if inb.eq_ignore_ascii_case("block") {
-                "Block"
-            } else {
-                "NotConfigured"
-            };
-            format!("Set-NetFirewallProfile -Name Public -DefaultInboundAction {inb} -AllowInboundRules {}", if allow { "True" } else { "False" })
+            stealth_off_script(previous)
         };
         powershell(&script)?;
         Ok(())
@@ -590,6 +623,26 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stealth_off_restores_exact_tristate() {
+        assert_eq!(
+            stealth_off_script(Some(("notconfigured", "NotConfigured"))),
+            "Set-NetFirewallProfile -Name Public -DefaultInboundAction NotConfigured -AllowInboundRules NotConfigured"
+        );
+        assert!(
+            stealth_off_script(Some(("block", "true"))).ends_with("Block -AllowInboundRules True")
+        );
+        assert!(
+            stealth_off_script(Some(("Allow; rm x", "1")))
+                .ends_with("NotConfigured -AllowInboundRules NotConfigured"),
+            "never verbatim"
+        );
+        assert!(stealth_off_script(None).contains("NotConfigured"));
+        let st = parse_status(r#"{"profiles":[{"Name":"Public","Enabled":1,"DefaultInboundAction":0,"AllowInboundRules":2}],"rules":[],"categories":[]}"#).unwrap();
+        assert_eq!(st.profiles[0].allow_inbound_raw, "NotConfigured");
+        assert!(st.profiles[0].allow_inbound_rules && !st.stealth);
+    }
 
     #[test]
     fn rule_names_are_stable_and_namespaced() {

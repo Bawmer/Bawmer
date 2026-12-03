@@ -270,7 +270,7 @@ pub fn firewall(data_dir: &Path, cmd: FirewallCmd) -> CmdResult {
                     .iter()
                     .find(|p| p.name.eq_ignore_ascii_case("public"))
                 {
-                    let prev = serde_json::json!({"inbound": p.default_inbound, "allow": p.allow_inbound_rules});
+                    let prev = serde_json::json!({"inbound": p.default_inbound, "allow": p.allow_inbound_raw});
                     if !s.stealth {
                         st.set_setting(STEALTH_PREV, &prev.to_string())?;
                     }
@@ -301,14 +301,17 @@ fn stealth_off(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .and_then(|st| st.get_setting(STEALTH_PREV).ok().flatten())
         .and_then(|j| serde_json::from_str(&j).ok());
-    let inbound = prev
-        .as_ref()
-        .and_then(|v| v["inbound"].as_str().map(str::to_owned));
-    let allow = prev
-        .as_ref()
-        .and_then(|v| v["allow"].as_bool())
-        .unwrap_or(true);
-    ss_firewall::set_stealth(false, Some((inbound.as_deref().unwrap_or("Block"), allow)))?;
+    // `allow` is "True"/"False"/"NotConfigured" (older saves: a bool).
+    let saved = prev.as_ref().filter(|v| v.is_object()).map(|v| {
+        let inbound = v["inbound"].as_str().unwrap_or("NotConfigured").to_owned();
+        let allow = match &v["allow"] {
+            serde_json::Value::Bool(b) => if *b { "True" } else { "False" }.to_owned(),
+            serde_json::Value::String(t) => t.clone(),
+            _ => "NotConfigured".to_owned(),
+        };
+        (inbound, allow)
+    });
+    ss_firewall::set_stealth(false, saved.as_ref().map(|(i, a)| (i.as_str(), a.as_str())))?;
     if let Ok(st) = store(data_dir) {
         let _ = st.set_setting(STEALTH_PREV, "null");
     }
