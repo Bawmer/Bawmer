@@ -79,8 +79,16 @@ pub fn nrpt_remove_script() -> String {
 }
 
 /// PowerShell that lists the DNS servers of connected adapters.
-const WINDOWS_SERVERS: &str = "Get-NetAdapter | Where-Object Status -eq 'Up' | \
-     Get-DnsClientServerAddress | ForEach-Object { $_.ServerAddresses }";
+/// DNS servers of the connected interfaces. Errors on single interfaces
+/// (virtual adapters without an IP stack) must not hide the others, so
+/// every cmdlet runs with `SilentlyContinue`; WMI is the fallback.
+const WINDOWS_SERVERS: &str = "$up = @(Get-NetAdapter -ErrorAction SilentlyContinue | \
+     Where-Object Status -eq 'Up' | ForEach-Object { $_.ifIndex }); \
+     $s = @(Get-DnsClientServerAddress -ErrorAction SilentlyContinue | \
+     Where-Object { $up -contains $_.InterfaceIndex } | ForEach-Object { $_.ServerAddresses }); \
+     if ($s.Count -eq 0) { $s = @(Get-CimInstance Win32_NetworkAdapterConfiguration \
+     -Filter 'IPEnabled=TRUE' -ErrorAction SilentlyContinue | ForEach-Object { $_.DNSServerSearchOrder }) }; \
+     $s | Where-Object { $_ } | ForEach-Object { \"$_\" }";
 
 /// `nameserver` lines of a resolv.conf.
 pub fn parse_resolv_conf(text: &str) -> Vec<IpAddr> {
@@ -134,8 +142,18 @@ const PROBE_FAILURES: u32 = 2;
 
 fn system_upstreams() -> Vec<SocketAddr> {
     if cfg!(windows) {
-        let out = ss_vpn::os::powershell(WINDOWS_SERVERS).unwrap_or_default();
-        return upstreams_from(out.lines().filter_map(|l| l.trim().parse().ok()));
+        let out = ss_vpn::os::powershell(WINDOWS_SERVERS).unwrap_or_else(|e| {
+            log::warn(&format!("could not read the DNS servers: {e}"));
+            String::new()
+        });
+        let ups = upstreams_from(out.lines().filter_map(|l| l.trim().parse().ok()));
+        if ups.is_empty() {
+            log::warn(&format!(
+                "no usable DNS servers found (got {:?})",
+                out.trim()
+            ));
+        }
+        return ups;
     }
     // systemd-resolved keeps the real servers here; resolv.conf has the stub.
     for f in ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"] {

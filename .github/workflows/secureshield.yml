@@ -413,9 +413,12 @@ jobs:
           # The runner itself must keep resolving names through the filter.
           Clear-DnsClientCache
           Resolve-DnsName -DnsOnly api.github.com -ErrorAction Stop | Select-Object -First 2 | Format-Table Name, IPAddress
-          for ($i = 0; $i -lt 30; $i++) { $st = & $ss web status; if ($st -match 'web shield\s+on' -and $st -match 'DNS filter\s+on .*listening') { break }; Start-Sleep 1 }
+          for ($i = 0; $i -lt 75; $i++) { $st = & $ss web status; if ($st -match 'web shield\s+on' -and $st -match 'DNS filter\s+on .*listening' -and -not ($st -match 'problem')) { break }; Start-Sleep 1 }
           $st
+          Get-NetAdapter | Format-Table Name, Status, ifIndex
+          Get-DnsClientServerAddress | Format-Table InterfaceAlias, InterfaceIndex, AddressFamily, ServerAddresses
           if ($st -notmatch 'web shield\s+on') { throw 'web shield not on (trial = Premium)' }
+          if ($st -match 'problem') { Get-Content "$env:ProgramData\SecureShield\logs\*" -Tail 30 -ErrorAction SilentlyContinue; throw 'web shield reports a problem' }
           & $ss web check http://malware.secureshield.test/x; if ($LASTEXITCODE -ne 3) { throw "malware check exit $LASTEXITCODE" }
           & $ss web check https://suspicious.secureshield.test/; if ($LASTEXITCODE -ne 2) { throw "suspicious check exit $LASTEXITCODE" }
           & $ss web check https://www.microsoft.com/; if ($LASTEXITCODE -ne 0) { throw "clean check exit $LASTEXITCODE" }
