@@ -311,6 +311,7 @@ jobs:
         run: |
           $ss = "$env:ProgramFiles\SecureShield\ssctl.exe"
           function Ss { & $ss @args; if ($LASTEXITCODE -ne 0) { throw "ssctl $args failed ($LASTEXITCODE)" } }
+          function RouteIf($ip) { (Find-NetRoute -RemoteIPAddress $ip -ErrorAction SilentlyContinue | Where-Object DestinationPrefix | Select-Object -First 1).InterfaceAlias }
           function Profiles { (Get-NetFirewallProfile | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.DefaultOutboundAction)" }) -join ',' }
           $dll = "$env:ProgramFiles\SecureShield\wintun.dll"
           $sig = Get-AuthenticodeSignature $dll
@@ -336,7 +337,7 @@ jobs:
             Ss vpn status
             if (!(Get-NetAdapter -Name SecureShield -ErrorAction SilentlyContinue)) { throw 'Wintun adapter missing' }
             if (!(Get-NetRoute -DestinationPrefix 100.97.0.0/16 -ErrorAction SilentlyContinue)) { throw 'split route missing' }
-            if (Get-NetRoute -DestinationPrefix 0.0.0.0/1 -ErrorAction SilentlyContinue) { throw 'include mode must not route everything' }
+            if ((RouteIf 1.1.1.1) -eq 'SecureShield') { throw 'include mode must not route everything' }
             if (!(Get-DnsClientNrptRule | Where-Object Namespace -eq '.secureshield.test')) { throw 'NRPT rule missing' }
             Get-NetIPAddress -InterfaceAlias SecureShield -AddressFamily IPv4 | Format-Table IPAddress, AddressState, PrefixOrigin
             Ss vpn leaktest
@@ -353,7 +354,7 @@ jobs:
             Ss vpn killswitch on
             Ss vpn connect demo-fra
             $st = & $ss vpn status; $st
-            if (!(Get-NetRoute -DestinationPrefix 0.0.0.0/1 -ErrorAction SilentlyContinue)) { throw 'full tunnel routes missing' }
+            if ((RouteIf 1.1.1.1) -ne 'SecureShield') { throw "1.1.1.1 is routed via $(RouteIf 1.1.1.1), not the tunnel" }
             if (!(Get-NetFirewallRule -Group 'SecureShield VPN' -ErrorAction SilentlyContinue)) { throw 'kill-switch rules missing' }
             if ((Profiles) -notmatch 'Block') { throw "outbound default not blocked: $(Profiles)" }
             Ss vpn leaktest
@@ -363,7 +364,7 @@ jobs:
             Start-Sleep 2
             if (Get-NetFirewallRule -Group 'SecureShield VPN' -ErrorAction SilentlyContinue) { throw 'kill-switch rules left after disconnect' }
             if ((Profiles) -ne $before) { throw "firewall defaults not restored: $before -> $(Profiles)" }
-            if (Get-NetRoute -DestinationPrefix 0.0.0.0/1 -ErrorAction SilentlyContinue) { throw 'full tunnel route left' }
+            if ((RouteIf 1.1.1.1) -eq 'SecureShield') { throw 'full tunnel route left' }
             if (!(Test-NetConnection github.com -Port 443 -InformationLevel Quiet)) { throw 'internet not back after disconnect' }
 
             "--- service crash while connected: restart recovery or reset releases everything"
@@ -373,7 +374,7 @@ jobs:
             Ss vpn reset
             if (Get-NetFirewallRule -Group 'SecureShield VPN' -ErrorAction SilentlyContinue) { throw 'kill-switch rules left after crash + reset' }
             if ((Profiles) -ne $before) { throw "firewall defaults not restored after crash: $(Profiles)" }
-            if (Get-NetRoute -DestinationPrefix 0.0.0.0/1 -ErrorAction SilentlyContinue) { throw 'full tunnel route left after crash' }
+            if ((RouteIf 1.1.1.1) -eq 'SecureShield') { throw 'full tunnel route left after crash' }
             for ($i = 0; $i -lt 60 -and (Get-Service SecureShield).Status -ne 'Running'; $i++) { Start-Sleep 1 }
             for ($i = 0; $i -lt 20; $i++) { & $ss service status *> $null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 1 }
             Ss vpn killswitch on
