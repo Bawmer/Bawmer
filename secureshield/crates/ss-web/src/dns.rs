@@ -11,7 +11,7 @@ use crate::policy::{Action, Shield, Verdict};
 use crate::target::Target;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -124,6 +124,7 @@ struct Inner {
     timeout: Duration,
     stop: AtomicBool,
     inflight: AtomicUsize,
+    handled: AtomicU64,
     on_event: OnEvent,
     local: SocketAddr,
 }
@@ -133,6 +134,7 @@ const MAX_INFLIGHT: usize = 128;
 impl Inner {
     /// Decide and answer one query (UDP or TCP payload).
     fn handle(&self, query: &[u8], tcp: bool) -> Option<Vec<u8>> {
+        self.handled.fetch_add(1, Ordering::Relaxed);
         let q = parse_query(query)?;
         let shield = self.shield.read().ok()?.clone();
         let verdict = Target::parse(&q.name).ok().map(|t| shield.check_target(&t));
@@ -247,6 +249,7 @@ impl DnsFilter {
             timeout: Duration::from_secs(3),
             stop: AtomicBool::new(false),
             inflight: AtomicUsize::new(0),
+            handled: AtomicU64::new(0),
             on_event,
             local,
         });
@@ -276,6 +279,12 @@ impl DnsFilter {
         if let Ok(mut u) = self.inner.upstreams.write() {
             *u = ups;
         }
+    }
+
+    /// Queries received so far (to check that the system really sends its
+    /// queries here after the OS rule was added).
+    pub fn handled(&self) -> u64 {
+        self.inner.handled.load(Ordering::Relaxed)
     }
 
     /// Current upstream resolvers.
@@ -347,6 +356,27 @@ fn tcp_loop(inner: &Arc<Inner>, l: &TcpListener) {
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+}
+
+/// Name used by [`probe`]: `.invalid` is reserved (RFC 6761), so every
+/// working recursive resolver answers it (NXDOMAIN) without contacting a
+/// real domain, and it is on no block list.
+pub const PROBE_NAME: &str = "secureshield-probe.invalid";
+
+/// Whether the resolver at `addr` answers at all: any response other than
+/// SERVFAIL (or none) counts. Used on the filter's own address before the
+/// system DNS is pointed at it, and while it is, so a filter whose
+/// upstreams are unreachable never takes name resolution down.
+pub fn probe(addr: SocketAddr, timeout: Duration) -> bool {
+    let id = u16::try_from(std::process::id() & 0xffff).unwrap_or(0x5353) ^ 0x2a2a;
+    let query = build_query(id, PROBE_NAME, 1);
+    let Ok(resp) = forward_udp(&query, addr, timeout) else {
+        return false;
+    };
+    let Some(q) = parse_query(&query) else {
+        return false;
+    };
+    answers(&resp, &query, &q) && resp[3] & 0x0f != 2
 }
 
 /// Build an A/AAAA query (tests, `ssctl web check --dns`).
@@ -590,5 +620,35 @@ mod tests {
         long.push(64);
         assert!(parse_query(&long).is_none());
         assert_eq!(answer_ips(&[1, 2, 3]), Vec::<std::net::IpAddr>::new());
+    }
+
+    #[test]
+    fn probe_needs_a_working_upstream() {
+        let (up, stop) = fake_upstream();
+        let shield = Arc::new(Shield::new(&WebLists::default(), WebSettings::default()));
+        let on: OnEvent = Arc::new(|_| {});
+        let good = DnsFilter::start(
+            "127.0.0.1:0".parse().unwrap(),
+            vec![up],
+            shield.clone(),
+            on.clone(),
+        )
+        .unwrap();
+        let before = good.handled();
+        assert!(probe(good.local_addr(), Duration::from_secs(5)));
+        assert_eq!(good.handled(), before + 1);
+        // No upstream: the filter answers SERVFAIL, so the probe fails.
+        let none =
+            DnsFilter::start("127.0.0.1:0".parse().unwrap(), Vec::new(), shield, on).unwrap();
+        assert!(!probe(none.local_addr(), Duration::from_secs(5)));
+        // Nothing listening at all.
+        let dead = UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert!(!probe(dead, Duration::from_millis(300)));
+        stop.store(true, Ordering::SeqCst);
+        good.stop();
+        none.stop();
     }
 }

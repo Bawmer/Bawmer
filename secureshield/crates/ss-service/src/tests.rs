@@ -730,3 +730,27 @@ fn web_shield_checks_filters_dns_and_scans_mail() {
     assert!(!r.ok && r.message.unwrap().contains("Premium"));
     h.shutdown();
 }
+
+/// With unreachable upstreams the filter runs, but the system DNS is never
+/// pointed at it (fail open), and the status says why.
+#[test]
+fn dns_filter_fails_open_without_working_upstreams() {
+    let (_fx, mut cfg) = fixture("web-failopen");
+    cfg.dns.apply_os = true;
+    let h = service::start(&cfg).unwrap();
+    assert!(wait_until(Duration::from_secs(30), || h
+        .shared()
+        .status()
+        .web
+        .error
+        .is_some_and(|e| e.contains("did not answer"))));
+    let st = h.shared().status().web;
+    assert!(st.dns_active, "the filter itself keeps running: {st:?}");
+    assert!(
+        !h.shared()
+            .web_dns_os
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "system DNS must stay unchanged"
+    );
+    h.shutdown();
+}

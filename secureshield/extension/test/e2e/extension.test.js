@@ -76,15 +76,21 @@ async function launch(profile, env = {}) {
       '--host-resolver-rules=MAP *.secureshield.test 127.0.0.1, MAP *.example.test 127.0.0.1, MAP paypa1.com 127.0.0.1',
     ],
   });
-  let [sw] = ctx.serviceWorkers();
-  sw ??= await ctx.waitForEvent('serviceworker', { timeout: 15000 });
-  // Wait until start-up finished (rules installed).
-  for (let i = 0; i < 50; i++) {
-    const n = await sw.evaluate(async () => (await chrome.declarativeNetRequest.getDynamicRules()).length);
-    if (n > 0) break;
-    await new Promise((r) => setTimeout(r, 100));
+  try {
+    const ours = (w) => w.url().startsWith(`chrome-extension://${EXT_ID}/`);
+    let sw = ctx.serviceWorkers().find(ours);
+    sw ??= await ctx.waitForEvent('serviceworker', { predicate: ours, timeout: 15000 });
+    // Wait until start-up finished (rules installed).
+    for (let i = 0; i < 50; i++) {
+      const n = await sw.evaluate(async () => (await chrome.declarativeNetRequest?.getDynamicRules())?.length ?? 0);
+      if (n > 0) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return { ctx, sw };
+  } catch (e) {
+    await ctx.close(); // never leave a browser behind (it keeps node alive)
+    throw e;
   }
-  return { ctx, sw };
 }
 
 /** Navigate; redirects and the HTTPS fallback may abort the first load. */

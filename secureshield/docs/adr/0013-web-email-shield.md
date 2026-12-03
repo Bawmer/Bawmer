@@ -31,6 +31,14 @@ What we do instead:
   - The service runs a resolver on 127.0.0.1:53. It answers blocked names with
     `0.0.0.0` / `::` and relays everything else byte for byte to the system's upstream
     resolvers, checking id and question.
+  - **Fail open.** Before the system DNS is pointed at the filter, a probe query
+    (`*.secureshield-probe.invalid`, RFC 6761) must come back through it. After the rule is
+    added, a unique probe name resolved by the Windows DNS client must reach the filter,
+    otherwise the rule is removed again. While the rule is active, the probe runs every 30 s;
+    two failures in a row hand DNS back to the system (the extension keeps protecting) until
+    the upstreams answer again.
+  - Upstreams are the active adapters' DNS servers, IPv4 first. Windows' `fec0:0:0:ffff::*`
+    placeholders and link-local addresses are skipped.
   - Windows: an NRPT rule for `.` (comment "SecureShield Web") points the DNS client at it.
     The rule is removed on stop, again at service start if a crash left it, by
     `ssctl web reset`, and by the uninstaller.

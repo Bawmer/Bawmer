@@ -71,7 +71,7 @@ in [ADR-0001](docs/adr/0001-architecture.md) and are created in the phase that f
 ## Build & run
 Requires Rust stable (≥ 1.89) and Node 22 (design tooling only).
 ```bash
-cargo test --workspace                  # 241 Rust unit + integration tests (VPN namespace/TUN tests: SS_NETNS_TESTS=1 SS_TUN_TESTS=1 as root)
+cargo test --workspace                  # 243 Rust unit + integration tests (VPN namespace/TUN tests: SS_NETNS_TESTS=1 SS_TUN_TESTS=1 as root)
 cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/demo.sh                       # keygen → sign → install → scan EICAR → quarantine → restore
 python3 scripts/bench.py                # 20k-file / ~1 GB throughput benchmark

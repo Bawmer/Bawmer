@@ -22,7 +22,7 @@ use ss_core::entitlement::{tier_allows, Feature};
 use ss_engine::Limits;
 use ss_ipc::{MailAttachmentItem, MailItem, Response, WebEventItem, WebStatus, WebVerdictItem};
 use ss_store::{Store, WebEventRow};
-use ss_web::dns::{DnsEvent, DnsFilter, OnEvent};
+use ss_web::dns::{probe, DnsEvent, DnsFilter, OnEvent};
 use ss_web::policy::SETTINGS_KEY;
 use ss_web::{mail, Action, Shield, Verdict, WebLists, WebSettings};
 use std::collections::HashMap;
@@ -101,13 +101,36 @@ pub fn upstreams_from(ips: impl IntoIterator<Item = IpAddr>) -> Vec<SocketAddr> 
     let mut out: Vec<SocketAddr> = Vec::new();
     for ip in ips {
         let a = SocketAddr::new(ip, 53);
-        if !ip.is_loopback() && !ip.is_unspecified() && !out.contains(&a) {
+        if usable_upstream(ip) && !out.contains(&a) {
             out.push(a);
         }
     }
+    // IPv4 first: many networks list IPv6 resolvers they cannot reach.
+    out.sort_by_key(SocketAddr::is_ipv6);
     out.truncate(4);
     out
 }
+
+/// Not loopback (that would be us), not unspecified, and not the IPv6
+/// placeholders Windows lists for adapters without IPv6 DNS
+/// (`fec0:0:0:ffff::1..3`, site-local) or link-local addresses (no scope).
+fn usable_upstream(ip: IpAddr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(_) => true,
+        IpAddr::V6(v6) => {
+            let top = v6.segments()[0] & 0xffc0;
+            top != 0xfec0 && top != 0xfe80
+        }
+    }
+}
+
+/// How long [`ss_web::dns::probe`] waits for the filter to answer.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Failed health checks in a row before the system DNS rule is removed.
+const PROBE_FAILURES: u32 = 2;
 
 fn system_upstreams() -> Vec<SocketAddr> {
     if cfg!(windows) {
@@ -124,6 +147,34 @@ fn system_upstreams() -> Vec<SocketAddr> {
         }
     }
     Vec::new()
+}
+
+/// After the NRPT rule was added: resolve a unique `.invalid` name through
+/// the Windows DNS client and check that the query reached the filter.
+/// The rule can take a moment to apply, so try a few times.
+fn system_uses_filter(f: &DnsFilter) -> bool {
+    for attempt in 0..4u32 {
+        let before = f.handled();
+        let name = format!("x{}-{attempt}.{}", ss_store::now(), ss_web::dns::PROBE_NAME);
+        let _ = ss_vpn::os::powershell(&format!(
+            "Clear-DnsClientCache; Resolve-DnsName -DnsOnly -QuickTimeout -Type A '{name}' -ErrorAction SilentlyContinue | Out-Null"
+        ));
+        if f.handled() > before {
+            return true;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    false
+}
+
+fn fmt_addrs(a: &[SocketAddr]) -> String {
+    if a.is_empty() {
+        return "none found".into();
+    }
+    a.iter()
+        .map(|s| s.ip().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Wire form of a verdict.
@@ -250,6 +301,7 @@ struct Web {
     counts: (usize, usize, usize),
     filter: Option<DnsFilter>,
     os_applied: bool,
+    probe_failures: u32,
     system: Vec<SocketAddr>,
     vpn: Option<Ipv4Addr>,
     error: Option<String>,
@@ -342,13 +394,33 @@ impl Web {
             }
             if self.dns.apply_os && !self.os_applied {
                 if let Some(f) = &self.filter {
+                    // Fail open: never point the system at a filter that
+                    // cannot forward (no or unreachable upstream resolvers).
+                    if f.upstreams().is_empty() || !probe(f.local_addr(), PROBE_TIMEOUT) {
+                        let msg = format!(
+                            "the DNS servers of this network ({}) did not answer; system DNS left unchanged, retrying",
+                            fmt_addrs(&f.upstreams())
+                        );
+                        log::warn(&msg);
+                        self.error = Some(msg);
+                        shared.web_dns_os.store(false, Ordering::SeqCst);
+                        return;
+                    }
                     let ip = match f.local_addr().ip() {
                         IpAddr::V4(v4) => v4,
                         IpAddr::V6(_) => Ipv4Addr::LOCALHOST,
                     };
                     match ss_vpn::os::powershell(&nrpt_apply_script(ip)) {
+                        Ok(_) if !system_uses_filter(f) => {
+                            let _ = ss_vpn::os::powershell(&nrpt_remove_script());
+                            let msg = "Windows did not send its DNS queries to the filter; system DNS left unchanged".to_owned();
+                            log::warn(&msg);
+                            self.error = Some(msg);
+                        }
                         Ok(_) => {
                             self.os_applied = true;
+                            self.probe_failures = 0;
+                            self.error = None;
                             log::info("system DNS now goes through the web shield filter");
                         }
                         Err(e) => {
@@ -389,11 +461,46 @@ impl Web {
                 f.set_upstreams(ups);
             }
         }
+        self.health_check(shared);
+        if self.dns.apply_os && !self.os_applied && self.want_filter() {
+            self.sync_filter(shared); // retry after an unreachable network
+        }
         self.blocked_24h = self
             .store()
             .web_blocked_since(ss_store::now() - 86_400)
             .unwrap_or(self.blocked_24h);
         self.publish(shared);
+    }
+
+    /// While the system DNS goes through the filter (and not through the
+    /// VPN, which has its own kill switch), check that it still resolves;
+    /// after [`PROBE_FAILURES`] failures in a row, give the system its DNS
+    /// back and keep only the extension-level protection until it recovers.
+    fn health_check(&mut self, shared: &Shared) {
+        let Some(f) = &self.filter else { return };
+        if !self.os_applied || self.vpn.is_some() {
+            self.probe_failures = 0;
+            return;
+        }
+        if probe(f.local_addr(), PROBE_TIMEOUT) {
+            self.probe_failures = 0;
+            return;
+        }
+        self.probe_failures += 1;
+        if self.probe_failures >= PROBE_FAILURES {
+            let msg = format!(
+                "the DNS servers of this network ({}) stopped answering; system DNS restored until they do",
+                fmt_addrs(&f.upstreams())
+            );
+            log::warn(&msg);
+            if let Err(e) = ss_vpn::os::powershell(&nrpt_remove_script()) {
+                log::warn(&format!("could not remove the DNS filter rule: {e}"));
+            }
+            self.os_applied = false;
+            self.probe_failures = 0;
+            self.error = Some(msg);
+            shared.web_dns_os.store(false, Ordering::SeqCst);
+        }
     }
 
     fn publish(&self, shared: &Shared) {
@@ -571,6 +678,7 @@ pub fn web_thread(
         counts: (0, 0, 0),
         filter: None,
         os_applied: false,
+        probe_failures: 0,
         system: Vec::new(),
         vpn: None,
         error: None,
@@ -643,13 +751,25 @@ mod tests {
         );
         assert_eq!(ips.len(), 3);
         let ups = upstreams_from(ips);
+        // fe80:: (link-local, scope lost) is not usable as an upstream.
+        assert_eq!(ups, vec!["192.0.2.1:53".parse::<SocketAddr>().unwrap()]);
+        // Windows placeholders (fec0:0:0:ffff::1..3) are dropped, IPv4 first.
+        let win = [
+            "fec0:0:0:ffff::1",
+            "2001:db8::53",
+            "fec0:0:0:ffff::2",
+            "168.63.129.16",
+            "168.63.129.16",
+        ]
+        .map(|s| s.parse::<IpAddr>().unwrap());
         assert_eq!(
-            ups,
+            upstreams_from(win),
             vec![
-                "192.0.2.1:53".parse::<SocketAddr>().unwrap(),
-                "[fe80::1]:53".parse().unwrap()
+                "168.63.129.16:53".parse::<SocketAddr>().unwrap(),
+                "[2001:db8::53]:53".parse().unwrap()
             ]
         );
+        assert_eq!(fmt_addrs(&[]), "none found");
     }
 
     #[test]

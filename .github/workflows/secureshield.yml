@@ -130,6 +130,7 @@ jobs:
   # ss-webhost (native messaging), offline and with the app.
   extension:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: secureshield/extension
@@ -141,7 +142,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: secureshield }
       - run: npm test
-      - run: npm install --no-save --no-package-lock playwright@1.49.1 && npx playwright install --with-deps chromium
+      - run: npm install --no-save --no-package-lock playwright@1.63.0 && npx playwright install --with-deps chromium
       - run: npm run e2e
 
   # Builds the Windows installer with an ephemeral signing key that is pinned
@@ -188,6 +189,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: installer-ci }
+      # Before the install: from then on DNS goes through the web shield filter.
+      - uses: actions/download-artifact@v4
+        with: { name: vpn-test-tools, path: vpn-tools }
       - name: Install silently
         run: |
           New-Item -Force -ItemType Directory "$env:USERPROFILE\Downloads" | Out-Null
@@ -325,8 +329,6 @@ jobs:
           foreach ($f in $orig.Keys) { if ([IO.File]::ReadAllText($f) -ne $orig[$f]) { throw "$f not restored" } }
           Start-Sleep 4
           if ((& $exe shield status | Out-String) -match 'ACTIVE') { throw 'incident still active after rollback' }
-      - uses: actions/download-artifact@v4
-        with: { name: vpn-test-tools, path: vpn-tools }
       - name: "VPN: Wintun, connect, leak test, split tunnel, kill switch, reset"
         run: |
           $ss = "$env:ProgramFiles\SecureShield\ssctl.exe"
@@ -408,6 +410,9 @@ jobs:
       - name: "Web shield: checks, DNS filter (NRPT), native host, e-mail scan"
         run: |
           $ss = "$env:ProgramFiles\SecureShield\ssctl.exe"
+          # The runner itself must keep resolving names through the filter.
+          Clear-DnsClientCache
+          Resolve-DnsName -DnsOnly api.github.com -ErrorAction Stop | Select-Object -First 2 | Format-Table Name, IPAddress
           for ($i = 0; $i -lt 30; $i++) { $st = & $ss web status; if ($st -match 'web shield\s+on' -and $st -match 'DNS filter\s+on .*listening') { break }; Start-Sleep 1 }
           $st
           if ($st -notmatch 'web shield\s+on') { throw 'web shield not on (trial = Premium)' }
