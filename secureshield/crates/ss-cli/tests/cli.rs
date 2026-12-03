@@ -337,6 +337,8 @@ fn clean_cmd(data: &Path, home: &Path, args: &[&str]) -> Output {
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("SS_USER_DIR", home.join("user"))
+        .env("LOCALAPPDATA", home.join("AppData/Local"))
+        .env("APPDATA", home.join("AppData/Roaming"))
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
         .output()
@@ -425,7 +427,11 @@ fn clean_and_browser_workflow() {
     assert!(ok(&run(&["clean", "boost"])).contains("startup"));
 
     // Browser data of a (fake, closed) Chromium profile.
-    let prof = home.join(".config/chromium/Default");
+    let prof = if cfg!(windows) {
+        home.join("AppData/Local/Chromium/User Data/Default")
+    } else {
+        home.join(".config/chromium/Default")
+    };
     std::fs::create_dir_all(prof.join("Sessions")).unwrap();
     std::fs::write(prof.join("Preferences"), "{}").unwrap();
     std::fs::write(prof.join("Sessions/s1"), b"tabs").unwrap();
@@ -439,19 +445,17 @@ fn clean_and_browser_workflow() {
         "sessions",
     ]));
     assert!(o.contains("Would clear sessions"), "{o}");
-    if cfg!(unix) {
-        let o = ok(&run(&[
-            "clean",
-            "browser",
-            "--browser",
-            "chromium",
-            "--item",
-            "sessions",
-            "--apply",
-        ]));
-        assert!(o.contains("removed 1 file(s)"), "{o}");
-        assert!(!prof.join("Sessions").exists() && prof.join("Login Data").exists());
-    }
+    let o = ok(&run(&[
+        "clean",
+        "browser",
+        "--browser",
+        "chromium",
+        "--item",
+        "sessions",
+        "--apply",
+    ]));
+    assert!(o.contains("removed 1 file(s)"), "{o}");
+    assert!(!prof.join("Sessions").exists() && prof.join("Login Data").exists());
     assert_eq!(
         run(&["clean", "browser", "--item", "passwords"])
             .status
