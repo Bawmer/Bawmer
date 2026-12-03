@@ -68,8 +68,12 @@ pub enum Feature {
     BreachMonitor,
     /// Encrypted password vault.
     PasswordVault,
-    /// Junk / startup / duplicate cleanup tools.
+    /// Junk cleaner, startup manager, large-file finder, file shredder.
+    CleanupBasic,
+    /// Duplicate finder, Boost, Do-Not-Disturb mode, browser-data shredder.
     Cleanup,
+    /// Hardened, isolated browser session.
+    SecureBrowser,
     /// Isolated banking browser mode.
     BankMode,
     /// More than one device on the account.
@@ -78,7 +82,7 @@ pub enum Feature {
 
 impl Feature {
     /// All features, for settings screens and the plan-comparison table.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::OnDemandScan,
         Self::RealtimeProtection,
         Self::Quarantine,
@@ -95,7 +99,9 @@ impl Feature {
         Self::EmailShield,
         Self::BreachMonitor,
         Self::PasswordVault,
+        Self::CleanupBasic,
         Self::Cleanup,
+        Self::SecureBrowser,
         Self::BankMode,
         Self::MultiDevice,
     ];
@@ -107,7 +113,9 @@ impl Feature {
             | Self::RealtimeProtection
             | Self::Quarantine
             | Self::AutoUpdate
-            | Self::VpnBasic => Tier::Free,
+            | Self::VpnBasic
+            | Self::CleanupBasic
+            | Self::SecureBrowser => Tier::Free,
             _ => Tier::Premium,
         }
     }
@@ -131,7 +139,9 @@ impl Feature {
             Self::EmailShield => "protect.email",
             Self::BreachMonitor => "privacy.breach",
             Self::PasswordVault => "privacy.vault",
+            Self::CleanupBasic => "perf.cleanup_basic",
             Self::Cleanup => "perf.cleanup",
+            Self::SecureBrowser => "privacy.secure_browser",
             Self::BankMode => "privacy.bank_mode",
             Self::MultiDevice => "account.multi_device",
         }

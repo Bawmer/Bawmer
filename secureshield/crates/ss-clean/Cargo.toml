@@ -1,0 +1,28 @@
+[package]
+name = "ss-clean"
+description = "SecureShield performance & maintenance: junk cleaner, startup manager, large/duplicate file finder, file and browser-data shredder, resource monitor, Boost, Do-Not-Disturb. Runs in the user's context."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ss-platform.workspace = true
+serde.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+walkdir.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+sysinfo = { version = "0.33", default-features = false, features = ["system", "disk", "network", "user"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
