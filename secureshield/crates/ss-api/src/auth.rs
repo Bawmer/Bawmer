@@ -16,6 +16,11 @@ use std::sync::Arc;
 
 /// Session lifetime.
 pub const SESSION_SECS: i64 = 30 * 86_400;
+/// Web-console session lifetime (not renewed).
+pub const CONSOLE_SECS: i64 = 3600;
+/// Path prefixes a web-console session may use (account view, devices and
+/// their commands, sign-out); everything else needs a device session.
+pub const CONSOLE_PATHS: &[&str] = &["/v1/me", "/v1/devices/", "/v1/sessions"];
 const LOGIN_FAILS: u32 = 10;
 const LOGIN_WINDOW: i64 = 15 * 60;
 
@@ -24,8 +29,10 @@ const LOGIN_WINDOW: i64 = 15 * 60;
 pub struct Session {
     /// User id.
     pub user_id: i64,
-    /// Device id the session belongs to.
+    /// Device id the session belongs to (0 for a web-console session).
     pub device_id: i64,
+    /// Web-console session: no device, limited to [`CONSOLE_PATHS`].
+    pub console: bool,
     /// Normalised e-mail.
     pub email: String,
     token_hash: Vec<u8>,
@@ -55,13 +62,31 @@ impl FromRequestParts<Arc<App>> for Session {
         let c = app.conn().await?;
         let row = c
             .query_opt(
-                "SELECT s.user_id, s.device_id, u.email, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id \
+                "SELECT s.user_id, s.device_id, u.email, s.expires_at, s.console FROM sessions s JOIN users u ON u.id = s.user_id \
                  WHERE s.token_hash = $1 AND s.expires_at > $2",
                 &[&h, &now],
             )
             .await?
             .ok_or_else(ApiError::unauthorized)?;
-        let device_id: i64 = row.get(1);
+        let console: bool = row.get(4);
+        if console {
+            let path = parts.uri.path();
+            if path == "/v1/me/password" || !CONSOLE_PATHS.iter().any(|p| path.starts_with(p)) {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "console_session",
+                    "not available in the web console; use the app",
+                ));
+            }
+            return Ok(Self {
+                user_id: row.get(0),
+                device_id: 0,
+                console,
+                email: row.get(2),
+                token_hash: h,
+            });
+        }
+        let device_id: i64 = row.get::<_, Option<i64>>(1).unwrap_or(0);
         // Sliding expiry: a session in use is renewed once its second half starts.
         if row.get::<_, i64>(3) - now < SESSION_SECS / 2 {
             c.execute(
@@ -78,6 +103,7 @@ impl FromRequestParts<Arc<App>> for Session {
         Ok(Self {
             user_id: row.get(0),
             device_id,
+            console,
             email: row.get(2),
             token_hash: h,
         })
@@ -315,20 +341,21 @@ pub struct Login {
     replace_device: Option<i64>,
 }
 
-/// Sign in.
-///
-/// # Errors
-/// 401 `invalid_credentials`, `totp_required`, `invalid_totp`; 409
-/// `device_limit` (with the device list); 429.
-pub async fn login(State(app): State<Arc<App>>, Json(l): Json<Login>) -> ApiResult<Json<Value>> {
-    let now = app.now();
-    let email = email(&l.email)?;
-    let key = auth_key(&l.auth_key)?;
+/// Verify e-mail + auth key (+ TOTP code when enabled), with the login
+/// lockout. Returns the user id.
+async fn check_credentials(
+    app: &App,
+    c: &impl deadpool_postgres::GenericClient,
+    email: &str,
+    auth_key_hex: &str,
+    totp: Option<&str>,
+    now: i64,
+) -> ApiResult<i64> {
+    let key = auth_key(auth_key_hex)?;
     let rl = format!("login:{email}");
     if app.limiter.blocked(&rl, LOGIN_FAILS, LOGIN_WINDOW, now) {
         return Err(ApiError::too_many());
     }
-    let c = app.conn().await?;
     let row = c
         .query_opt(
             "SELECT id, auth_hash, totp_secret, totp_last_step FROM users WHERE email = $1",
@@ -350,7 +377,7 @@ pub async fn login(State(app): State<Arc<App>>, Json(l): Json<Login>) -> ApiResu
     };
     let uid: i64 = row.get(0);
     if let Some(secret) = row.get::<_, Option<String>>(2) {
-        let Some(code) = l.totp.as_deref().filter(|t| !t.trim().is_empty()) else {
+        let Some(code) = totp.filter(|t| !t.trim().is_empty()) else {
             // Correct password: not a failure, the client asks for the code.
             return Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,
@@ -370,6 +397,56 @@ pub async fn login(State(app): State<Arc<App>>, Json(l): Json<Login>) -> ApiResu
         )
         .await?;
     }
+    Ok(uid)
+}
+
+/// Web-console sign-in body.
+#[derive(Deserialize)]
+pub struct ConsoleLogin {
+    email: String,
+    auth_key: String,
+    #[serde(default)]
+    totp: Option<String>,
+}
+
+/// `POST /v1/console/sessions`: a one-hour session for the web console. It
+/// belongs to no device (uses no device slot) and only reaches
+/// [`CONSOLE_PATHS`].
+///
+/// # Errors
+/// As for sign-in.
+pub async fn console_login(
+    State(app): State<Arc<App>>,
+    Json(l): Json<ConsoleLogin>,
+) -> ApiResult<Json<Value>> {
+    let now = app.now();
+    let email = email(&l.email)?;
+    let c = app.conn().await?;
+    let uid = check_credentials(&app, &c, &email, &l.auth_key, l.totp.as_deref(), now).await?;
+    let token = hex::encode(crate::random::<32>());
+    c.execute(
+        "INSERT INTO sessions (token_hash, user_id, device_id, created_at, expires_at, console) VALUES ($1, $2, NULL, $3, $4, TRUE)",
+        &[&token_hash(&token), &uid, &now, &(now + CONSOLE_SECS)],
+    )
+    .await?;
+    app.limiter.reset(&format!("login:{email}"));
+    app.audit(Some(uid), "console_login", "").await;
+    Ok(Json(
+        json!({ "token": token, "user_id": uid, "expires_in": CONSOLE_SECS }),
+    ))
+}
+
+/// Sign in.
+///
+/// # Errors
+/// 401 `invalid_credentials`, `totp_required`, `invalid_totp`; 409
+/// `device_limit` (with the device list); 429.
+pub async fn login(State(app): State<Arc<App>>, Json(l): Json<Login>) -> ApiResult<Json<Value>> {
+    let now = app.now();
+    let email = email(&l.email)?;
+    let rl = format!("login:{email}");
+    let c = app.conn().await?;
+    let uid = check_credentials(&app, &c, &email, &l.auth_key, l.totp.as_deref(), now).await?;
     // Device: re-use, or add within the plan's limit.
     let known = match l.device_id {
         Some(d) => c

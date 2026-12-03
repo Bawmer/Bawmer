@@ -316,8 +316,9 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
     // Cloud reputation (layer 5): one client for both scanning agents; the
     // account thread points it at the configured server.
     let cloud = Arc::new(crate::account::Cloud::default());
-    rt_agent.set_cloud(Some(cloud.clone()));
-    maint_agent.set_cloud(Some(cloud.clone()));
+    let layer = Arc::new(crate::account::CloudLayer(cloud.clone()));
+    rt_agent.set_cloud(Some(layer.clone()));
+    maint_agent.set_cloud(Some(layer));
     let behavior_agent =
         Agent::open(&cfg.data_dir, Limits::default()).map_err(|e| format!("open agent: {e}"))?;
     let endpoint = Endpoint::for_data_dir(&cfg.data_dir, &cfg.instance);

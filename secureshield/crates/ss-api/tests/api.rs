@@ -49,8 +49,8 @@ fn start(name: &str, tweak: impl FnOnce(&mut ss_api::Config)) -> Option<Server> 
             .await
             .unwrap();
         let app = ss_api::App::new(cfg).unwrap();
-        assert_eq!(ss_api::db::migrate(&app).await.unwrap(), 1);
-        assert_eq!(ss_api::db::migrate(&app).await.unwrap(), 1, "idempotent");
+        assert_eq!(ss_api::db::migrate(&app).await.unwrap(), 2);
+        assert_eq!(ss_api::db::migrate(&app).await.unwrap(), 2, "idempotent");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let svc = ss_api::router(app.clone())
@@ -1264,4 +1264,198 @@ fn client_round_trip_with_ss_account() {
             .len(),
         2
     );
+}
+
+#[test]
+fn antitheft_console_commands_are_end_to_end_authenticated() {
+    use ss_account::{antitheft, state, Kdf, LoginOpts};
+    let Some(s) = start("antitheft", |_| {}) else {
+        return;
+    };
+    let (_, pk) = s.call("GET", "/v1/license/key", None, None);
+    let server_key = pk["public_key"].as_str().unwrap().to_owned();
+    let kdf = Kdf::insecure_for_tests();
+    let dir = tempfile::tempdir().unwrap();
+    let phone = ss_store::Store::open(dir.path().join("db")).unwrap();
+    state::set_server(&phone, &s.base, std::slice::from_ref(&server_key)).unwrap();
+    state::sign_in(
+        &phone,
+        true,
+        "jo@example.com",
+        "lost my phone",
+        &LoginOpts::default(),
+        kdf,
+    )
+    .unwrap();
+    let sess = state::session(&phone).unwrap();
+    let dev = sess.device_id;
+
+    // Web console: keys derived from the password; the session uses no device slot.
+    let keys = ss_account::derive_keys("jo@example.com", "lost my phone", kdf).unwrap();
+    let (code, v) = s.call(
+        "POST",
+        "/v1/console/sessions",
+        None,
+        Some(json!({"email":"jo@example.com","auth_key":"0".repeat(64)})),
+    );
+    assert_eq!(
+        (code, v["error"].as_str()),
+        (401, Some("invalid_credentials"))
+    );
+    let (code, v) = s.call(
+        "POST",
+        "/v1/console/sessions",
+        None,
+        Some(json!({"email":"jo@example.com","auth_key":keys.auth_key})),
+    );
+    assert_eq!(code, 200, "{v}");
+    let console = v["token"].as_str().unwrap().to_owned();
+    let (_, me) = s.call("GET", "/v1/me", Some(&console), None);
+    assert_eq!(
+        me["devices"].as_array().unwrap().len(),
+        1,
+        "no device added"
+    );
+    // Console sessions cannot reach device or account-changing endpoints.
+    for (m, p) in [
+        ("GET", "/v1/license"),
+        ("POST", "/v1/me/password"),
+        ("GET", "/v1/sync/settings"),
+        ("GET", "/v1/device/commands"),
+    ] {
+        assert_eq!(s.call(m, p, Some(&console), Some(json!({}))).0, 403, "{p}");
+    }
+
+    // Static console page with a strict CSP.
+    let r = ureq::get(&format!("{}/console", s.base)).call().unwrap();
+    assert!(r
+        .header("content-security-policy")
+        .unwrap()
+        .contains("default-src 'none'"));
+    assert!(r.into_string().unwrap().contains("Find my device"));
+    let js = ureq::get(&format!("{}/console/argon2.umd.min.js", s.base))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert_eq!(js, ss_api::console::ARGON2_JS);
+    assert_eq!(
+        match ureq::get(&format!("{}/console/nope.js", s.base)).call() {
+            Err(ureq::Error::Status(c, _)) => c,
+            _ => 0,
+        },
+        404
+    );
+
+    // A signed locate command from the console reaches the phone and verifies.
+    let now = s.app.now();
+    let body = antitheft::sign(&keys.sync_key, dev, "locate", "", now).unwrap();
+    let (code, v) = s.call(
+        "POST",
+        &format!("/v1/devices/{dev}/commands"),
+        Some(&console),
+        Some(body.clone()),
+    );
+    assert_eq!(code, 201, "{v}");
+    let id = v["id"].as_i64().unwrap();
+    // A command forged without the password (e.g. by someone with database access).
+    let forged = antitheft::sign(&[9u8; 32], dev, "wipe", "", now).unwrap();
+    let (_, f) = s.call(
+        "POST",
+        &format!("/v1/devices/{dev}/commands"),
+        Some(&console),
+        Some(forged),
+    );
+    let forged_id = f["id"].as_i64().unwrap();
+    // Validation.
+    let mut bad = body.clone();
+    bad["kind"] = json!("explode");
+    assert_eq!(
+        s.call(
+            "POST",
+            &format!("/v1/devices/{dev}/commands"),
+            Some(&console),
+            Some(bad)
+        )
+        .0,
+        400
+    );
+    let mut skew = body.clone();
+    skew["issued_at"] = json!(now - 3600);
+    assert_eq!(
+        s.call(
+            "POST",
+            &format!("/v1/devices/{dev}/commands"),
+            Some(&console),
+            Some(skew)
+        )
+        .1["error"],
+        "clock_skew"
+    );
+    assert_eq!(
+        s.call(
+            "POST",
+            "/v1/devices/999999/commands",
+            Some(&console),
+            Some(body.clone())
+        )
+        .0,
+        404
+    );
+
+    let cmds = antitheft::poll(&phone, now).unwrap();
+    assert_eq!(cmds.len(), 1, "only the authentic command runs");
+    assert_eq!((cmds[0].id, cmds[0].kind.as_str()), (id, "locate"));
+    let loc = json!({"lat": 48.1, "lon": 11.5, "accuracy": 20.0, "time": now});
+    antitheft::report(&phone, id, "done", Some(&loc)).unwrap();
+
+    // The console sees the forged one rejected and can decrypt the location;
+    // the server only stores ciphertext.
+    let (_, list) = s.call(
+        "GET",
+        &format!("/v1/devices/{dev}/commands"),
+        Some(&console),
+        None,
+    );
+    let list = list["commands"].as_array().unwrap();
+    let get = |i: i64| list.iter().find(|c| c["id"] == i).unwrap().clone();
+    assert_eq!(get(forged_id)["status"], "rejected");
+    let done = get(id);
+    assert_eq!(done["status"], "done");
+    let blob = data_encoding::BASE64
+        .decode(done["result"].as_str().unwrap().as_bytes())
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&blob).contains("48.1"));
+    let pt = ss_account::open(&keys.sync_key, antitheft::LOCATION_KIND, &blob).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&pt).unwrap(), loc);
+
+    // Replay: the same command queued again is refused by the phone.
+    s.call(
+        "POST",
+        &format!("/v1/devices/{dev}/commands"),
+        Some(&console),
+        Some(body),
+    );
+    assert_eq!(antitheft::poll(&phone, now).unwrap(), Vec::new());
+    // A signed-in device (holds the sync key) can send commands too.
+    let sid = antitheft::send(&phone, dev, "siren", "", now).unwrap();
+    let got = antitheft::poll(&phone, now).unwrap();
+    assert_eq!(got.iter().map(|c| c.id).collect::<Vec<_>>(), vec![sid]);
+
+    // Console sign-out ends the console session only.
+    assert_eq!(
+        s.call("DELETE", "/v1/sessions", Some(&console), None).0,
+        204
+    );
+    assert_eq!(s.call("GET", "/v1/me", Some(&console), None).0, 401);
+    assert!(state::client(&phone).unwrap().me().is_ok());
+
+    // Results are cleared after a day (console sessions expire after an hour).
+    s.app.advance_clock(2 * 86_400);
+    let app = s.app.clone();
+    s.rt.block_on(async { ss_api::db::purge(&app).await.unwrap() });
+    s.app.advance_clock(-2 * 86_400);
+    let list = state::client(&phone).unwrap().list_commands(dev).unwrap();
+    assert_ne!(list.len(), 0);
+    assert!(list.iter().all(|c| c["result"].is_null()));
 }

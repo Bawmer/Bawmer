@@ -3,7 +3,10 @@
 use crate::{ApiResult, App};
 
 /// Migrations in order (version, SQL).
-const MIGRATIONS: &[(i32, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(i32, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_antitheft.sql")),
+];
 
 /// Pool from a `postgres://` URL.
 ///
@@ -86,6 +89,19 @@ pub async fn purge(app: &App) -> ApiResult<u64> {
         .execute(
             "DELETE FROM devices WHERE last_seen_day < (to_timestamp($1::bigint) AT TIME ZONE 'UTC')::date - 180",
             &[&now],
+        )
+        .await?;
+    // Anti-theft: results (locations) after 24 h, commands after 7 days.
+    n += c
+        .execute(
+            "UPDATE device_commands SET result = NULL WHERE result IS NOT NULL AND updated_at < $1",
+            &[&(now - 86_400)],
+        )
+        .await?;
+    n += c
+        .execute(
+            "DELETE FROM device_commands WHERE created_at < $1",
+            &[&(now - 7 * 86_400)],
         )
         .await?;
     n += c

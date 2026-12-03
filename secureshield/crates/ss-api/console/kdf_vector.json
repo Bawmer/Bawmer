@@ -1,0 +1,14 @@
+{
+  "auth_key": "9e6344653c980e5d6f043ce910dfd9425a61537f28c0d504503c977fc738a94b",
+  "email": "lost@example.com",
+  "location": {
+    "accuracy": 12.5,
+    "lat": 52.520008,
+    "lon": 13.404954,
+    "time": 1800000000
+  },
+  "m_kib": 64,
+  "password": "correct horse battery",
+  "sealed_location": "AQIJqY3cx1AN4xlP0tv5YjxXZAIhmWIiARpOQeVtaCsogW8ehfk8WC+0ZE1vPSuDoIoFSX0KUaS6EHzBA5sx6vr1ZEtwFhvZoYtvPhPPWJ/b9ZgsNNJcadtaQhwi90ci",
+  "t": 1
+}

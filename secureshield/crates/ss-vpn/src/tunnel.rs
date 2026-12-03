@@ -155,12 +155,27 @@ impl Client {
     /// # Errors
     /// Socket errors.
     pub fn start(cfg: &ClientConfig, io: Arc<dyn PacketIo>) -> io::Result<Self> {
+        Self::start_with(cfg, io, |_| Ok(()))
+    }
+
+    /// Like [`Client::start`], but runs `prepare` on the bound socket before
+    /// any packet is sent. Android uses it to exclude the socket from the
+    /// VPN (`VpnService.protect`), so the tunnel does not route into itself.
+    ///
+    /// # Errors
+    /// Socket errors, or the error returned by `prepare`.
+    pub fn start_with(
+        cfg: &ClientConfig,
+        io: Arc<dyn PacketIo>,
+        prepare: impl FnOnce(&UdpSocket) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let bind: SocketAddr = if cfg.endpoint.is_ipv4() {
             (Ipv4Addr::UNSPECIFIED, 0).into()
         } else {
             (Ipv6Addr::UNSPECIFIED, 0).into()
         };
         let sock = UdpSocket::bind(bind)?;
+        prepare(&sock)?;
         sock.connect(cfg.endpoint)?;
         sock.set_read_timeout(Some(Duration::from_millis(100)))?;
         let local = sock.local_addr()?;

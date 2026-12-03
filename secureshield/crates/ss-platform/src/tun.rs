@@ -149,6 +149,75 @@ mod imp {
     }
 }
 
+/// A packet device over a descriptor handed over by the OS (Android
+/// `VpnService.Builder.establish()` → `ParcelFileDescriptor.detachFd()`).
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct FdDevice {
+    file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl FdDevice {
+    /// Take ownership of `fd`. The caller must own the descriptor and must
+    /// not use or close it afterwards (on Android: the value returned by
+    /// `ParcelFileDescriptor.detachFd()`). The descriptor is checked to be
+    /// open and is closed when the device is dropped.
+    ///
+    /// # Errors
+    /// `fd` is negative or not an open descriptor.
+    pub fn adopt(fd: i32) -> io::Result<Self> {
+        use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd};
+        if fd < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "negative descriptor",
+            ));
+        }
+        // SAFETY: `fd` is non-negative; it is only borrowed for the duration of
+        // the F_GETFD query below, which fails (EBADF) if it is not open.
+        let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+        rustix::io::fcntl_getfd(borrowed).map_err(io::Error::from)?;
+        // SAFETY: the descriptor is open (checked above) and, per this
+        // function's contract, owned by the caller and handed over to us, so
+        // no one else closes it.
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        Ok(Self {
+            file: std::fs::File::from(owned),
+        })
+    }
+
+    /// Next packet, or `None` after `timeout`.
+    ///
+    /// # Errors
+    /// Device errors.
+    pub fn recv(&self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<usize>> {
+        use rustix::event::{poll, PollFd, PollFlags, Timespec};
+        use std::io::Read;
+        let ts = Timespec::try_from(timeout).map_err(|_| io::Error::other("timeout"))?;
+        let mut fds = [PollFd::new(&self.file, PollFlags::IN)];
+        match poll(&mut fds, Some(&ts)) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => return Ok(None),
+            Ok(_) => {}
+            Err(e) => return Err(e.into()),
+        }
+        match (&self.file).read(buf) {
+            Ok(n) => Ok(Some(n)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Write one packet.
+    ///
+    /// # Errors
+    /// Device errors.
+    pub fn send(&self, pkt: &[u8]) -> io::Result<()> {
+        use std::io::Write;
+        (&self.file).write_all(pkt)
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use std::io;
@@ -280,6 +349,32 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn fd_device_moves_datagrams_and_owns_the_descriptor() {
+        use std::os::fd::IntoRawFd;
+        use std::os::unix::net::UnixDatagram;
+        assert!(FdDevice::adopt(-1).is_err());
+        let (a, b) = UnixDatagram::pair().unwrap();
+        let dev = FdDevice::adopt(a.into_raw_fd()).unwrap();
+        let mut buf = [0u8; 64];
+        assert_eq!(dev.recv(&mut buf, Duration::from_millis(20)).unwrap(), None);
+        b.send(b"packet-1").unwrap();
+        assert_eq!(dev.recv(&mut buf, Duration::from_secs(1)).unwrap(), Some(8));
+        assert_eq!(&buf[..8], b"packet-1");
+        dev.send(b"reply").unwrap();
+        let mut got = [0u8; 16];
+        assert_eq!(b.recv(&mut got).unwrap(), 5);
+        drop(dev);
+        // The device closed its end: the peer can no longer send to it.
+        assert!(b.send(b"x").is_err());
+        // A closed descriptor number is refused.
+        let (c, _d) = UnixDatagram::pair().unwrap();
+        let raw = c.into_raw_fd();
+        drop(FdDevice::adopt(raw).unwrap());
+        assert!(FdDevice::adopt(raw).is_err());
+    }
 
     #[test]
     fn names_are_validated() {

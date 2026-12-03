@@ -12,6 +12,8 @@
 //! * [`state`]: account state in the store (session token and sync key
 //!   wrapped with DPAPI on Windows) and [`state::refresh_license`].
 
+pub mod agent;
+pub mod antitheft;
 pub mod state;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -115,7 +117,7 @@ pub fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
-fn hmac32(key: &[u8], label: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac32(key: &[u8], label: &[u8]) -> [u8; 32] {
     let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(key).expect("any key length");
     m.update(label);
     m.finalize().into_bytes().into()

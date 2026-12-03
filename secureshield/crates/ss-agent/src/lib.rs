@@ -59,17 +59,7 @@ pub struct UpdateStatus {
     pub manifest_version: Option<u64>,
 }
 
-/// Release signing keys pinned into the binary (hex Ed25519 public keys).
-/// Only these are trusted by release builds (`--no-default-features`);
-/// development keys come from `<data_dir>/trusted_keys.txt`.
-///
-/// `preview-2026-12`: signs the baseline bundle shipped with the 0.1 preview
-/// installer. The secret key is held offline by the publisher, never in this
-/// repository. It is replaced at the production key ceremony (Phase 12).
-pub const PINNED_RELEASE_KEYS: &[&str] = &[
-    // preview-2026-12
-    "6f0decc02f8ed20735268bcb962a463a006f373276bf7c8ad7b11705e92e2d3e",
-];
+pub use ss_sigdb::PINNED_RELEASE_KEYS;
 
 const BATCH: usize = 256;
 

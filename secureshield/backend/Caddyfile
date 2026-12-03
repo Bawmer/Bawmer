@@ -17,6 +17,10 @@
 	handle /healthz {
 		reverse_proxy api:8080
 	}
+	# Web console (find / lock / wipe a lost phone).
+	handle /console* {
+		reverse_proxy api:8080
+	}
 
 	handle {
 		respond 404

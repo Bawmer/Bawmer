@@ -36,7 +36,8 @@ end-to-end encrypted; server cannot read) · **Opt-in** (only with telemetry con
 |---|---|---|
 | **users** | id, email (normalised, unique), auth_hash (Argon2id of the client-derived auth key — never the password), totp_secret / totp_pending (base32), totp_last_step, locale, created_at, trial_started_at | until the user deletes the account (`DELETE /v1/me`, immediate; refused while a paid subscription renews) |
 | **devices** | id, user_id, name, platform, created_at, last_seen_day (a date, never a timestamp) | until removed; purged after 180 days without use |
-| **sessions** | token_hash (SHA-256 of the bearer token), user_id, device_id, created_at, expires_at | 30 days, sliding; purged on expiry, logout, password change (others) or device removal |
+| **sessions** | token_hash (SHA-256 of the bearer token), user_id, device_id (NULL for web-console sessions), console (bool), created_at, expires_at | 30 days, sliding; console sessions 1 hour, limited to `/v1/me`, `/v1/devices/…`, `/v1/sessions`; purged on expiry, logout, password change (others) or device removal |
+| **device_commands** | id, user_id, device_id, kind (lock/locate/siren/wipe), payload (nonce, issued_at, message ≤ 200 chars, MAC by the owner's sync-derived key — the server cannot forge commands), status (pending/delivered/done/rejected/failed), result (location sealed with the sync key, ≤ 4 KiB), created_at, updated_at | results cleared after 24 h, commands deleted after 7 days (ADR-0017) |
 | **subscriptions** | user_id, provider (paddle/stripe/mock), provider_subscription, provider_customer, status, paid_until, cancel_at_period_end, updated_at | account lifetime (invoices stay with the merchant of record, Paddle/Stripe) |
 | **webhook_events** | provider, event_id (replay guard), received_at | 30 days |
 | **reputation_hashes** | sha256, level (clean/suspicious/malicious), name, source, updated_at | indefinite (no personal data) |

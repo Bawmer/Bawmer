@@ -25,10 +25,11 @@ members = [
     "crates/ss-ui",
     "crates/ss-cli",
     "crates/ss-webhost",
+    "crates/ss-mobile",
 ]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 rust-version = "1.89"
 license = "LicenseRef-SecureShield-Proprietary"

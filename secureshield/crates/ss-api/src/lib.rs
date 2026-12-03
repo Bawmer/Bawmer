@@ -20,8 +20,10 @@
 //!
 //! TLS terminates in front of the service (Caddy in `backend/docker-compose.yml`).
 
+pub mod antitheft;
 pub mod auth;
 pub mod billing;
+pub mod console;
 pub mod db;
 pub mod license;
 pub mod ratelimit;
@@ -298,6 +300,15 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/v1/me/totp/confirm", post(auth::totp_confirm))
         .route("/v1/me/totp/disable", post(auth::totp_disable))
         .route("/v1/devices/{id}", delete(auth::remove_device))
+        .route(
+            "/v1/devices/{id}/commands",
+            get(antitheft::list).post(antitheft::send),
+        )
+        .route("/v1/device/commands", get(antitheft::pending))
+        .route("/v1/device/commands/{id}", post(antitheft::report))
+        .route("/v1/console/sessions", post(auth::console_login))
+        .route("/console", get(console::page))
+        .route("/console/{file}", get(console::asset))
         .route("/v1/license", get(license::get_license))
         .route("/v1/license/key", get(license::public_key))
         .route("/v1/trial", post(license::start_trial))

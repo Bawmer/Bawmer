@@ -3,7 +3,14 @@
 All-in-one consumer security suite: antivirus, ransomware shield, firewall, no-logs VPN,
 web/email shield, password vault, breach monitor, cleanup — one dashboard, one subscription.
 
-**Status: Phase 9 complete** — account backend (`ss-api`, Rust + PostgreSQL): zero-knowledge
+**Status: Phase 10 complete** — Android app ([`apps/android`](apps/android), Kotlin/Compose)
+over the same Rust core as the desktop (`ss-mobile`, JNI): installed-app scanner with permission
+risk analysis and on-install scans, file scan, a VpnService web shield (DNS filter for every
+app) and WireGuard Secure VPN with per-app rules and a fail-closed kill switch, phishing-link
+alerts for SMS and chat notifications, call screening, a Wi-Fi security and fake-access-point
+check, and anti-theft (lock, locate, siren, wipe) from the web console at `/console`, with
+commands only the owner's password can sign ([ADR-0017](docs/adr/0017-android.md)).
+Phase 9: account backend (`ss-api`, Rust + PostgreSQL): zero-knowledge
 sign-in with TOTP 2FA and a device list, Ed25519-signed license tokens verified offline with a
 14-day grace period, 30-day trial, Paddle/Stripe hosted checkout and verified webhooks,
 cloud hash reputation as a fifth scan layer, k-anonymity breach lookups, opt-in anonymous
@@ -78,7 +85,8 @@ crates/ss-webhost     `ss-webhost`: native messaging host between the browser ex
 crates/ss-vault       password vault: file format + crypto, agent, TOTP, strength, health audit, import/export, breach monitor state
 crates/ss-gateway     `ss-gateway`: demo/self-hosted WireGuard gateway (responder or NAT mode)
 crates/ss-api         `ss-api`: account backend (Axum + PostgreSQL): accounts, TOTP, devices, licenses, billing webhooks, reputation, breach ranges, telemetry, sync
-crates/ss-account     client for ss-api: zero-knowledge key derivation, license-token verification, E2E sync, local account state
+crates/ss-account     client for ss-api: zero-knowledge key derivation, license-token verification, E2E sync, anti-theft commands, local account state
+crates/ss-mobile      Android core (libss_mobile.so, JNI): engine, web shield + DNS filter, WireGuard over VpnService, account agent
 crates/ss-agent       orchestration: scans, real-time single-file path, schedules, updates
 crates/ss-ipc         service control protocol
 crates/ss-service     `ssd`: Windows service / daemon (real-time protection, schedules, updates)
@@ -88,6 +96,7 @@ signatures/           baseline YARA rules, hash list, web lists (demo content, n
 extension/            browser extension (MV3: Chrome/Edge/Firefox) + Thunderbird add-in, build script, tests
 scripts/              demo.sh (end-to-end walkthrough), bench.py (throughput benchmark)
 installer/windows/    NSIS installer, build script, icon, shipped README/licence
+apps/android/         Android app (Kotlin/Compose), build.sh (cargo-ndk + baseline bundle + Gradle)
 backend/              docker compose: ss-api + Postgres + Caddy (TLS, signature CDN); webhook fixtures
 backend/vpn/          Dockerfile + compose file for the three demo gateways in NAT mode
 design/            design tokens (tokens.json → tokens.css), contrast gate, UI-kit preview
@@ -165,7 +174,9 @@ cargo-deny (licences, advisories, sources) · CycloneDX SBOM · line coverage (c
 design-token drift + contrast · VPN end to end as root in network namespaces (`vpn-netns`) ·
 browser extension unit + Chromium e2e with native messaging (`extension`) ·
 Windows installer e2e incl. VPN with Wintun, kill switch and leak test, web shield DNS filter
-(NRPT), native host registration and e-mail scan (`installer-test`).
+(NRPT), native host registration and e-mail scan (`installer-test`) ·
+Android: cargo-ndk cross-build, Kotlin unit tests, lint, release APK, web-console crypto
+vectors, no `unsafe` blocks in `ss-mobile` (`android`).
 
 ### Browser extension
 ```bash
@@ -195,6 +206,16 @@ ss-api replay paddle fixtures/paddle_subscription_created.json https://<domain> 
 ```
 Without Docker: `SS_API_DATABASE_URL=postgres://… SS_API_LICENSE_SEED_FILE=seed ss-api serve`
 (`ss-api keygen seed` creates the seed once). Design: [ADR-0016](docs/adr/0016-account-backend.md).
+
+### Android
+```bash
+cargo install cargo-ndk && rustup target add aarch64-linux-android x86_64-linux-android
+ANDROID_HOME=/path/to/sdk ./apps/android/build.sh          # → dist/SecureShield-<version>.apk
+# release: SS_SIGNING_KEY=… SIG_VERSION=… SS_ANDROID_KEYSTORE=… SS_ANDROID_KEYSTORE_PASSWORD=…
+adb install dist/SecureShield-*.apk
+```
+Anti-theft console: `https://<domain>/console` (sign in with the account password; keys are
+derived in the page). Design and limits: [ADR-0017](docs/adr/0017-android.md).
 
 ## Security
 Latest audit: [`docs/security-audit-2026-12-03-phase6.md`](docs/security-audit-2026-12-03-phase6.md) — Phase 6, 8 findings fixed (B-01…B-08), 4 accepted.

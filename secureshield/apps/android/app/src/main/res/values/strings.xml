@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">SecureShield</string>
+    <string name="sms_listener">SecureShield message link check</string>
+    <string name="admin_description">Lets you lock or erase this phone from your SecureShield account if it is lost or stolen.</string>
+</resources>
