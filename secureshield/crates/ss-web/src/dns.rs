@@ -218,6 +218,25 @@ fn read_frame(s: &mut impl Read) -> io::Result<Vec<u8>> {
     Ok(m)
 }
 
+/// UDP and TCP on the same port. With port 0 the UDP port is chosen first;
+/// another process may already hold that port for TCP, so try a few times.
+fn bind_pair(listen: SocketAddr) -> io::Result<(UdpSocket, TcpListener)> {
+    let mut attempt = 0;
+    loop {
+        let udp = UdpSocket::bind(listen)?;
+        let local = udp.local_addr()?;
+        match TcpListener::bind(local) {
+            Ok(tcp) => return Ok((udp, tcp)),
+            Err(e)
+                if listen.port() == 0 && attempt < 16 && e.kind() == io::ErrorKind::AddrInUse =>
+            {
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// A running DNS filter.
 pub struct DnsFilter {
     inner: Arc<Inner>,
@@ -243,9 +262,8 @@ impl DnsFilter {
         shield: Arc<Shield>,
         on_event: OnEvent,
     ) -> io::Result<Self> {
-        let udp = UdpSocket::bind(listen)?;
+        let (udp, tcp) = bind_pair(listen)?;
         let local = udp.local_addr()?;
-        let tcp = TcpListener::bind(local)?;
         udp.set_read_timeout(Some(Duration::from_millis(200)))?;
         tcp.set_nonblocking(true)?;
         let inner = Arc::new(Inner {
@@ -481,9 +499,8 @@ mod tests {
 
     /// Upstream that answers every A query with 192.0.2.53 (UDP + TCP).
     fn fake_upstream() -> (SocketAddr, Arc<AtomicBool>) {
-        let u = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (u, t) = bind_pair("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = u.local_addr().unwrap();
-        let t = TcpListener::bind(addr).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         u.set_read_timeout(Some(Duration::from_millis(100)))
             .unwrap();
