@@ -711,5 +711,32 @@ pub fn resolve(data_dir: &Path, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Delete the hidden decoy files this shield planted (uninstall). Only files
+/// that are still recorded, carry the decoy name and still hold the content
+/// that was written are removed: anything else is left alone. Returns the
+/// number removed.
+///
+/// # Errors
+/// Database errors.
+pub fn remove_decoys(data_dir: &Path) -> Result<usize> {
+    let store = Store::open(data_dir.join("secureshield.db"))?;
+    let known: BTreeMap<String, String> = store
+        .get_setting("shield.canaries")?
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    let mut removed = 0;
+    for (path, sha) in &known {
+        let p = Path::new(path);
+        if is_canary(p)
+            && std::fs::read(p).is_ok_and(|d| sha_hex(&d) == *sha)
+            && std::fs::remove_file(p).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    store.set_setting("shield.canaries", "{}")?;
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests;

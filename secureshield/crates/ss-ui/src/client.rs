@@ -4,10 +4,12 @@
 //! shows the UAC prompt: the unelevated UI itself never holds admin rights.
 
 use ss_ipc::{
-    QuarantineItem, Request, Response, ScanItem, ScheduleItem, ServiceStatus, ThreatItem,
+    ConnItem, IncidentItem, QuarantineItem, Request, Response, ScanItem, ScheduleItem,
+    ServiceStatus, ThreatItem,
 };
 use ss_platform::ipc::Endpoint;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +28,10 @@ pub struct Snapshot {
     pub history: Vec<ScanItem>,
     /// Schedules.
     pub schedules: Vec<ScheduleItem>,
+    /// Ransomware incidents (newest first).
+    pub incidents: Vec<IncidentItem>,
+    /// Network connections (only while the firewall page is open).
+    pub connections: Vec<ConnItem>,
     /// Number of completed polls (tests / first-paint).
     pub polls: u64,
 }
@@ -64,6 +70,8 @@ pub struct Client {
     pub snapshot: Arc<Mutex<Snapshot>>,
     /// Last action result.
     pub notice: Arc<Mutex<Option<Notice>>>,
+    /// The firewall page is visible: also poll connections.
+    pub want_connections: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Client {
@@ -94,6 +102,7 @@ impl Client {
             data_dir,
             snapshot: Arc::new(Mutex::new(Snapshot::default())),
             notice: Arc::new(Mutex::new(None)),
+            want_connections: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -136,6 +145,14 @@ impl Client {
             if let Ok(r) = self.call(&Request::Schedules) {
                 snap.schedules = r.schedules.unwrap_or_default();
             }
+            if let Ok(r) = self.call(&Request::Incidents { limit: 20 }) {
+                snap.incidents = r.incidents.unwrap_or_default();
+            }
+            if self.want_connections.load(Ordering::Relaxed) {
+                if let Ok(r) = self.call(&Request::Connections) {
+                    snap.connections = r.connections.unwrap_or_default();
+                }
+            }
         }
         snap.polls += 1;
         *lock(&self.snapshot) = snap;
@@ -152,20 +169,28 @@ impl Client {
                     .checked_sub(Duration::from_secs(60))
                     .unwrap_or_else(Instant::now);
                 let mut last_threats = u64::MAX;
+                let mut last_incident = None;
                 loop {
                     let threats_now = lock(&c.snapshot)
                         .status
                         .as_ref()
                         .map_or(0, |s| s.realtime.threats);
+                    let incident_now = lock(&c.snapshot)
+                        .status
+                        .as_ref()
+                        .and_then(|s| s.shield.incident.as_ref().map(|i| i.id));
                     let full = last_full.elapsed() >= Duration::from_secs(10)
-                        || threats_now != last_threats;
+                        || threats_now != last_threats
+                        || incident_now != last_incident;
                     c.poll_once(full);
                     if full {
                         last_full = Instant::now();
-                        last_threats = lock(&c.snapshot)
+                        let snap = lock(&c.snapshot);
+                        last_threats = snap.status.as_ref().map_or(0, |s| s.realtime.threats);
+                        last_incident = snap
                             .status
                             .as_ref()
-                            .map_or(0, |s| s.realtime.threats);
+                            .and_then(|s| s.shield.incident.as_ref().map(|i| i.id));
                     }
                     on_update(&lock(&c.snapshot));
                     std::thread::sleep(Duration::from_secs(2));

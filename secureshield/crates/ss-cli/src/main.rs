@@ -4,6 +4,8 @@
 //! Data directory: `--data-dir`, else `SS_DATA_DIR`, else
 //! `%ProgramData%\SecureShield` (Windows) / `$XDG_DATA_HOME/secureshield`.
 
+mod protect;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ss_agent::{ActionPolicy, Agent, ScanOptions, ScanReport};
 use ss_core::entitlement::{tier_allows, Feature, Tier, FREE_VPN_MONTHLY_BYTES};
@@ -76,6 +78,15 @@ enum Cmd {
     /// Scheduled scans (run by the service).
     #[command(subcommand)]
     Schedule(ScheduleCmd),
+    /// Ransomware shield: status, incidents, rollback.
+    #[command(subcommand)]
+    Shield(protect::ShieldCmd),
+    /// Windows Firewall: status, app rules, stealth mode, connections.
+    #[command(subcommand)]
+    Firewall(protect::FirewallCmd),
+    /// Behaviour shield rules.
+    #[command(subcommand)]
+    Behavior(protect::BehaviorCmd),
     /// Detection history.
     Threats {
         /// Number of events to show.
@@ -337,6 +348,12 @@ fn run(cmd: Cmd, data_dir: &Path) -> CmdResult {
             set_interval,
         ),
         Cmd::Schedule(c) => schedule(&open(data_dir)?, c),
+        Cmd::Shield(c) => {
+            open(data_dir)?; // creates / migrates the database
+            protect::shield(data_dir, c)
+        }
+        Cmd::Firewall(c) => protect::firewall(data_dir, c),
+        Cmd::Behavior(c) => Ok(protect::behavior(&c)),
     }
 }
 
@@ -585,7 +602,7 @@ fn features(filter: Option<TierArg>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn fmt_ts(ts: i64) -> String {
+pub(crate) fn fmt_ts(ts: i64) -> String {
     // UTC, ISO-8601 without external crates (civil-from-days, Howard Hinnant).
     let days = ts.div_euclid(86_400);
     let secs = ts.rem_euclid(86_400);

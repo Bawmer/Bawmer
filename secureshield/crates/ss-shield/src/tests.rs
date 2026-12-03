@@ -270,3 +270,29 @@ fn quota_evicts_old_versions_and_their_blobs() {
         "evicted blobs deleted from disk"
     );
 }
+
+#[test]
+fn uninstall_removes_only_untouched_decoys() {
+    let f = fx();
+    let docs2 = f.docs.parent().unwrap().join("Pictures");
+    fs::create_dir_all(&docs2).unwrap();
+    let (s, _) = Shield::open(&f.data, Config::new(vec![f.docs.clone(), docs2.clone()])).unwrap();
+    drop(s);
+    let decoy = |d: &Path| {
+        fs::read_dir(d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| is_canary(p))
+    };
+    let (d1, d2) = (decoy(&f.docs).unwrap(), decoy(&docs2).unwrap());
+    // The user replaced one decoy's content: it is no longer ours to delete.
+    fs::write(&d2, b"user data").unwrap();
+    // A look-alike name we never recorded is ignored too.
+    let stranger = f.docs.join(".ss-decoy-abcd.docx");
+    fs::write(&stranger, b"x").unwrap();
+    assert_eq!(remove_decoys(&f.data).unwrap(), 1);
+    assert!(!d1.exists());
+    assert!(d2.exists() && stranger.exists());
+    assert_eq!(remove_decoys(&f.data).unwrap(), 0, "list cleared");
+}

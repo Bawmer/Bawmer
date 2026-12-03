@@ -13,6 +13,10 @@ pub enum Page {
     Dashboard,
     /// Real-time protection + detections.
     Protection,
+    /// Ransomware shield.
+    Shield,
+    /// Firewall.
+    Firewall,
     /// Quarantine.
     Quarantine,
     /// Scan history.
@@ -45,6 +49,8 @@ pub struct App {
     quitting: bool,
     /// Minimize on the first frame (autostart).
     start_minimized: bool,
+    /// Path typed into the firewall "block an app" field.
+    block_path: String,
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
 }
@@ -82,6 +88,7 @@ impl App {
             minimize_on_close: false,
             quitting: false,
             start_minimized: start.minimized,
+            block_path: String::new(),
             #[cfg(windows)]
             tray,
         }
@@ -141,6 +148,16 @@ fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
         });
 }
 
+fn human_bytes(b: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let f = b as f64;
+    match b {
+        0..1_048_576 => format!("{:.1} KiB", f / 1024.0),
+        1_048_576..1_073_741_824 => format!("{:.1} MiB", f / 1_048_576.0),
+        _ => format!("{:.2} GiB", f / 1_073_741_824.0),
+    }
+}
+
 /// Protection score ring.
 fn ring(ui: &mut egui::Ui, p: Palette, score: u8, color: Color32) {
     let size = 120.0;
@@ -190,6 +207,8 @@ impl App {
         for (page, key) in [
             (Page::Dashboard, "nav.dashboard"),
             (Page::Protection, "nav.protection"),
+            (Page::Shield, "nav.shield"),
+            (Page::Firewall, "nav.firewall"),
             (Page::Quarantine, "nav.quarantine"),
             (Page::History, "nav.history"),
             (Page::Settings, "nav.settings"),
@@ -282,8 +301,13 @@ impl App {
                     );
                     ui.add_space(6.0);
                     let unresolved = ov.issues.iter().any(|i| matches!(i, Issue::Unresolved(_)));
+                    let incident = ov.issues.iter().any(|i| matches!(i, Issue::Ransomware(_)));
                     let mut go_review = false;
+                    let mut go_incident = false;
                     ui.horizontal_wrapped(|ui| {
+                        if incident && primary(ui, p, self.tr("btn.incident")).clicked() {
+                            go_incident = true;
+                        }
                         if unresolved && primary(ui, p, self.tr("btn.review")).clicked() {
                             go_review = true;
                         }
@@ -319,6 +343,9 @@ impl App {
                     if go_review {
                         self.page = Page::Protection;
                     }
+                    if go_incident {
+                        self.page = Page::Shield;
+                    }
                 });
             });
         });
@@ -343,7 +370,10 @@ impl App {
                                 ui.horizontal(|ui| match tile.state {
                                     TileState::On => pill(ui, self.tr("tile.on"), p.ok),
                                     TileState::Paused => pill(ui, self.tr("tile.paused"), p.warn),
-                                    TileState::Warn => pill(ui, self.tr("tile.stale"), p.warn),
+                                    TileState::Warn if tile.title == "tile.signatures" => {
+                                        pill(ui, self.tr("tile.stale"), p.warn);
+                                    }
+                                    TileState::Warn => pill(ui, self.tr("tile.alert"), p.warn),
                                     TileState::Off => pill(ui, self.tr("tile.off"), p.danger),
                                     TileState::Coming => pill(ui, self.tr("premium"), p.brand),
                                 });
@@ -356,6 +386,17 @@ impl App {
                                         st.realtime.threats,
                                         self.tr("prot.threats")
                                     ),
+                                    (TileState::On, "tile.ransomware", _) => {
+                                        format!("{} {}", tile.detail, self.tr("sh.files"))
+                                    }
+                                    (TileState::On, "tile.behavior", _) => {
+                                        format!("{} {}", tile.detail, self.tr("beh.detections"))
+                                    }
+                                    (TileState::On, "tile.firewall", _)
+                                        if !tile.detail.is_empty() =>
+                                    {
+                                        self.tr("fw.stealth").to_owned()
+                                    }
                                     _ => tile.detail.clone(),
                                 };
                                 ui.label(RichText::new(detail).small().color(p.muted));
@@ -371,6 +412,8 @@ impl App {
     fn issue_text(&self, i: &Issue) -> String {
         let de = self.lang == Lang::De;
         match i {
+            Issue::Ransomware(_) => self.tr("issue.ransomware").into(),
+            Issue::FirewallOff => self.tr("issue.firewall_off").into(),
             Issue::RealtimeOff => if de {
                 "Echtzeitschutz aus"
             } else {
@@ -442,6 +485,28 @@ impl App {
         });
         ui.add_space(8.0);
         card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("beh.title")).size(18.0).strong());
+            ui.label(RichText::new(self.tr("beh.explain")).small().color(p.muted));
+            match snap.status.as_ref().map(|s| &s.behavior) {
+                Some(b) if b.enabled => {
+                    ui.label(format!(
+                        "{} {} · {} {}",
+                        b.rules,
+                        self.tr("beh.rules"),
+                        b.detections,
+                        self.tr("beh.detections")
+                    ));
+                    if let Some(last) = &b.last {
+                        ui.label(RichText::new(last).small().color(p.warn));
+                    }
+                }
+                _ => {
+                    ui.label(RichText::new(self.tr("tile.off")).color(p.danger));
+                }
+            }
+        });
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
             ui.label(RichText::new(self.tr("prot.recent")).size(18.0).strong());
             if snap.threats.is_empty() {
                 ui.label(RichText::new(self.tr("prot.none")).color(p.muted));
@@ -473,6 +538,241 @@ impl App {
                             .map_or_else(|| th.path.clone(), |i| format!("{} > {i}", th.path));
                         ui.label(RichText::new(path).small());
                         ui.label(RichText::new(fmt_time(th.ts)).small().color(p.muted));
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    fn shield(&self, ui: &mut egui::Ui, p: Palette, snap: &Snapshot) {
+        let sh = snap.status.as_ref().map(|s| &s.shield);
+        if let Some(inc) = sh.and_then(|s| s.incident.as_ref()) {
+            egui::Frame::new()
+                .fill(p.surface)
+                .stroke(Stroke::new(2.0_f32, p.danger))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::same(18))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!("⚠ {}", self.tr("sh.incident")))
+                            .size(20.0)
+                            .strong()
+                            .color(p.danger),
+                    );
+                    ui.label(&inc.reason);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {} {}",
+                            fmt_time(inc.started_at),
+                            inc.affected.len(),
+                            self.tr("sh.affected")
+                        ))
+                        .small()
+                        .color(p.muted),
+                    );
+                    if !inc.suspects.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}: {}",
+                                self.tr("sh.suspects"),
+                                inc.suspects.join(", ")
+                            ))
+                            .small(),
+                        );
+                    }
+                    ui.collapsing(self.tr("sh.affected"), |ui| {
+                        for f in inc.affected.iter().take(200) {
+                            ui.label(RichText::new(f).monospace().small());
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let id = inc.id.to_string();
+                    ui.horizontal_wrapped(|ui| {
+                        if primary(ui, p, self.tr("btn.rollback"))
+                            .on_hover_text(self.tr("msg.uac"))
+                            .clicked()
+                        {
+                            self.admin(&["shield", "rollback", &id]);
+                        }
+                        if secondary(ui, p, self.tr("btn.resolve"))
+                            .on_hover_text(self.tr("msg.uac"))
+                            .clicked()
+                        {
+                            self.admin(&["shield", "resolve", &id]);
+                        }
+                    });
+                });
+            ui.add_space(8.0);
+        }
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("sh.title")).size(18.0).strong());
+            ui.label(RichText::new(self.tr("sh.explain")).small().color(p.muted));
+            match sh {
+                Some(sh) if sh.enabled => {
+                    ui.label(format!(
+                        "{} {} · {} {} · {}",
+                        sh.protected_files,
+                        self.tr("sh.files"),
+                        sh.versions,
+                        self.tr("sh.versions"),
+                        human_bytes(sh.stored_bytes)
+                    ));
+                    ui.collapsing(
+                        format!("{} ({})", self.tr("sh.folders"), sh.roots.len()),
+                        |ui| {
+                            for r in &sh.roots {
+                                ui.label(RichText::new(r).monospace().small());
+                            }
+                        },
+                    );
+                }
+                _ => {
+                    ui.label(RichText::new(self.tr("sh.off")).color(p.danger));
+                }
+            }
+        });
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("sh.history")).size(18.0).strong());
+            if snap.incidents.is_empty() {
+                ui.label(RichText::new(self.tr("sh.none")).color(p.muted));
+            }
+            egui::Grid::new("incidents")
+                .striped(true)
+                .num_columns(4)
+                .show(ui, |ui| {
+                    for i in &snap.incidents {
+                        ui.label(format!("#{}", i.id));
+                        let st = match i.status.as_str() {
+                            "active" => self.tr("sh.st.active"),
+                            "rolled_back" => self.tr("sh.st.rolled_back"),
+                            "resolved" => self.tr("sh.st.resolved"),
+                            _ => "?",
+                        };
+                        ui.label(RichText::new(st).color(if i.status == "active" {
+                            p.danger
+                        } else {
+                            p.muted
+                        }));
+                        ui.label(RichText::new(fmt_time(i.started_at)).small());
+                        ui.label(
+                            RichText::new(format!("{} · {}", i.affected.len(), i.reason)).small(),
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    fn firewall(&mut self, ui: &mut egui::Ui, p: Palette, snap: &Snapshot) {
+        let fw = snap.status.as_ref().map(|s| &s.firewall);
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("fw.title")).size(18.0).strong());
+            let Some(fw) = fw.filter(|f| f.available) else {
+                ui.label(RichText::new(self.tr("fw.unavailable")).color(p.muted));
+                return;
+            };
+            egui::Grid::new("profiles").num_columns(2).show(ui, |ui| {
+                for pr in &fw.profiles {
+                    ui.label(RichText::new(&pr.name).strong());
+                    if pr.enabled {
+                        pill(ui, self.tr("tile.on"), p.ok);
+                    } else {
+                        ui.label(RichText::new(self.tr("fw.profile_off")).color(p.danger));
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.label(
+                RichText::new(format!(
+                    "{}: {}",
+                    self.tr("fw.network"),
+                    fw.active_categories.join(", ")
+                ))
+                .small()
+                .color(p.muted),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let mut on = fw.stealth;
+                if ui
+                    .checkbox(&mut on, self.tr("fw.stealth"))
+                    .on_hover_text(self.tr("msg.uac"))
+                    .changed()
+                {
+                    self.admin(&["firewall", "stealth", if on { "on" } else { "off" }]);
+                }
+            });
+            ui.label(
+                RichText::new(self.tr("fw.stealth_help"))
+                    .small()
+                    .color(p.muted),
+            );
+        });
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            ui.label(RichText::new(self.tr("fw.rules")).size(18.0).strong());
+            let rules = fw.map(|f| f.rules.as_slice()).unwrap_or_default();
+            if rules.is_empty() {
+                ui.label(RichText::new(self.tr("fw.no_rules")).color(p.muted));
+            }
+            for r in rules {
+                ui.horizontal(|ui| {
+                    let c = if r.action == "block" { p.danger } else { p.ok };
+                    pill(ui, &format!("{} {}", r.action, r.direction), c);
+                    ui.label(RichText::new(&r.program).small());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if secondary(ui, p, self.tr("btn.remove"))
+                            .on_hover_text(self.tr("msg.uac"))
+                            .clicked()
+                        {
+                            self.admin(&["firewall", "remove", &r.name]);
+                        }
+                    });
+                });
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new(self.tr("fw.block_app")).small());
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.block_path)
+                        .hint_text(r"C:\Program Files\App\app.exe")
+                        .desired_width(ui.available_width() - 120.0),
+                );
+                let path = self.block_path.trim().trim_matches('"').to_owned();
+                let valid = path.to_ascii_lowercase().ends_with(".exe")
+                    && std::path::Path::new(&path).is_absolute();
+                if ui
+                    .add_enabled(valid, egui::Button::new(self.tr("btn.block")))
+                    .on_hover_text(self.tr("msg.uac"))
+                    .clicked()
+                {
+                    self.admin(&["firewall", "block", &path]);
+                    self.block_path.clear();
+                }
+            });
+        });
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} ({})",
+                    self.tr("fw.connections"),
+                    snap.connections.len()
+                ))
+                .size(18.0)
+                .strong(),
+            );
+            egui::Grid::new("conns")
+                .striped(true)
+                .num_columns(4)
+                .show(ui, |ui| {
+                    for c in snap.connections.iter().take(300) {
+                        ui.label(RichText::new(c.process.as_deref().unwrap_or("?")).strong());
+                        ui.label(RichText::new(&c.state).small());
+                        ui.label(RichText::new(&c.local).monospace().small());
+                        ui.label(RichText::new(&c.remote).monospace().small());
                         ui.end_row();
                     }
                 });
@@ -720,9 +1020,15 @@ impl eframe::App for App {
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
                         self.notice_bar(ui, p);
+                        self.client.want_connections.store(
+                            self.page == Page::Firewall,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
                         match self.page {
                             Page::Dashboard => self.dashboard(ui, p, &snap),
                             Page::Protection => self.protection(ui, p, &snap),
+                            Page::Shield => self.shield(ui, p, &snap),
+                            Page::Firewall => self.firewall(ui, p, &snap),
                             Page::Quarantine => self.quarantine(ui, p, &snap),
                             Page::History => self.history(ui, p, &snap),
                             Page::Settings => self.settings(ui, p, &snap),

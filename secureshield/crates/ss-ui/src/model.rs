@@ -35,6 +35,11 @@ impl State {
 /// Why the score is not 100 (shown under the headline).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Issue {
+    /// Ransomware incident in progress (id): files must be rolled back or the
+    /// alarm resolved.
+    Ransomware(i64),
+    /// A Windows Firewall profile is switched off.
+    FirewallOff,
     /// Real-time protection off (no watched folders).
     RealtimeOff,
     /// Paused until (Unix seconds).
@@ -65,7 +70,8 @@ const WEEK: i64 = 7 * 86_400;
 /// Compute the overview.
 ///
 /// Scoring (transparent, no dark patterns: only real conditions deduct):
-/// service down or no signatures → 0; real-time off −40; paused −30;
+/// service down or no signatures → 0; active ransomware incident −50;
+/// real-time off −40; paused −30; firewall profile off −20;
 /// stale signatures −20; unresolved reported detections (not since
 /// quarantined) −10 each (max −30);
 /// no completed scan in 14 days −10; failed last update −5.
@@ -92,6 +98,10 @@ pub fn overview(
     }
     let mut score: i32 = 100;
     let mut issues = Vec::new();
+    if let Some(inc) = &st.shield.incident {
+        score -= 50;
+        issues.push(Issue::Ransomware(inc.id));
+    }
     let paused = st.realtime.paused_until.filter(|&u| u > now);
     if !st.realtime.enabled {
         score -= 40;
@@ -99,6 +109,10 @@ pub fn overview(
     } else if let Some(u) = paused {
         score -= 30;
         issues.push(Issue::Paused(u));
+    }
+    if st.firewall.available && st.firewall.profiles.iter().any(|p| !p.enabled) {
+        score -= 20;
+        issues.push(Issue::FirewallOff);
     }
     if st.signatures_stale {
         score -= 20;
@@ -109,6 +123,8 @@ pub fn overview(
         .iter()
         .filter(|t| {
             t.action == "reported"
+                // Ransomware events are handled by the incident (rollback/resolve).
+                && !t.name.starts_with("Ransomware.")
                 && now - t.ts < WEEK
                 && !quarantined_paths.contains(&t.path.as_str())
         })
@@ -125,7 +141,9 @@ pub fn overview(
         score -= 5;
         issues.push(Issue::UpdateFailed(e.clone()));
     }
-    let state = if paused.is_some() {
+    let state = if st.shield.incident.is_some() {
+        State::Attention
+    } else if paused.is_some() {
         State::Paused
     } else if issues
         .iter()
@@ -189,6 +207,29 @@ pub fn tiles(status: Option<&ServiceStatus>, now: i64) -> Vec<Tile> {
         Some((v, true)) => (TileState::Warn, format!("v{v}")),
         Some((v, false)) => (TileState::On, format!("v{v}")),
     };
+    let shield = match status.map(|s| &s.shield) {
+        None => (TileState::Off, String::new()),
+        Some(sh) if sh.incident.is_some() => (TileState::Warn, String::new()),
+        Some(sh) if !sh.enabled => (TileState::Off, String::new()),
+        Some(sh) => (TileState::On, sh.protected_files.to_string()),
+    };
+    let fw = match status.map(|s| &s.firewall) {
+        None => (TileState::Off, String::new()),
+        Some(f) if !f.available => (TileState::Off, String::new()),
+        Some(f) if f.profiles.iter().any(|p| !p.enabled) => (TileState::Warn, String::new()),
+        Some(f) => (
+            TileState::On,
+            if f.stealth {
+                "stealth".into()
+            } else {
+                String::new()
+            },
+        ),
+    };
+    let beh = match status.map(|s| &s.behavior) {
+        Some(b) if b.enabled => (TileState::On, b.detections.to_string()),
+        _ => (TileState::Off, String::new()),
+    };
     let coming = |title| Tile {
         title,
         state: TileState::Coming,
@@ -208,8 +249,24 @@ pub fn tiles(status: Option<&ServiceStatus>, now: i64) -> Vec<Tile> {
             detail: sig.1,
             premium: false,
         },
-        coming("tile.ransomware"),
-        coming("tile.firewall"),
+        Tile {
+            title: "tile.ransomware",
+            state: shield.0,
+            detail: shield.1,
+            premium: true,
+        },
+        Tile {
+            title: "tile.behavior",
+            state: beh.0,
+            detail: beh.1,
+            premium: false,
+        },
+        Tile {
+            title: "tile.firewall",
+            state: fw.0,
+            detail: fw.1,
+            premium: false,
+        },
         coming("tile.vpn"),
         coming("tile.web"),
         coming("tile.identity"),
@@ -330,11 +387,58 @@ mod tests {
     fn tiles_never_overclaim() {
         let t = tiles(Some(&healthy()), NOW);
         assert_eq!(t[0].state, TileState::On);
-        assert!(t
-            .iter()
-            .filter(|x| x.premium)
-            .all(|x| x.state == TileState::Coming));
-        assert_eq!(tiles(None, NOW)[0].state, TileState::Off);
+        // Modules the service does not report as running are never "On".
+        assert!(t[2..5].iter().all(|x| x.state == TileState::Off), "{t:?}");
+        assert!(t[5..].iter().all(|x| x.state == TileState::Coming));
+        assert!(tiles(None, NOW).iter().all(|x| x.state != TileState::On));
+    }
+
+    #[test]
+    fn ransomware_incident_dominates() {
+        let mut st = healthy();
+        st.shield.enabled = true;
+        st.shield.incident = Some(ss_ipc::IncidentItem {
+            id: 4,
+            ..ss_ipc::IncidentItem::default()
+        });
+        let o = overview(Some(&st), &[], &[], Some(NOW), NOW);
+        assert_eq!((o.state, o.score), (State::Attention, 50));
+        assert_eq!(o.issues[0], Issue::Ransomware(4));
+        let ransom = ThreatItem {
+            name: "Ransomware.Behavior".into(),
+            ..threat("reported", NOW)
+        };
+        let o = overview(Some(&st), &[ransom], &[], Some(NOW), NOW);
+        assert_eq!(o.issues, vec![Issue::Ransomware(4)], "not double-counted");
+        assert_eq!(tiles(Some(&st), NOW)[2].state, TileState::Warn);
+    }
+
+    #[test]
+    fn firewall_profile_off_is_attention() {
+        let mut st = healthy();
+        st.firewall.available = true;
+        st.firewall.profiles = vec![
+            ss_ipc::FwProfile {
+                name: "Domain".into(),
+                enabled: true,
+                ..ss_ipc::FwProfile::default()
+            },
+            ss_ipc::FwProfile {
+                name: "Public".into(),
+                enabled: false,
+                ..ss_ipc::FwProfile::default()
+            },
+        ];
+        let o = overview(Some(&st), &[], &[], Some(NOW), NOW);
+        assert_eq!((o.state, o.score), (State::Attention, 80));
+        assert_eq!(tiles(Some(&st), NOW)[4].state, TileState::Warn);
+        st.firewall.profiles[1].enabled = true;
+        st.firewall.stealth = true;
+        let t = tiles(Some(&st), NOW);
+        assert_eq!(
+            (t[4].state, t[4].detail.as_str()),
+            (TileState::On, "stealth")
+        );
     }
 
     #[test]

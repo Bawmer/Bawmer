@@ -290,9 +290,16 @@ Section "Uninstall"
   nsExec::ExecToLog 'sc.exe delete ${SVC}'
   Pop $0
 
+  ; Undo system changes made by protection modules (before the data dir may go:
+  ; stealth mode restores the firewall settings saved there).
+  nsExec::ExecToLog '"$INSTDIR\ssctl.exe" --data-dir "$DataDir" firewall reset'
+  Pop $0
+  nsExec::ExecToLog '"$INSTDIR\ssctl.exe" --data-dir "$DataDir" shield remove-decoys'
+  Pop $0
+
   ; Keep data unless the user asks (quarantined items can still be restored after reinstalling).
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
-    "Also delete the quarantine, scan history and signatures in $DataDir?" /SD IDNO IDNO keep
+    "Also delete the quarantine, scan history, file versions and signatures in $DataDir?" /SD IDNO IDNO keep
     RMDir /r "$DataDir"
     DeleteRegKey HKLM "${STATEKEY}"
   keep:
