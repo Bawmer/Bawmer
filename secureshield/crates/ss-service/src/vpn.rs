@@ -279,7 +279,14 @@ impl Vpn {
                     self.state.kill_switch = Some(saved);
                     self.save_state();
                 }
-                Err(e) => log::warn(&format!("kill switch could not be enabled: {e}")),
+                Err(e) => {
+                    // Fail closed: no tunnel without the kill switch the user asked for.
+                    log::warn(&format!("kill switch could not be enabled: {e}"));
+                    s.disconnect();
+                    self.state.applied = None;
+                    self.save_state();
+                    return Err(format!("the kill switch could not be enabled: {e}"));
+                }
             }
         }
         log::info(&format!("VPN connected to {} as {}", g.id, s.tunnel_ip));

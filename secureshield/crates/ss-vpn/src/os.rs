@@ -317,8 +317,9 @@ pub fn windows_killswitch_on(ks: &KillSwitch) -> io::Result<String> {
     Ok(format!(
         "$g={tag}; \
          $prev = Get-NetFirewallProfile | ForEach-Object {{ @{{ name=[string]$_.Name; outbound=[string]$_.DefaultOutboundAction }} }}; \
+         try {{ \
          Remove-NetFirewallRule -Group $g -EA SilentlyContinue; \
-         $others = @(Get-NetAdapter -IncludeHidden | Where-Object {{ $_.Name -ne {tun} }} | ForEach-Object {{ $_.Name }}); \
+         $others = @(Get-NetAdapter -IncludeHidden | Where-Object {{ $_.Name -ne {tun} }} | ForEach-Object {{ [WildcardPattern]::Escape($_.Name) }}); \
          if ($others.Count -gt 0) {{ \
            New-NetFirewallRule -Group $g -DisplayName ($g+': block IPv4 outside tunnel') -Direction Outbound -Action Block -InterfaceAlias $others -RemoteAddress @({v4}) | Out-Null; \
            New-NetFirewallRule -Group $g -DisplayName ($g+': block IPv6 outside tunnel') -Direction Outbound -Action Block -InterfaceAlias $others -RemoteAddress @({v6}) | Out-Null }}; \
@@ -327,7 +328,11 @@ pub fn windows_killswitch_on(ks: &KillSwitch) -> io::Result<String> {
          {ep_v6}\
          New-NetFirewallRule -Group $g -DisplayName ($g+': DHCP') -Direction Outbound -Action Allow -Protocol UDP -LocalPort 68 -RemotePort 67 | Out-Null; \
          New-NetFirewallRule -Group $g -DisplayName ($g+': DHCPv6') -Direction Outbound -Action Allow -Protocol UDP -LocalPort 546 -RemotePort 547 | Out-Null; \
-         Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block; \
+         Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block \
+         }} catch {{ \
+           Remove-NetFirewallRule -Group $g -EA SilentlyContinue; \
+           foreach ($p in $prev) {{ Set-NetFirewallProfile -Name $p.name -DefaultOutboundAction $p.outbound -EA SilentlyContinue }}; \
+           throw }}; \
          $prev | ConvertTo-Json -Compress",
         ep = ps_quote(&ks.endpoint.ip().to_string()),
         port = ks.endpoint.port(),
