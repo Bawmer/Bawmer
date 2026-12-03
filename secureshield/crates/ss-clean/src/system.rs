@@ -110,6 +110,7 @@ impl ResourceMonitor {
             .sys
             .processes()
             .iter()
+            .filter(|(_, p)| p.thread_kind().is_none())
             .map(|(pid, p)| {
                 let du = p.disk_usage();
                 Proc {
@@ -157,6 +158,7 @@ impl ResourceMonitor {
             .iter()
             .filter(|(pid, p)| {
                 Some(**pid) != me
+                    && p.thread_kind().is_none()
                     && p.memory() >= min_memory
                     && my_user.is_some()
                     && p.user_id() == my_user.as_ref()

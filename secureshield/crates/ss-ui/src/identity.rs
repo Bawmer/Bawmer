@@ -74,6 +74,9 @@ impl std::fmt::Debug for Identity {
 }
 
 fn notify(summary: &str, body: &str) {
+    if crate::notify::quiet() {
+        return;
+    }
     let _ = notify_rust::Notification::new()
         .summary(summary)
         .body(body)

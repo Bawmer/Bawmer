@@ -7,6 +7,7 @@ use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
 mod identity_page;
+mod perf_page;
 mod vpn_page;
 mod web_page;
 
@@ -31,6 +32,10 @@ pub enum Page {
     Breach,
     /// Privacy dashboard.
     Privacy,
+    /// Performance & maintenance.
+    Performance,
+    /// Secure Browser and Bank Mode.
+    SecureBrowser,
     /// Quarantine.
     Quarantine,
     /// Scan history.
@@ -77,6 +82,8 @@ pub struct App {
     identity: crate::identity::Identity,
     /// Passwords / breach page forms.
     vf: identity_page::VaultForm,
+    /// Performance and Secure Browser pages.
+    pf: perf_page::PerfForm,
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
 }
@@ -126,6 +133,7 @@ impl App {
             web_domain: String::new(),
             identity,
             vf: identity_page::VaultForm::default(),
+            pf: perf_page::PerfForm::default(),
             #[cfg(windows)]
             tray,
         }
@@ -241,6 +249,21 @@ impl App {
             ui.label(RichText::new("SecureShield").size(18.0).strong());
         });
         ui.add_space(18.0);
+        egui::ScrollArea::vertical()
+            .max_height(ui.available_height() - 24.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| self.nav_items(ui, p));
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                    .small()
+                    .color(p.muted),
+            );
+        });
+    }
+
+    fn nav_items(&mut self, ui: &mut egui::Ui, p: Palette) {
         for (page, key) in [
             (Page::Dashboard, "nav.dashboard"),
             (Page::Protection, "nav.protection"),
@@ -251,6 +274,8 @@ impl App {
             (Page::Passwords, "nav.passwords"),
             (Page::Breach, "nav.breach"),
             (Page::Privacy, "nav.privacy"),
+            (Page::Performance, "nav.performance"),
+            (Page::SecureBrowser, "nav.secure_browser"),
             (Page::Quarantine, "nav.quarantine"),
             (Page::History, "nav.history"),
             (Page::Settings, "nav.settings"),
@@ -267,19 +292,11 @@ impl App {
                 Color32::TRANSPARENT
             })
             .corner_radius(CornerRadius::same(8))
-            .min_size(egui::vec2(ui.available_width(), 36.0));
+            .min_size(egui::vec2(ui.available_width(), 34.0));
             if ui.add(btn).clicked() {
                 self.page = page;
             }
         }
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                    .small()
-                    .color(p.muted),
-            );
-        });
     }
 
     fn notice_bar(&self, ui: &mut egui::Ui, p: Palette) {
@@ -347,6 +364,7 @@ impl App {
                     let mut go_review = false;
                     let mut go_incident = false;
                     let mut go_vault = false;
+                    let mut go_cleanup = false;
                     ui.horizontal_wrapped(|ui| {
                         if incident && primary(ui, p, self.tr("btn.incident")).clicked() {
                             go_incident = true;
@@ -360,6 +378,9 @@ impl App {
                         }
                         if secondary(ui, p, self.tr("btn.open_vault")).clicked() {
                             go_vault = true;
+                        }
+                        if secondary(ui, p, self.tr("btn.cleanup")).clicked() {
+                            go_cleanup = true;
                         }
                         if secondary(ui, p, self.tr("btn.full_scan"))
                             .on_hover_text(self.tr("msg.uac"))
@@ -394,6 +415,9 @@ impl App {
                     }
                     if go_vault {
                         self.page = Page::Passwords;
+                    }
+                    if go_cleanup {
+                        self.run_cleanup();
                     }
                 });
             });
@@ -1119,6 +1143,9 @@ impl eframe::App for App {
                             self.page == Page::Firewall,
                             std::sync::atomic::Ordering::Relaxed,
                         );
+                        if self.page != Page::Performance {
+                            self.perf_leave();
+                        }
                         match self.page {
                             Page::Dashboard => self.dashboard(ui, p, &snap),
                             Page::Protection => self.protection(ui, p, &snap),
@@ -1134,6 +1161,8 @@ impl eframe::App for App {
                                 snap.status.as_ref().is_some_and(|s| s.breach.available),
                             ),
                             Page::Privacy => self.privacy(ui, p, &id_snap),
+                            Page::Performance => self.performance(ui, p, &snap),
+                            Page::SecureBrowser => self.secure_browser(ui, p, &snap),
                             Page::Quarantine => self.quarantine(ui, p, &snap),
                             Page::History => self.history(ui, p, &snap),
                             Page::Settings => self.settings(ui, p, &snap),

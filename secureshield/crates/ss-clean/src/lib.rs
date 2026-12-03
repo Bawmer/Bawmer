@@ -102,11 +102,12 @@ pub fn user_dir() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| home().map(|h| h.join(".local/share")));
-    base.unwrap_or_else(std::env::temp_dir).join(if cfg!(windows) {
-        "SecureShield"
-    } else {
-        "secureshield"
-    })
+    base.unwrap_or_else(std::env::temp_dir)
+        .join(if cfg!(windows) {
+            "SecureShield"
+        } else {
+            "secureshield"
+        })
 }
 
 /// Folders the tools never write to, whatever the user selects: the system
@@ -175,6 +176,12 @@ mod tests {
             assert!(!protected(&h.join("Downloads/a.zip")));
         }
         assert!(now() > 1_700_000_000);
-        assert!(user_dir().ends_with(if cfg!(windows) { "SecureShield" } else { "secureshield" }) || std::env::var_os("SS_USER_DIR").is_some());
+        assert!(
+            user_dir().ends_with(if cfg!(windows) {
+                "SecureShield"
+            } else {
+                "secureshield"
+            }) || std::env::var_os("SS_USER_DIR").is_some()
+        );
     }
 }

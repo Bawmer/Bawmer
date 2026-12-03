@@ -58,6 +58,8 @@ fn main() -> ExitCode {
         Some("passwords" | "vault") => app::Page::Passwords,
         Some("breach") => app::Page::Breach,
         Some("privacy") => app::Page::Privacy,
+        Some("performance" | "cleanup") => app::Page::Performance,
+        Some("browser" | "secure-browser") => app::Page::SecureBrowser,
         Some("quarantine") => app::Page::Quarantine,
         Some("history") => app::Page::History,
         Some("settings") => app::Page::Settings,

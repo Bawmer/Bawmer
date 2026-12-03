@@ -420,7 +420,7 @@ fn clean_and_browser_workflow() {
         "--apply",
     ]));
     assert!(o.contains("freed 4.0 KB"), "{o}");
-    assert!(docs.join("a.bin").exists() != docs.join("b.bin").exists());
+    assert_ne!(docs.join("a.bin").exists(), docs.join("b.bin").exists());
     assert!(ok(&run(&["clean", "dnd", "on"])).contains("do-not-disturb on"));
     assert!(ok(&run(&["clean", "boost"])).contains("startup"));
 

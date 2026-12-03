@@ -27,7 +27,7 @@ impl Notifier {
             return 0;
         }
         self.seen.store(newest, Ordering::SeqCst);
-        if show {
+        if show && !quiet() {
             let first = fresh[0];
             let body = format!(
                 "{} — {}{}",
@@ -47,6 +47,13 @@ impl Notifier {
         }
         fresh.len()
     }
+}
+
+/// Do-Not-Disturb is silencing notifications now (game / full-screen /
+/// presentation, or switched on). Detections are still handled and shown in
+/// the dashboard.
+pub fn quiet() -> bool {
+    ss_clean::system::DndMode::load(&ss_clean::system::DndMode::path()).silenced()
 }
 
 #[cfg(test)]
