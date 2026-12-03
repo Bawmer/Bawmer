@@ -3,7 +3,7 @@
 //! ```text
 //! secureshield                     open the dashboard
 //! secureshield --minimized         start in the tray (autostart at sign-in)
-//! secureshield --page quarantine   open on a page (dashboard|protection|shield|firewall|vpn|quarantine|history|settings)
+//! secureshield --page quarantine   open on a page (dashboard|protection|shield|firewall|vpn|web|passwords|breach|privacy|quarantine|history|settings)
 //! secureshield --theme light|dark --lang en|de
 //! secureshield --self-test FILE    headless: query the service over the user channel, write
 //!                                  the status JSON to FILE, exit 0 if reachable (CI)
@@ -24,6 +24,7 @@ mod app;
 mod client;
 mod i18n;
 mod icon;
+mod identity;
 mod model;
 mod notify;
 mod theme;
@@ -54,6 +55,9 @@ fn main() -> ExitCode {
         Some("firewall") => app::Page::Firewall,
         Some("vpn") => app::Page::Vpn,
         Some("web") => app::Page::Web,
+        Some("passwords" | "vault") => app::Page::Passwords,
+        Some("breach") => app::Page::Breach,
+        Some("privacy") => app::Page::Privacy,
         Some("quarantine") => app::Page::Quarantine,
         Some("history") => app::Page::History,
         Some("settings") => app::Page::Settings,
@@ -97,9 +101,11 @@ fn main() -> ExitCode {
                 n.check(&snap.threats, lang, true);
                 let _ = &c2;
             });
+            let identity = identity::Identity::start(client.clone(), lang);
             Ok(Box::new(app::App::new(
                 cc,
                 client,
+                identity,
                 app::Start {
                     page,
                     minimized,

@@ -116,6 +116,11 @@ impl Client {
         }
     }
 
+    /// The service's user endpoint.
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
     /// One request on the user channel.
     ///
     /// # Errors

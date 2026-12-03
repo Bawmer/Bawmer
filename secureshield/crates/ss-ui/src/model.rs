@@ -305,6 +305,22 @@ pub fn tiles(status: Option<&ServiceStatus>, now: i64) -> Vec<Tile> {
     ]
 }
 
+/// The Identity Monitor tile: breach monitoring of the user's addresses.
+pub fn identity_tile(available: bool, monitored: usize, open: usize) -> Tile {
+    let (state, detail) = match (available, monitored, open) {
+        (false, _, _) => (TileState::Coming, String::new()),
+        (true, 0, _) => (TileState::Off, String::new()),
+        (true, _, 0) => (TileState::On, monitored.to_string()),
+        (true, _, n) => (TileState::Warn, n.to_string()),
+    };
+    Tile {
+        title: "tile.identity",
+        state,
+        detail,
+        premium: true,
+    }
+}
+
 /// New detections since the last poll (for notifications): returns items
 /// newer than `seen_ts`, newest first.
 pub fn new_threats(threats: &[ThreatItem], seen_ts: i64) -> Vec<&ThreatItem> {
@@ -424,6 +440,16 @@ mod tests {
         assert!(t[7..].iter().all(|x| x.state == TileState::Coming));
 
         assert!(tiles(None, NOW).iter().all(|x| x.state != TileState::On));
+    }
+
+    #[test]
+    fn identity_tile_states() {
+        assert_eq!(identity_tile(false, 3, 1).state, TileState::Coming);
+        assert_eq!(identity_tile(true, 0, 0).state, TileState::Off);
+        let t = identity_tile(true, 2, 0);
+        assert_eq!((t.state, t.detail.as_str()), (TileState::On, "2"));
+        let t = identity_tile(true, 2, 3);
+        assert_eq!((t.state, t.detail.as_str()), (TileState::Warn, "3"));
     }
 
     #[test]

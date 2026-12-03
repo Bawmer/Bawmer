@@ -6,6 +6,7 @@ use crate::model::{self, Issue, State, TileState};
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
+mod identity_page;
 mod vpn_page;
 mod web_page;
 
@@ -24,6 +25,12 @@ pub enum Page {
     Vpn,
     /// Web & e-mail shield.
     Web,
+    /// Password manager.
+    Passwords,
+    /// Breach monitor.
+    Breach,
+    /// Privacy dashboard.
+    Privacy,
     /// Quarantine.
     Quarantine,
     /// Scan history.
@@ -66,6 +73,10 @@ pub struct App {
     web_url: String,
     /// Allow/block domain field.
     web_domain: String,
+    /// Vault agent, breach monitor, camera/mic watcher.
+    identity: crate::identity::Identity,
+    /// Passwords / breach page forms.
+    vf: identity_page::VaultForm,
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
 }
@@ -86,7 +97,12 @@ fn fmt_time(ts: i64) -> String {
 
 impl App {
     /// Build the app (called once by eframe).
-    pub fn new(cc: &eframe::CreationContext<'_>, client: Client, start: Start) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        client: Client,
+        identity: crate::identity::Identity,
+        start: Start,
+    ) -> Self {
         theme::install(&cc.egui_ctx, start.theme);
         let ctx = cc.egui_ctx.clone();
         client.spawn_poller(move |_| ctx.request_repaint());
@@ -108,6 +124,8 @@ impl App {
             split: vpn_page::SplitForm::default(),
             web_url: String::new(),
             web_domain: String::new(),
+            identity,
+            vf: identity_page::VaultForm::default(),
             #[cfg(windows)]
             tray,
         }
@@ -230,6 +248,9 @@ impl App {
             (Page::Firewall, "nav.firewall"),
             (Page::Vpn, "nav.vpn"),
             (Page::Web, "nav.web"),
+            (Page::Passwords, "nav.passwords"),
+            (Page::Breach, "nav.breach"),
+            (Page::Privacy, "nav.privacy"),
             (Page::Quarantine, "nav.quarantine"),
             (Page::History, "nav.history"),
             (Page::Settings, "nav.settings"),
@@ -325,6 +346,7 @@ impl App {
                     let incident = ov.issues.iter().any(|i| matches!(i, Issue::Ransomware(_)));
                     let mut go_review = false;
                     let mut go_incident = false;
+                    let mut go_vault = false;
                     ui.horizontal_wrapped(|ui| {
                         if incident && primary(ui, p, self.tr("btn.incident")).clicked() {
                             go_incident = true;
@@ -335,6 +357,9 @@ impl App {
                         let running = snap.status.as_ref().is_some_and(|s| s.scan_running);
                         if primary(ui, p, self.tr("btn.quick_scan")).clicked() && !running {
                             self.client.quick_scan();
+                        }
+                        if secondary(ui, p, self.tr("btn.open_vault")).clicked() {
+                            go_vault = true;
                         }
                         if secondary(ui, p, self.tr("btn.full_scan"))
                             .on_hover_text(self.tr("msg.uac"))
@@ -367,11 +392,22 @@ impl App {
                     if go_incident {
                         self.page = Page::Shield;
                     }
+                    if go_vault {
+                        self.page = Page::Passwords;
+                    }
                 });
             });
         });
         ui.add_space(8.0);
-        let tiles = model::tiles(snap.status.as_ref(), now());
+        let mut tiles = model::tiles(snap.status.as_ref(), now());
+        {
+            let id = lock(&self.identity.snap);
+            let available = snap.status.as_ref().is_some_and(|s| s.breach.available);
+            if let Some(t) = tiles.iter_mut().find(|t| t.title == "tile.identity") {
+                *t = model::identity_tile(available, id.emails.len(), id.open_findings());
+            }
+        }
+        let mut go_identity = false;
         let cols = if ui.available_width() > 900.0 { 4 } else { 3 };
         let gap = 12.0;
         #[allow(clippy::cast_precision_loss)]
@@ -416,6 +452,15 @@ impl App {
                                     (TileState::On, "tile.web", _) => {
                                         format!("{} {}", tile.detail, self.tr("web.blocked_24h"))
                                     }
+                                    (TileState::On, "tile.identity", _) => {
+                                        format!("{} {}", tile.detail, self.tr("br.watched"))
+                                    }
+                                    (TileState::Warn, "tile.identity", _) => {
+                                        format!("{} {}", tile.detail, self.tr("br.open"))
+                                    }
+                                    (TileState::Off, "tile.identity", _) => {
+                                        self.tr("br.add_first").to_owned()
+                                    }
                                     (TileState::On, "tile.firewall", _)
                                         if !tile.detail.is_empty() =>
                                     {
@@ -425,11 +470,26 @@ impl App {
                                 };
                                 ui.label(RichText::new(detail).small().color(p.muted));
                             });
+                            if tile.title == "tile.identity"
+                                && ui
+                                    .interact(
+                                        ui.min_rect(),
+                                        ui.id().with("identity-tile"),
+                                        egui::Sense::click(),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                go_identity = true;
+                            }
                         },
                     );
                 }
             });
             ui.add_space(gap - 10.0);
+        }
+        if go_identity {
+            self.page = Page::Breach;
         }
     }
 
@@ -1027,8 +1087,18 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
 
+        // The extension or `ssctl vault` asked to open the vault.
+        if self.identity.agent.take_show_request() {
+            self.page = Page::Passwords;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        self.clipboard_tick(ctx);
+        // Locks and auto-lock show without input.
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
         let p = theme::palette(ctx);
         let snap = lock(&self.client.snapshot).clone();
+        let id_snap = lock(&self.identity.snap).clone();
         egui::SidePanel::left("nav")
             .exact_width(210.0)
             .resizable(false)
@@ -1056,6 +1126,14 @@ impl eframe::App for App {
                             Page::Firewall => self.firewall(ui, p, &snap),
                             Page::Vpn => self.vpn(ui, p, &snap),
                             Page::Web => self.web(ui, p, &snap),
+                            Page::Passwords => self.passwords(ui, p),
+                            Page::Breach => self.breach(
+                                ui,
+                                p,
+                                &id_snap,
+                                snap.status.as_ref().is_some_and(|s| s.breach.available),
+                            ),
+                            Page::Privacy => self.privacy(ui, p, &id_snap),
                             Page::Quarantine => self.quarantine(ui, p, &snap),
                             Page::History => self.history(ui, p, &snap),
                             Page::Settings => self.settings(ui, p, &snap),

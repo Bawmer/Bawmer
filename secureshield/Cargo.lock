@@ -5707,13 +5707,16 @@ dependencies = [
 name = "ss-ui"
 version = "0.6.0"
 dependencies = [
+ "data-encoding",
  "eframe",
  "jiff",
  "notify-rust",
  "serde_json",
  "ss-ipc",
  "ss-platform",
+ "ss-vault",
  "tray-icon",
+ "zeroize",
 ]
 
 [[package]]
