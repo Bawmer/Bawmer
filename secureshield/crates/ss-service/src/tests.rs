@@ -241,11 +241,22 @@ fn user_channel_serves_data_but_refuses_admin_actions() {
 
     let user = |r: &Request| ss_ipc::call(h.user_endpoint(), r).unwrap();
     assert!(user(&Request::Status).status.is_some());
-    let threats = user(&Request::Threats { limit: 10 }).threats.unwrap();
+    // The file disappears when it is moved to quarantine; the threat row is
+    // written right after, so wait for it.
+    let mut threats = Vec::new();
+    assert!(wait_until(Duration::from_secs(5), || {
+        threats = user(&Request::Threats { limit: 10 }).threats.unwrap();
+        !threats.is_empty()
+    }));
     assert_eq!(threats[0].name, "EICAR-Test-File");
     assert_eq!(threats[0].action, "quarantined");
-    let q = user(&Request::Quarantine).quarantine.unwrap();
-    assert_eq!(q.len(), 1);
+    assert!(wait_until(Duration::from_secs(5), || user(
+        &Request::Quarantine
+    )
+    .quarantine
+    .unwrap()
+    .len()
+        == 1));
     assert!(user(&Request::History { limit: 5 }).history.is_some());
     assert!(user(&Request::Schedules).schedules.is_some());
     for admin_only in [
