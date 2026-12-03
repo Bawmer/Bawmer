@@ -12,6 +12,11 @@ ignore = [
   # eframe/accesskit move to quick-xml >= 0.41.
   { id = "RUSTSEC-2026-0194", reason = "Linux-only a11y bridge, not in shipped Windows build" },
   { id = "RUSTSEC-2026-0195", reason = "Linux-only a11y bridge, not in shipped Windows build" },
+  # curve25519-dalek AVX-512 backend bug. That backend is only selected with an
+  # explicit cfg / target-cpu=native (5.x) or on nightly (4.x); we build on
+  # stable with neither. x25519 (WireGuard, x-only multiplication) is
+  # unaffected per the advisory. CI never sets RUSTFLAGS target-cpu.
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend never enabled (stable, no cfg/target-cpu); x25519 unaffected" },
 ]
 
 [licenses]

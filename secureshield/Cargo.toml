@@ -12,6 +12,7 @@ members = [
     "crates/ss-behavior",
     "crates/ss-shield",
     "crates/ss-firewall",
+    "crates/ss-vpn",
     "crates/ss-ipc",
     "crates/ss-service",
     "crates/ss-ui",

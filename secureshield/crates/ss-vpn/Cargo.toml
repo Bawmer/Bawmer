@@ -1,0 +1,23 @@
+[package]
+name = "ss-vpn"
+description = "SecureShield VPN core: userspace WireGuard (boringtun) client and demo gateway, split tunnel, leak tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+boringtun = { version = "0.7", default-features = false }
+base64 = "0.22"
+sha2.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
