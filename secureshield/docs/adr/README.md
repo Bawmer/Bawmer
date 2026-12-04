@@ -18,3 +18,4 @@
 | [0015](0015-performance-secure-browser.md) | Performance tools, data shredders, Secure Browser and Bank Mode | Accepted |
 | [0016](0016-account-backend.md) | Account backend (Rust), signed licenses, billing webhooks, cloud reputation, telemetry, E2E sync | Accepted |
 | [0017](0017-android.md) | Android app: shared Rust core over JNI, VpnService web shield/VPN, SMS/call filter, anti-theft | Accepted |
+| [0018](0018-vpn-locations-china-lifetime.md) | International VPN locations, China stealth mode (WireGuard in TLS 443), Lifetime licence | Accepted |

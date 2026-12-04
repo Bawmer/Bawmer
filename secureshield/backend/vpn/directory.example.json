@@ -1,0 +1,40 @@
+[
+  {
+    "id": "hk-hkg-1",
+    "name": "Hong Kong",
+    "country": "HK",
+    "city": "Hong Kong",
+    "location": "hk-hkg",
+    "endpoint": "hk1.vpn.example.com:51820",
+    "public_key": "REPLACE_WITH_BASE64_GATEWAY_PUBLIC_KEY_HK=",
+    "subnet": "100.101.0.0/16",
+    "premium": true,
+    "stealth": {
+      "endpoint": "hk1.vpn.example.com:443",
+      "sni": "hk1.vpn.example.com"
+    }
+  },
+  {
+    "id": "jp-tyo-1",
+    "name": "Tokyo",
+    "country": "JP",
+    "city": "Tokyo",
+    "location": "jp-tyo",
+    "endpoint": "jp1.vpn.example.com:51820",
+    "public_key": "REPLACE_WITH_BASE64_GATEWAY_PUBLIC_KEY_JP=",
+    "subnet": "100.102.0.0/16",
+    "premium": true,
+    "stealth": { "endpoint": "jp1.vpn.example.com:443" }
+  },
+  {
+    "id": "de-fra-1",
+    "name": "Frankfurt",
+    "country": "DE",
+    "city": "Frankfurt",
+    "location": "de-fra",
+    "endpoint": "de1.vpn.example.com:51820",
+    "public_key": "REPLACE_WITH_BASE64_GATEWAY_PUBLIC_KEY_DE=",
+    "subnet": "100.103.0.0/16",
+    "premium": false
+  }
+]

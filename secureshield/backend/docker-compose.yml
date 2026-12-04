@@ -50,7 +50,12 @@ services:
       SS_API_STRIPE_API_KEY: ${SS_API_STRIPE_API_KEY:-}
       SS_API_STRIPE_LINK_MONTHLY: ${SS_API_STRIPE_LINK_MONTHLY:-}
       SS_API_STRIPE_LINK_YEARLY: ${SS_API_STRIPE_LINK_YEARLY:-}
-    volumes: ["keys:/keys:ro"]
+      SS_API_STRIPE_LINK_LIFETIME: ${SS_API_STRIPE_LINK_LIFETIME:-}
+      # Gateway list served signed at /v1/vpn/directory (docs/vpn-locations.md).
+      SS_API_VPN_DIRECTORY: /etc/ss/vpn-directory.json
+    volumes:
+      - keys:/keys:ro
+      - ${SS_VPN_DIRECTORY_FILE:-./vpn/directory.empty.json}:/etc/ss/vpn-directory.json:ro
     # Not published: only Caddy reaches it.
     expose: ["8080"]
 
@@ -64,6 +69,7 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ${SS_SIG_DIR:-../dist/sig}:/srv/sig:ro
+      - ./legal:/srv/legal:ro
       - caddy_data:/data
 
 volumes:

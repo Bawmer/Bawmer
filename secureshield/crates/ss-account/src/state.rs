@@ -235,6 +235,18 @@ pub fn sign_in(
     refresh_license(store, now())
 }
 
+/// Delete the account on the server, then forget it on this device.
+///
+/// # Errors
+/// Not signed in, wrong password, a renewing subscription (409) or the
+/// server's error.
+pub fn delete_account(store: &Store, password: &str, kdf: Kdf) -> Result<()> {
+    let s = session(store).ok_or_else(|| Error::State("not signed in".into()))?;
+    let keys = crate::derive_keys(&s.email, password, kdf)?;
+    client(store)?.delete_account(&keys)?;
+    forget(store)
+}
+
 /// Sign out: ends the server session (best effort) and drops the account
 /// license (this device falls back to Free).
 ///

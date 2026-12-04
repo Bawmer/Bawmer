@@ -3,7 +3,14 @@
 All-in-one consumer security suite: antivirus, ransomware shield, firewall, no-logs VPN,
 web/email shield, password vault, breach monitor, cleanup — one dashboard, one subscription.
 
-**Status: Phase 10 complete** — Android app ([`apps/android`](apps/android), Kotlin/Compose)
+**Release 0.11.0** — 49 international VPN locations published through a signed gateway
+directory, **China mode** (WireGuard inside TLS 1.3 on port 443 with automatic fail-over across
+Hong Kong, Taiwan, Japan, Korea, Singapore and US/Canada West, full tunnel and kill switch forced),
+a one-time **Lifetime** licence, account deletion in the app and web console, and a
+[privacy policy](docs/privacy-policy.md) ([ADR-0018](docs/adr/0018-vpn-locations-china-lifetime.md),
+operator guide: [`docs/vpn-locations.md`](docs/vpn-locations.md)).
+
+**Phase 10 complete** — Android app ([`apps/android`](apps/android), Kotlin/Compose)
 over the same Rust core as the desktop (`ss-mobile`, JNI): installed-app scanner with permission
 risk analysis and on-install scans, file scan, a VpnService web shield (DNS filter for every
 app) and WireGuard Secure VPN with per-app rules and a fail-closed kill switch, phishing-link

@@ -27,7 +27,8 @@ certificate.
 | `VpnService` | local DNS web filter and the SecureShield VPN; no traffic is sold or shared |
 | `READ_CONTACTS` | call filter: never blocks a caller in the contacts |
 | Data safety form | location (anti-theft, end-to-end encrypted with the sync key), app list (scanned on the device), account email |
-| Privacy policy URL | required for these permissions |
+| Privacy policy URL | `https://<account-domain>/privacy` (served by Caddy from `backend/legal/privacy-policy.html`; source `docs/privacy-policy.md` — fill in the placeholders first) |
+| Account deletion URL | `https://<account-domain>/console` → Delete account (also in the app: Account → Delete account) |
 
 Target API 36 meets Play's current target-API rule; the 64-bit native
 libraries are 16 KB page-aligned.

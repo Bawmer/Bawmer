@@ -9,7 +9,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const enc = new TextEncoder();
-  let token = null, syncKey = null, cmdKey = null, poll = null;
+  let token = null, syncKey = null, cmdKey = null, authKey = null, poll = null;
 
   const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
   const status = (msg, bad) => { const s = $("status"); s.textContent = msg || ""; s.className = bad ? "bad" : ""; };
@@ -106,7 +106,7 @@
 
   function signOut(msg) {
     if (token) api("DELETE", "/v1/sessions").catch(() => {});
-    token = null; syncKey = null; cmdKey = null; clearInterval(poll);
+    token = null; syncKey = null; cmdKey = null; authKey = null; clearInterval(poll);
     $("devices").hidden = true; $("signin").hidden = false; status(msg || "");
   }
 
@@ -119,7 +119,7 @@
       const k = await derive(email, $("password").value);
       status("Signing in…");
       const r = await api("POST", "/v1/console/sessions", { email, auth_key: k.auth, totp: $("totp").value.trim() || null });
-      token = r.token; syncKey = k.sync; cmdKey = k.cmd;
+      token = r.token; syncKey = k.sync; cmdKey = k.cmd; authKey = k.auth;
       $("password").value = ""; $("totp").value = "";
       $("signin").hidden = true; $("devices").hidden = false; status("");
       await refresh();
@@ -131,4 +131,12 @@
     } finally { btn.disabled = false; }
   });
   $("signout").addEventListener("click", () => signOut("Signed out."));
+  $("delete-account").addEventListener("click", async () => {
+    const t = prompt("Delete your SecureShield account, devices, licence and synced data for good? Type DELETE to confirm:");
+    if (t !== "DELETE") { if (t !== null) status("Not deleted: confirmation did not match.", true); return; }
+    try {
+      await api("DELETE", "/v1/me", { auth_key: authKey });
+      token = null; signOut("Your account has been deleted.");
+    } catch (e) { status(e.message, true); }
+  });
 })();

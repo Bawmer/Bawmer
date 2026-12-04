@@ -19,8 +19,10 @@ pub const SESSION_SECS: i64 = 30 * 86_400;
 /// Web-console session lifetime (not renewed).
 pub const CONSOLE_SECS: i64 = 3600;
 /// What a web-console session may do: read the account, list and send
-/// commands for a device, sign out. Everything else (account deletion, 2FA,
-/// password, removing devices, licenses, sync) needs a device session.
+/// commands for a device, sign out, and delete the account (exact path;
+/// re-authenticated with the password-derived key, as on a device; Google
+/// Play requires deletion on the web). Everything else (2FA, password,
+/// removing devices, licenses, sync) needs a device session.
 pub fn console_allowed(method: &axum::http::Method, path: &str) -> bool {
     use axum::http::Method;
     let device_commands = path
@@ -30,7 +32,7 @@ pub fn console_allowed(method: &axum::http::Method, path: &str) -> bool {
     match *method {
         Method::GET => path == "/v1/me" || device_commands,
         Method::POST => device_commands,
-        Method::DELETE => path == "/v1/sessions",
+        Method::DELETE => path == "/v1/sessions" || path == "/v1/me",
         _ => false,
     }
 }

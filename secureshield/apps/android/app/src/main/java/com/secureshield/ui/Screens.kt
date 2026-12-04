@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -381,6 +382,8 @@ fun AccountScreen(modifier: Modifier) {
     var totp by remember { mutableStateOf("") }
     var server by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     fun act(a: JSONObject) {
         busy = true
         scope.launch {
@@ -412,6 +415,18 @@ fun AccountScreen(modifier: Modifier) {
                     Switch(i.optBoolean("cloud"), { act(JSONObject().put("action", "cloud").put("on", it)) })
                 }
                 OutlinedButton(onClick = { act(JSONObject().put("action", "sign_out")) }, enabled = !busy) { Text("Sign out") }
+                if (!deleting) {
+                    TextButton(onClick = { deleting = true }, enabled = !busy) { Text("Delete account…", color = Bad) }
+                } else {
+                    Text("Deleting the account removes your devices, licence, synced settings and anti-theft data from the server for good. Cancel a renewing subscription first.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(password, { password = it }, label = { Text("Password to confirm") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { deleting = false; act(JSONObject().put("action", "delete_account").put("password", password)) },
+                            enabled = !busy && password.isNotEmpty(), colors = ButtonDefaults.buttonColors(containerColor = Bad)) { Text("Delete for good") }
+                        OutlinedButton(onClick = { deleting = false; password = "" }) { Text("Cancel") }
+                    }
+                }
             }
         } else {
             Section("Sign in") {
@@ -445,6 +460,11 @@ fun AccountScreen(modifier: Modifier) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
         msg?.let { Text(it, color = Bad, modifier = Modifier.padding(16.dp)) }
         Spacer(Modifier.height(24.dp))
+        // Privacy policy: served by the account server at /privacy (docs/privacy-policy.md).
+        val policyServer = i?.optString("server")?.takeIf { it.startsWith("https://") }
+        if (policyServer != null) TextButton(onClick = {
+            runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(policyServer.trimEnd('/') + "/privacy"))) }
+        }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Privacy policy") }
         Text("SecureShield ${runCatching { com.secureshield.core.NativeCore.version() }.getOrDefault("")}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
     }
 }

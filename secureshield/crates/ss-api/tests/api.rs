@@ -1323,7 +1323,6 @@ fn antitheft_console_commands_are_end_to_end_authenticated() {
         ("GET", "/v1/sync/settings"),
         ("GET", "/v1/device/commands"),
         // Audit C-01: prefixes used to let these through.
-        ("DELETE", "/v1/me"),
         ("POST", "/v1/me/totp/disable"),
         ("POST", "/v1/me/totp/setup"),
         ("DELETE", "/v1/devices/1"),
@@ -1463,6 +1462,38 @@ fn antitheft_console_commands_are_end_to_end_authenticated() {
     let list = state::client(&phone).unwrap().list_commands(dev).unwrap();
     assert_ne!(list.len(), 0);
     assert!(list.iter().all(|c| c["result"].is_null()));
+
+    // Account deletion from the web console needs the password-derived key.
+    let (code, v) = s.call(
+        "POST",
+        "/v1/console/sessions",
+        None,
+        Some(json!({"email":"jo@example.com","auth_key":keys.auth_key})),
+    );
+    assert_eq!(code, 200, "{v}");
+    let console = v["token"].as_str().unwrap().to_owned();
+    assert_eq!(
+        s.call(
+            "DELETE",
+            "/v1/me",
+            Some(&console),
+            Some(json!({"auth_key":"0".repeat(64)}))
+        )
+        .0,
+        401
+    );
+    assert_eq!(
+        s.call(
+            "DELETE",
+            "/v1/me",
+            Some(&console),
+            Some(json!({"auth_key":keys.auth_key}))
+        )
+        .0,
+        204
+    );
+    assert_eq!(s.call("GET", "/v1/me", Some(&console), None).0, 401);
+    assert!(state::client(&phone).unwrap().me().is_err());
 }
 
 #[test]

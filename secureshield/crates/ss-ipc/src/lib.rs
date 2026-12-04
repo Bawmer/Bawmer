@@ -186,6 +186,11 @@ pub enum AccountAction {
         /// On.
         on: bool,
     },
+    /// Delete the account and its server data for good (needs the password).
+    DeleteAccount {
+        /// Password (derives the key that proves it; never sent).
+        password: String,
+    },
 }
 
 /// A device on the account.

@@ -323,6 +323,10 @@ impl Agent {
                 })
             }
             AccountAction::SignOut => state::sign_out(st).map(|()| Some("signed out".into())),
+            AccountAction::DeleteAccount { password } => {
+                state::delete_account(st, &password, self.kdf)
+                    .map(|()| Some("account deleted".into()))
+            }
             AccountAction::StartTrial => state::client(st)
                 .and_then(|c| c.start_trial())
                 .and_then(|_| self.refresh().map(|_| ()))
