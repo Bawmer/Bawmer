@@ -63,9 +63,9 @@ class ShieldVpnService : VpnService() {
         }
         val b = Builder().setSession(getString(R.string.app_name)).setMtu(p.getInt("mtu"))
             .addAddress(p.getString("address"), p.getInt("prefix"))
+            .setBlocking(false)
         // WireGuard mode: IPv6 goes into the interface and is dropped there (no leak).
         p.optString("address6").takeIf { it.isNotEmpty() && it != "null" }?.let { b.addAddress(it, 128) }
-            .setBlocking(false)
         val routes = p.getJSONArray("routes")
         for (i in 0 until routes.length()) {
             val (addr, len) = routes.getString(i).split('/')
