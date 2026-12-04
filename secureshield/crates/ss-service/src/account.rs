@@ -94,6 +94,18 @@ pub fn account_thread(
         }
         if let Some(r) = agent.tick() {
             log_refresh(&r);
+            if r.is_ok() {
+                match ss_account::state::refresh_directory(&agent.store) {
+                    Ok(true) => {
+                        log::info("VPN directory updated");
+                        shared
+                            .vpn_directory_changed
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Ok(false) | Err(ss_account::Error::Api { status: 404, .. }) => {}
+                    Err(e) => log::warn(&format!("VPN directory: {e}")),
+                }
+            }
             publish_license(&agent.store, shared);
             cloud.configure(agent.cloud_server());
         }

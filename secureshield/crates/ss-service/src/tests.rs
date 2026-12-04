@@ -464,6 +464,8 @@ fn vpn_connect_failure_is_reported_and_leaves_no_kill_switch() {
         subnet: "100.99.0.0/16".into(),
         premium: false,
         demo: false,
+        location: None,
+        stealth: None,
     };
     let settings = ss_vpn::settings::VpnSettings {
         gateways: vec![dead],
@@ -526,6 +528,8 @@ fn vpn_connects_through_a_tun_adapter() {
             subnet: "100.99.0.0/16".into(),
             premium: true,
             demo: false,
+            location: None,
+            stealth: None,
         }],
         split: ss_vpn::cidr::SplitConfig {
             mode: ss_vpn::cidr::SplitMode::Include(vec!["100.99.0.0/16".into()]),

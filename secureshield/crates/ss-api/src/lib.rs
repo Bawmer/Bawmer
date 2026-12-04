@@ -63,6 +63,9 @@ pub struct Config {
     pub paddle_checkout: Option<String>,
     /// Stripe payment links per plan: (monthly, yearly).
     pub stripe_links: (Option<String>, Option<String>),
+    /// JSON file with the VPN gateway list served (signed) at
+    /// `/v1/vpn/directory`.
+    pub vpn_directory: Option<String>,
     /// Stripe payment link for the one-time Lifetime plan.
     pub stripe_link_lifetime: Option<String>,
     /// Allow the mock checkout (local demo, tests).
@@ -107,6 +110,7 @@ impl Config {
                 env("SS_API_STRIPE_LINK_YEARLY"),
             ),
             stripe_link_lifetime: env("SS_API_STRIPE_LINK_LIFETIME"),
+            vpn_directory: env("SS_API_VPN_DIRECTORY"),
             mock_billing: env("SS_API_MOCK_BILLING").is_some_and(|v| v == "1"),
             trust_proxy: env("SS_API_TRUST_PROXY").is_some_and(|v| v == "1"),
         })
@@ -313,6 +317,7 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/console", get(console::page))
         .route("/console/{file}", get(console::asset))
         .route("/v1/license", get(license::get_license))
+        .route("/v1/vpn/directory", get(license::vpn_directory))
         .route("/v1/license/key", get(license::public_key))
         .route("/v1/trial", post(license::start_trial))
         .route("/v1/plans", get(license::plans))

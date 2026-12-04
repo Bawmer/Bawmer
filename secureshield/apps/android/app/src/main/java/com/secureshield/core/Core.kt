@@ -78,6 +78,8 @@ object Core {
     fun tick() = call("tick")
     fun setWebSettings(patch: JSONObject) = call("setWebSettings", patch)
     fun vpnGateways() = call("vpnGateways")
+    fun vpnChinaMode() = call("vpnChinaMode")
+    fun vpnSetChinaMode(on: Boolean) = call("vpnSetChinaMode", JSONObject().put("on", on))
     fun vpnPlan(req: JSONObject) = call("vpnPlan", req)
     fun vpnStart(fd: Int, service: VpnService): CoreResult {
         if (!await()) return CoreResult(false, null, openError)

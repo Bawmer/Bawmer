@@ -290,6 +290,33 @@ pub fn refresh_license(store: &Store, now: u64) -> Result<crate::Claims> {
     Ok(claims)
 }
 
+/// Fetch the signed VPN directory, verify it with the pinned license keys
+/// and install it into the VPN settings. Returns whether it changed.
+///
+/// # Errors
+/// Network, server (`no_directory` when none is published) or signature.
+pub fn refresh_directory(store: &Store) -> Result<bool> {
+    let c = client(store)?;
+    let v = c.call("GET", "/v1/vpn/directory", None)?;
+    let signed: ss_vpn::directory::SignedDirectory =
+        serde_json::from_value(v).map_err(|_| Error::Invalid("VPN directory response".into()))?;
+    let keys: Vec<[u8; 32]> = trusted_keys(store)
+        .iter()
+        .map(ed25519_dalek::VerifyingKey::to_bytes)
+        .collect();
+    let doc = signed
+        .verify(&keys)
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    let key = ss_vpn::settings::SETTINGS_KEY;
+    let mut s = ss_vpn::settings::VpnSettings::from_json(store.get_setting(key)?.as_deref());
+    let before = (s.signed.clone(), s.signed_issued_at);
+    if !s.install_signed(doc) || before == (s.signed.clone(), s.signed_issued_at) {
+        return Ok(false);
+    }
+    store.set_setting(key, &s.to_json())?;
+    Ok(true)
+}
+
 /// When the license was last refreshed (Unix seconds).
 pub fn last_refresh(store: &Store) -> Option<u64> {
     get_json(store, LAST).ok().flatten()

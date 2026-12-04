@@ -1,4 +1,7 @@
-//! WireGuard client data plane: UDP socket ↔ boringtun ↔ packet device.
+//! WireGuard client data plane: transport ↔ boringtun ↔ packet device.
+//!
+//! The transport is a connected UDP socket, or the TLS stealth transport
+//! ([`crate::stealth`]) on networks that block WireGuard.
 
 use crate::keys::KeyPair;
 use boringtun::noise::{Tunn, TunnResult};
@@ -28,6 +31,49 @@ pub trait PacketIo: Send + Sync {
     fn send(&self, pkt: &[u8]) -> io::Result<()>;
 }
 
+/// Raw handle of a socket, for `prepare` callbacks.
+#[cfg(unix)]
+pub type RawSock = std::os::fd::RawFd;
+/// Raw handle of a socket, for `prepare` callbacks.
+#[cfg(windows)]
+pub type RawSock = std::os::windows::io::RawSocket;
+
+/// Carries WireGuard datagrams to and from the gateway.
+pub trait Transport: Send + Sync {
+    /// Send one datagram.
+    ///
+    /// # Errors
+    /// Network errors.
+    fn send(&self, datagram: &[u8]) -> io::Result<()>;
+    /// Receive one datagram; `WouldBlock`/`TimedOut` after a short wait.
+    ///
+    /// # Errors
+    /// Network errors, timeouts.
+    fn recv(&self, buf: &mut [u8]) -> io::Result<usize>;
+    /// Close the transport (wakes a blocked receiver).
+    fn close(&self) {}
+}
+
+impl Transport for UdpSocket {
+    fn send(&self, datagram: &[u8]) -> io::Result<()> {
+        UdpSocket::send(self, datagram).map(|_| ())
+    }
+    fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+        UdpSocket::recv(self, buf)
+    }
+}
+
+fn raw_udp(s: &UdpSocket) -> RawSock {
+    #[cfg(unix)]
+    {
+        std::os::fd::AsRawFd::as_raw_fd(s)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::io::AsRawSocket::as_raw_socket(s)
+    }
+}
+
 /// Client settings.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -39,6 +85,8 @@ pub struct ClientConfig {
     pub endpoint: SocketAddr,
     /// Keepalive interval (seconds) to hold NAT mappings open.
     pub keepalive: Option<u16>,
+    /// Use the stealth transport; `endpoint` is then the relay's address.
+    pub stealth: Option<crate::stealth::StealthEndpoint>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -55,6 +103,7 @@ struct Shared {
 
 /// A running tunnel.
 pub struct Client {
+    transport: Arc<dyn Transport>,
     shared: Arc<Shared>,
     tunn: Arc<Mutex<Tunn>>,
     threads: Vec<JoinHandle<()>>,
@@ -78,7 +127,7 @@ fn is_timeout(e: &io::Error) -> bool {
 }
 
 fn net_loop(
-    sock: &UdpSocket,
+    sock: &dyn Transport,
     tunn: &Mutex<Tunn>,
     shared: &Shared,
     io: &dyn PacketIo,
@@ -116,6 +165,17 @@ fn net_loop(
             Err(e) if is_timeout(&e) || e.kind() == io::ErrorKind::ConnectionRefused => {}
             Err(e) => {
                 *lock(&shared.error) = Some(format!("network: {e}"));
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::InvalidData
+                ) {
+                    // A closed stealth connection does not come back; the
+                    // service notices the stale handshake and reconnects.
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(200));
             }
         }
@@ -129,7 +189,7 @@ fn net_loop(
     }
 }
 
-fn dev_loop(sock: &UdpSocket, tunn: &Mutex<Tunn>, shared: &Shared, io: &dyn PacketIo) {
+fn dev_loop(sock: &dyn Transport, tunn: &Mutex<Tunn>, shared: &Shared, io: &dyn PacketIo) {
     let mut buf = vec![0u8; BUF];
     let mut out = vec![0u8; BUF];
     while !shared.stop.load(Ordering::Relaxed) {
@@ -158,28 +218,39 @@ impl Client {
         Self::start_with(cfg, io, |_| Ok(()))
     }
 
-    /// Like [`Client::start`], but runs `prepare` on the bound socket before
-    /// any packet is sent. Android uses it to exclude the socket from the
-    /// VPN (`VpnService.protect`), so the tunnel does not route into itself.
+    /// Like [`Client::start`], but runs `prepare` on the socket before any
+    /// packet is sent. Android uses it to exclude the socket from the VPN
+    /// (`VpnService.protect`), so the tunnel does not route into itself.
     ///
     /// # Errors
-    /// Socket errors, or the error returned by `prepare`.
+    /// Socket or TLS errors, or the error returned by `prepare`.
     pub fn start_with(
         cfg: &ClientConfig,
         io: Arc<dyn PacketIo>,
-        prepare: impl FnOnce(&UdpSocket) -> io::Result<()>,
+        prepare: impl FnOnce(RawSock) -> io::Result<()>,
     ) -> io::Result<Self> {
         let bind: SocketAddr = if cfg.endpoint.is_ipv4() {
             (Ipv4Addr::UNSPECIFIED, 0).into()
         } else {
             (Ipv6Addr::UNSPECIFIED, 0).into()
         };
-        let sock = UdpSocket::bind(bind)?;
-        prepare(&sock)?;
-        sock.connect(cfg.endpoint)?;
-        sock.set_read_timeout(Some(Duration::from_millis(100)))?;
-        let local = sock.local_addr()?;
-        let sock = Arc::new(sock);
+        let (sock, local): (Arc<dyn Transport>, SocketAddr) = if let Some(ep) = &cfg.stealth {
+            let c = crate::stealth::StealthClient::connect(
+                cfg.endpoint,
+                ep,
+                &cfg.gateway_key,
+                Duration::from_secs(10),
+                prepare,
+            )?;
+            (Arc::new(c), bind)
+        } else {
+            let sock = UdpSocket::bind(bind)?;
+            prepare(raw_udp(&sock))?;
+            sock.connect(cfg.endpoint)?;
+            sock.set_read_timeout(Some(Duration::from_millis(100)))?;
+            let local = sock.local_addr()?;
+            (Arc::new(sock), local)
+        };
         let mut idx = [0u8; 4];
         getrandom::getrandom(&mut idx).map_err(|e| io::Error::other(e.to_string()))?;
         let tunn = Tunn::new(
@@ -201,19 +272,21 @@ impl Client {
             }
         }
         let ep_ip = cfg.endpoint.ip();
+        let transport = sock.clone();
         let net = {
             let (sock, tunn, shared, io) = (sock.clone(), tunn.clone(), shared.clone(), io.clone());
             std::thread::Builder::new()
                 .name("vpn-net".into())
-                .spawn(move || net_loop(&sock, &tunn, &shared, &*io, ep_ip))?
+                .spawn(move || net_loop(&*sock, &tunn, &shared, &*io, ep_ip))?
         };
         let dev = {
             let (tunn, shared) = (tunn.clone(), shared.clone());
             std::thread::Builder::new()
                 .name("vpn-dev".into())
-                .spawn(move || dev_loop(&sock, &tunn, &shared, &*io))?
+                .spawn(move || dev_loop(&*sock, &tunn, &shared, &*io))?
         };
         Ok(Self {
+            transport,
             shared,
             tunn,
             threads: vec![net, dev],
@@ -264,6 +337,12 @@ impl Client {
         lock(&self.shared.error).clone()
     }
 
+    /// Whether the transport has failed for good (a closed stealth
+    /// connection); the caller should reconnect.
+    pub fn transport_closed(&self) -> bool {
+        self.threads.first().is_some_and(JoinHandle::is_finished)
+    }
+
     /// Stop the data plane and wait for its threads.
     pub fn stop(mut self) {
         self.shutdown();
@@ -271,6 +350,7 @@ impl Client {
 
     fn shutdown(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        self.transport.close();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }

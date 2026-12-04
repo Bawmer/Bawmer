@@ -183,18 +183,46 @@ pub fn plan(core: &Core, req: &Request) -> Result<Prepared> {
         return Err(CoreError::Invalid("quota_exhausted".into()));
     }
     let dir = settings.directory();
-    let auto = auto_gateway(&dir, premium).cloned();
-    let gw = match &req.gateway {
-        None => auto,
-        Some(id) => dir.iter().find(|g| &g.id == id).cloned(),
-    }
-    .ok_or_else(|| CoreError::Invalid("no such location".into()))?;
+    let bad = |e: ss_vpn::directory::DirectoryError| CoreError::Invalid(e.to_string());
+    let (gw, stealth) = if settings.china_mode {
+        // China mode: the first candidate whose TLS:443 endpoint accepts a
+        // connection (probed before the interface exists).
+        let list = match &req.gateway {
+            Some(id) => dir
+                .iter()
+                .filter(|g| &g.id == id && g.stealth.is_some())
+                .cloned()
+                .collect(),
+            None => ss_vpn::directory::china_candidates(&dir, premium),
+        };
+        let gw = list
+            .into_iter()
+            .find(|g| {
+                g.resolve_stealth().is_ok_and(|a| {
+                    std::net::TcpStream::connect_timeout(&a, Duration::from_secs(4)).is_ok()
+                })
+            })
+            .ok_or_else(|| CoreError::Invalid("china_mode_unavailable".into()))?;
+        let ep = gw.stealth.clone();
+        (gw, ep)
+    } else {
+        let auto = auto_gateway(&dir, premium).cloned();
+        let gw = match &req.gateway {
+            None => auto,
+            Some(id) => dir.iter().find(|g| &g.id == id).cloned(),
+        }
+        .ok_or_else(|| CoreError::Invalid("no such location".into()))?;
+        (gw, None)
+    };
     if gw.premium && !premium {
         return Err(CoreError::Invalid("premium_location".into()));
     }
-    let bad = |e: ss_vpn::directory::DirectoryError| CoreError::Invalid(e.to_string());
     let net = gw.net().map_err(bad)?;
-    let endpoint = gw.resolve().map_err(bad)?;
+    let endpoint = if stealth.is_some() {
+        gw.resolve_stealth().map_err(bad)?
+    } else {
+        gw.resolve().map_err(bad)?
+    };
     let gw_ip = gateway_address(net);
     let me = client_address(&key.public().to_bytes(), net);
     Ok(Prepared {
@@ -214,6 +242,7 @@ pub fn plan(core: &Core, req: &Request) -> Result<Prepared> {
             gateway_key: gw.key().map_err(bad)?,
             endpoint,
             keepalive: Some(25),
+            stealth,
         }),
         upstreams,
     })
@@ -360,9 +389,8 @@ impl Vpn {
                     filter: core.filter.clone(),
                     resolvers,
                 });
-                let client = Client::start_with(&cfg, io, |sock| {
-                    use std::os::fd::AsRawFd;
-                    if protect(sock.as_raw_fd()) {
+                let client = Client::start_with(&cfg, io, |fd| {
+                    if protect(fd) {
                         Ok(())
                     } else {
                         Err(io::Error::other("VpnService.protect refused the socket"))

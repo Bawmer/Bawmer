@@ -58,6 +58,8 @@ pub struct ConnectRequest {
     /// The web shield's DNS filter owns the system resolver (see
     /// [`NetPlan::dns_local`]).
     pub dns_local: bool,
+    /// Use the gateway's TLS:443 stealth endpoint (China mode).
+    pub stealth: bool,
 }
 
 /// What a connection changed (persisted for crash recovery).
@@ -105,7 +107,21 @@ impl Session {
     pub fn connect(req: &ConnectRequest) -> Result<Self, SessionError> {
         let net = req.gateway.net()?;
         let gateway_key = req.gateway.key()?;
-        let endpoint = req.gateway.resolve()?;
+        let stealth = if req.stealth {
+            Some(req.gateway.stealth.clone().ok_or_else(|| {
+                crate::directory::DirectoryError::Invalid(
+                    req.gateway.id.clone(),
+                    "no stealth endpoint".into(),
+                )
+            })?)
+        } else {
+            None
+        };
+        let endpoint = if stealth.is_some() {
+            req.gateway.resolve_stealth()?
+        } else {
+            req.gateway.resolve()?
+        };
         let tun = ss_platform::tun::Tun::create(&req.iface, req.driver.as_deref())
             .map_err(SessionError::Adapter)?;
         let if_index = tun.index().map_err(SessionError::Adapter)?;
@@ -118,6 +134,7 @@ impl Session {
                 gateway_key,
                 endpoint,
                 keepalive: Some(25),
+                stealth,
             },
             Arc::new(tun) as Arc<dyn PacketIo>,
         )

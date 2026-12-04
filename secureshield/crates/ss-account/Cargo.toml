@@ -13,6 +13,7 @@ ss-ipc.workspace = true
 jiff = "0.2"
 ss-store.workspace = true
 ss-platform.workspace = true
+ss-vpn.workspace = true
 argon2 = "0.5"
 aes-gcm = "0.10"
 hmac = "0.12"

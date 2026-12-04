@@ -42,6 +42,11 @@ impl Key {
         Ok(Self { signing, kid })
     }
 
+    /// Ed25519 signature over `msg`, hex.
+    pub fn sign_hex(&self, msg: &[u8]) -> String {
+        hex::encode(self.signing.sign(msg).to_bytes())
+    }
+
     /// Public key, hex.
     pub fn public_hex(&self) -> String {
         hex::encode(self.signing.verifying_key().to_bytes())
@@ -277,6 +282,43 @@ async fn license_response(app: &App, s: &Session) -> ApiResult<Json<Value>> {
 /// 401.
 pub async fn get_license(State(app): State<Arc<App>>, s: Session) -> ApiResult<Json<Value>> {
     license_response(&app, &s).await
+}
+
+/// `GET /v1/vpn/directory`: the VPN gateway list, signed with the license
+/// key (clients verify it with the key they already pin). Requires a
+/// session, so gateway keys and stealth endpoints are not handed to
+/// anonymous scanners.
+///
+/// # Errors
+/// 401, 404 `no_directory` when none is configured, 503 unreadable file.
+pub async fn vpn_directory(State(app): State<Arc<App>>, _s: Session) -> ApiResult<Json<Value>> {
+    let path = app.cfg.vpn_directory.clone().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "no_directory",
+            "no VPN directory is published",
+        )
+    })?;
+    let (text, issued_at) = tokio::task::spawn_blocking(move || {
+        let text = std::fs::read_to_string(&path).ok()?;
+        let mtime = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+        Some((text, mtime))
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(ApiError::unavailable)?;
+    let gateways: Value = serde_json::from_str(&text).map_err(|_| ApiError::unavailable())?;
+    if !gateways.is_array() {
+        return Err(ApiError::unavailable());
+    }
+    let doc = json!({ "v": 1, "issued_at": issued_at, "gateways": gateways }).to_string();
+    let sig = app.license_key.sign_hex(doc.as_bytes());
+    Ok(Json(json!({ "doc": doc, "sig": sig })))
 }
 
 /// `GET /v1/license/key`: public key (clients pin it at build time; this is

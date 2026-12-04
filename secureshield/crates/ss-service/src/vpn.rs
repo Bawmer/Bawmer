@@ -75,6 +75,8 @@ struct Vpn {
     counted: u64,
     retry_at: Instant,
     error: Option<String>,
+    /// China mode chose the location (failover may move it).
+    china_auto: bool,
     /// The web shield's DNS filter owns the system resolver.
     dns_local: bool,
 }
@@ -179,7 +181,9 @@ impl Vpn {
 
     /// Configuring the kill switch is Premium; Free keeps the default (on).
     fn kill_switch(&self) -> bool {
-        self.settings.kill_switch || !tier_allows(self.tier, Feature::VpnKillSwitchConfig)
+        self.settings.kill_switch
+            || self.settings.china_mode
+            || !tier_allows(self.tier, Feature::VpnKillSwitchConfig)
     }
 
     fn save_state(&self) {
@@ -211,15 +215,27 @@ impl Vpn {
         self.settings
             .directory()
             .into_iter()
-            .map(|g| GatewayItem {
-                available: tier_allows(self.tier, Feature::VpnAllLocations)
-                    || auto.as_deref() == Some(&g.id),
-                id: g.id,
-                name: g.name,
-                country: g.country,
-                endpoint: g.endpoint,
-                premium: g.premium,
-                demo: g.demo,
+            .map(|g| {
+                let loc = g.location.as_deref().and_then(ss_vpn::locations::by_id);
+                GatewayItem {
+                    available: (tier_allows(self.tier, Feature::VpnAllLocations)
+                        || auto.as_deref() == Some(&g.id))
+                        && (!self.settings.china_mode || g.stealth.is_some()),
+                    stealth: g.stealth.is_some(),
+                    mainland_cn: loc.is_some_and(|l| l.mainland_cn),
+                    city: if g.city.is_empty() {
+                        loc.map(|l| l.city.to_owned()).unwrap_or_default()
+                    } else {
+                        g.city.clone()
+                    },
+                    location: g.location,
+                    id: g.id,
+                    name: g.name,
+                    country: g.country,
+                    endpoint: g.endpoint,
+                    premium: g.premium,
+                    demo: g.demo,
+                }
             })
             .collect()
     }
@@ -267,6 +283,7 @@ impl Vpn {
             driver: self.driver.clone(),
             timeout: self.timeout,
             dns_local: self.dns_local,
+            stealth: self.settings.china_mode,
         };
         let s = Session::connect(&req).map_err(|e| e.to_string())?;
         self.state.applied = Some(s.applied().clone());
@@ -338,7 +355,63 @@ impl Vpn {
         }
     }
 
+    /// China mode: candidate gateways, best first.
+    fn china_list(&self, id: Option<&str>) -> Result<Vec<Gateway>, String> {
+        let dir = self.settings.directory();
+        if let Some(id) = id {
+            let g = self.pick(Some(id))?;
+            if g.stealth.is_none() {
+                return Err(format!(
+                    "{} has no China mode endpoint; choose another location or let China mode pick",
+                    g.name
+                ));
+            }
+            return Ok(vec![g]);
+        }
+        let v = ss_vpn::directory::china_candidates(&dir, self.premium());
+        if v.is_empty() {
+            return Err(if self.premium() {
+                "no VPN location supports China mode yet".into()
+            } else {
+                "China mode uses Premium locations (Hong Kong, Japan, …)".into()
+            });
+        }
+        Ok(v)
+    }
+
+    /// China mode: try each candidate until one connects.
+    fn connect_china(&mut self, id: Option<&str>) -> Response {
+        let list = match self.china_list(id) {
+            Ok(v) => v,
+            Err(e) => return Response::err(e),
+        };
+        if self.session.is_some() {
+            self.close(false);
+        }
+        let mut last_err = String::new();
+        for g in &list {
+            self.desired = Some(g.clone());
+            match self.open(g) {
+                Ok(()) => {
+                    self.china_auto = id.is_none();
+                    return Response::ok(format!("connected to {} (China mode)", g.name));
+                }
+                Err(e) => {
+                    log::warn(&format!("China mode: {} failed: {e}", g.id));
+                    last_err = e;
+                }
+            }
+        }
+        self.close(true);
+        let e = format!("no China mode location answered (last error: {last_err})");
+        self.error = Some(e.clone());
+        Response::err(e)
+    }
+
     fn connect(&mut self, id: Option<&str>) -> Response {
+        if self.settings.china_mode {
+            return self.connect_china(id);
+        }
         let g = match self.pick(id) {
             Ok(g) => g,
             Err(e) => return Response::err(e),
@@ -362,11 +435,12 @@ impl Vpn {
     fn tick(&mut self) {
         if let Some(s) = self.session.take() {
             self.account(&s);
-            let dead = s
+            let dead = (s
                 .client()
                 .last_handshake()
                 .is_none_or(|age| age > DEAD_AFTER)
-                && s.client().uptime() > DEAD_AFTER;
+                && s.client().uptime() > DEAD_AFTER)
+                || s.client().transport_closed();
             self.session = Some(s);
             if self.quota_exhausted() {
                 log::warn("free VPN allowance used up: disconnecting");
@@ -382,6 +456,17 @@ impl Vpn {
                 self.retry_at = Instant::now() + RETRY;
                 if let Err(e) = self.open(&g) {
                     self.error = Some(e);
+                    // China mode on an automatic location: move on to the
+                    // next candidate (the kill switch keeps holding).
+                    if self.settings.china_mode && self.china_auto {
+                        if let Ok(list) = self.china_list(None) {
+                            let i = list.iter().position(|x| x.id == g.id).map_or(0, |i| i + 1);
+                            if let Some(next) = list.get(i % list.len().max(1)) {
+                                log::warn(&format!("China mode: switching to {}", next.id));
+                                self.desired = Some(next.clone());
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -429,6 +514,8 @@ impl Vpn {
                 VpnQuota::Exhausted => Some(0),
             },
             error: self.error.clone(),
+            china_mode: self.settings.china_mode,
+            stealth: s.is_some() && self.settings.china_mode,
         }
     }
 
@@ -466,12 +553,19 @@ impl Vpn {
         };
         let changed = before.0.split != self.settings.split
             || before.0.kill_switch != self.settings.kill_switch
+            || before.0.china_mode != self.settings.china_mode
             || before.1 != self.tier;
         if !changed {
             return Response::ok("VPN settings reloaded");
         }
-        // Reconnect with the new routes / kill switch (re-picked for the tier).
+        // Reconnect with the new routes / kill switch (re-picked for the tier;
+        // China mode picks its own location unless one with an endpoint was set).
         let id = self.pick(Some(&g.id)).map_or(None, |g| Some(g.id));
+        let id = if self.settings.china_mode && (self.china_auto || g.stealth.is_none()) {
+            None
+        } else {
+            id
+        };
         self.close(true);
         let r = self.connect(id.as_deref());
         if r.ok {
@@ -519,6 +613,7 @@ pub fn vpn_thread(
         state: State::default(),
         counted: 0,
         retry_at: Instant::now(),
+        china_auto: false,
         error: None,
         dns_local: false,
     };
@@ -558,7 +653,12 @@ pub fn vpn_thread(
                 *lock(&shared.vpn_status) = v.status();
                 let _ = reply.send(r);
             }
-            Err(RecvTimeoutError::Timeout) => v.tick(),
+            Err(RecvTimeoutError::Timeout) => {
+                if shared.vpn_directory_changed.swap(false, Ordering::Relaxed) {
+                    let _ = v.apply_reload(shared);
+                }
+                v.tick();
+            }
             Err(RecvTimeoutError::Disconnected) => break,
         }
         *lock(&shared.vpn_status) = v.status();

@@ -380,13 +380,52 @@ impl Core {
         let auto = ss_vpn::settings::auto_gateway(&dir, premium).map(|g| g.id.clone());
         json!(dir
             .iter()
-            .map(|g| json!({
-                "id": g.id, "name": g.name, "country": g.country, "city": g.city,
-                "premium": g.premium, "demo": g.demo,
-                "available": premium || auto.as_deref() == Some(g.id.as_str()),
-                "auto": auto.as_deref() == Some(g.id.as_str()),
-            }))
+            .map(|g| {
+                let loc = g.location.as_deref().and_then(ss_vpn::locations::by_id);
+                json!({
+                    "id": g.id, "name": g.name, "country": g.country,
+                    "city": if g.city.is_empty() { loc.map_or("", |l| l.city) } else { g.city.as_str() },
+                    "premium": g.premium, "demo": g.demo,
+                    "available": (premium || auto.as_deref() == Some(g.id.as_str()))
+                        && (!settings.china_mode || g.stealth.is_some()),
+                    "auto": auto.as_deref() == Some(g.id.as_str()),
+                    "stealth": g.stealth.is_some(),
+                    "mainland_cn": loc.is_some_and(|l| l.mainland_cn),
+                })
+            })
             .collect::<Vec<_>>())
+    }
+
+    /// Whether China mode is on.
+    pub fn vpn_china_mode(&self) -> bool {
+        let a = lock(&self.agent);
+        ss_vpn::settings::VpnSettings::from_json(
+            a.store
+                .get_setting(ss_vpn::settings::SETTINGS_KEY)
+                .ok()
+                .flatten()
+                .as_deref(),
+        )
+        .china_mode
+    }
+
+    /// Switch China mode (applies on the next connection).
+    ///
+    /// # Errors
+    /// Database.
+    pub fn vpn_set_china_mode(&self, on: bool) -> Result<()> {
+        let a = lock(&self.agent);
+        let mut s = ss_vpn::settings::VpnSettings::from_json(
+            a.store
+                .get_setting(ss_vpn::settings::SETTINGS_KEY)
+                .ok()
+                .flatten()
+                .as_deref(),
+        );
+        s.china_mode = on;
+        a.store
+            .set_setting(ss_vpn::settings::SETTINGS_KEY, &s.to_json())?;
+        Ok(())
     }
 
     /// Set the host of the demo gateways (self-hosted test gateways).

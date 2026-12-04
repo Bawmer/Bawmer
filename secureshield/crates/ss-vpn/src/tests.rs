@@ -44,6 +44,7 @@ fn client(gw: &Gateway, gw_key: &KeyPair) -> (Client, Arc<MemoryIo>, Ipv4Addr) {
             gateway_key: *gw_key.public().as_bytes(),
             endpoint: gw.local_addr(),
             keepalive: Some(25),
+            stealth: None,
         },
         io.clone(),
     )
@@ -190,6 +191,7 @@ fn wrong_gateway_key_never_completes_a_handshake() {
             gateway_key: *KeyPair::from_seed("someone-else").public().as_bytes(),
             endpoint: gw.local_addr(),
             keepalive: None,
+            stealth: None,
         },
         io,
     )
@@ -206,4 +208,84 @@ fn demo_directory_matches_demo_gateway_keys() {
         KeyPair::from_seed(&demo_seed(1)).public_b64()
     );
     assert_eq!(d[0].net().unwrap(), net());
+}
+
+fn relay_for(gw: &Gateway, key: &KeyPair) -> (crate::stealth::Relay, String) {
+    let cert = rcgen::generate_simple_self_signed(vec!["cdn.example".into()]).unwrap();
+    let der = cert.cert.der().clone();
+    let pin = crate::stealth::cert_sha256(&der);
+    let relay = crate::stealth::Relay::start(
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+        vec![der],
+        rustls::pki_types::PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into()),
+        vec![crate::stealth::RelayTarget {
+            public_key: *key.public().as_bytes(),
+            udp: gw.local_addr(),
+        }],
+    )
+    .unwrap();
+    (relay, pin)
+}
+
+#[test]
+fn stealth_transport_carries_wireguard_and_probes_get_a_decoy() {
+    let (gw, key) = gateway(None, None);
+    let (relay, pin) = relay_for(&gw, &key);
+    let ep = crate::stealth::StealthEndpoint {
+        endpoint: relay.local_addr().to_string(),
+        sni: Some("cdn.example".into()),
+        pin: Some(pin),
+    };
+    let me = KeyPair::generate().unwrap();
+    let ip = client_address(me.public().as_bytes(), net());
+    let io = MemoryIo::new();
+    let c = Client::start(
+        &ClientConfig {
+            key: me,
+            gateway_key: *key.public().as_bytes(),
+            endpoint: relay.local_addr(),
+            keepalive: Some(25),
+            stealth: Some(ep.clone()),
+        },
+        io.clone(),
+    )
+    .unwrap();
+    assert!(c.wait_for_handshake(T), "handshake over TLS");
+    io.inject(packet::icmp_echo(
+        ip,
+        gateway_address(net()),
+        1,
+        1,
+        b"hello",
+    ));
+    assert!(
+        io.wait_for(T, packet::is_icmp_echo_reply).is_some(),
+        "ping over TLS"
+    );
+    c.stop();
+
+    // A wrong pin is refused before anything is sent.
+    let mut bad = ep.clone();
+    bad.pin = Some("00".repeat(32));
+    assert!(crate::stealth::StealthClient::connect(
+        relay.local_addr(),
+        &bad,
+        key.public().as_bytes(),
+        T,
+        |_| Ok(())
+    )
+    .is_err());
+
+    // Without the gateway key (an active probe), the relay answers like nginx.
+    let other = KeyPair::generate().unwrap();
+    let err = crate::stealth::StealthClient::connect(
+        relay.local_addr(),
+        &ep,
+        other.public().as_bytes(),
+        T,
+        |_| Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+    relay.stop();
 }

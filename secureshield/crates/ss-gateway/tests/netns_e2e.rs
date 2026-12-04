@@ -235,6 +235,7 @@ fn connect(split: SplitConfig) -> Session {
         driver: None,
         timeout: Duration::from_secs(5),
         dns_local: false,
+        stealth: false,
     })
     .expect("connect")
 }

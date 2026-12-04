@@ -180,6 +180,7 @@ fun NetworkScreen(act: MainActivity, modifier: Modifier, shared: String?) {
     var mode by remember { mutableStateOf(prefs.vpnMode) }
     var gateway by remember { mutableStateOf(prefs.gateway) }
     var gateways by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var china by remember { mutableStateOf(false) }
     var vpn by remember { mutableStateOf<JSONObject?>(null) }
     var wifi by remember { mutableStateOf<WifiReader.Result?>(null) }
     var url by remember { mutableStateOf(shared ?: "") }
@@ -191,6 +192,7 @@ fun NetworkScreen(act: MainActivity, modifier: Modifier, shared: String?) {
         gateways = withContext(Dispatchers.IO) {
             Core.vpnGateways().arr()?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } } ?: emptyList()
         }
+        china = withContext(Dispatchers.IO) { Core.vpnChinaMode().value as? Boolean ?: false }
         wifi = WifiReader.read(act)
         if (shared != null) urlVerdict = withContext(Dispatchers.IO) { Core.checkUrl(shared).obj() }
         while (true) {
@@ -210,12 +212,34 @@ fun NetworkScreen(act: MainActivity, modifier: Modifier, shared: String?) {
                 FilterChip(selected = mode == "wireguard", onClick = { mode = "wireguard"; apply() }, label = { Text("VPN") })
             }
             if (mode == "wireguard") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("China mode (stealth)")
+                        Text(
+                            "Looks like normal HTTPS on port 443 and picks Hong Kong, Taiwan, Japan … automatically. Everything goes through the VPN.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(checked = china, onCheckedChange = { on ->
+                        china = on
+                        scope.launch {
+                            gateways = withContext(Dispatchers.IO) {
+                                Core.vpnSetChinaMode(on)
+                                Core.vpnGateways().arr()?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } } ?: emptyList()
+                            }
+                            gateway = null
+                            apply()
+                        }
+                    })
+                }
                 gateways.forEach { g ->
                     val id = g.optString("id")
                     val avail = g.optBoolean("available")
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "${g.optString("name")}${if (g.optBoolean("auto")) " (automatic)" else ""}${if (!avail) " – Premium" else ""}",
+                            "${g.optString("name")}${if (g.optBoolean("auto")) " (automatic)" else ""}" +
+                                (if (g.optBoolean("stealth")) " · China mode" else "") +
+                                (if (!avail) (if (china && !g.optBoolean("stealth")) " – no China mode" else " – Premium") else ""),
                             Modifier.weight(1f), color = if (avail) Color.Unspecified else Color.Gray,
                         )
                         FilterChip(selected = gateway == id,

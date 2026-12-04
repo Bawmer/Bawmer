@@ -11,6 +11,8 @@ use ss_vpn::settings::{VpnSettings, SETTINGS_KEY, STATE_KEY};
 use std::path::Path;
 use std::process::ExitCode;
 
+// Parsed once from argv; boxing would only add noise.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 pub enum VpnCmd {
     /// Connection state, data used, kill switch and split tunnel.
@@ -43,6 +45,14 @@ pub enum VpnCmd {
         /// `on` or `off`.
         state: crate::protect::OnOff,
     },
+    /// China mode: TLS:443 stealth transport, automatic failover across
+    /// Hong Kong / Taiwan / Japan / … and full tunnel with kill switch.
+    China {
+        /// `on` or `off`.
+        state: crate::protect::OnOff,
+    },
+    /// Every VPN location in the catalogue (countries, cities, China routes).
+    Locations,
     /// Administrator-added gateways.
     #[command(subcommand)]
     Gateway(GatewayCmd),
@@ -62,6 +72,7 @@ pub enum SplitArg {
     Include,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 pub enum GatewayCmd {
     /// Add a gateway.
@@ -87,6 +98,18 @@ pub enum GatewayCmd {
         /// Premium only.
         #[arg(long)]
         premium: bool,
+        /// Location id (`ssctl vpn locations`).
+        #[arg(long)]
+        location: Option<String>,
+        /// China mode TLS endpoint (`host:443`).
+        #[arg(long)]
+        stealth_endpoint: Option<String>,
+        /// TLS server name for the stealth endpoint.
+        #[arg(long, requires = "stealth_endpoint")]
+        stealth_sni: Option<String>,
+        /// SHA-256 pin of the relay certificate (printed by ss-gateway).
+        #[arg(long, requires = "stealth_endpoint")]
+        stealth_pin: Option<String>,
     },
     /// Remove a gateway.
     Remove {
@@ -204,6 +227,16 @@ fn print_status(r: &Response) {
             .unwrap_or_default()
     );
     println!("state       {}", v.state);
+    if v.china_mode {
+        println!(
+            "china mode  on{}",
+            if v.stealth {
+                " (TLS:443 transport)"
+            } else {
+                ""
+            }
+        );
+    }
     if let Some(g) = &v.gateway_name {
         println!("location    {g}");
     }
@@ -264,13 +297,19 @@ pub fn vpn(data_dir: &Path, cmd: VpnCmd) -> CmdResult {
             let r = call(data_dir, &Request::VpnGateways)?;
             for g in r.gateways.as_deref().unwrap_or_default() {
                 println!(
-                    "{:<12} {:<22} {:<3} {:<24} {}{}",
+                    "{:<12} {:<22} {:<3} {:<16} {:<24} {}{}{}",
                     g.id,
                     g.name,
                     g.country,
+                    g.city,
                     g.endpoint,
-                    if g.available { "available" } else { "Premium" },
-                    if g.demo { " (demo)" } else { "" }
+                    if g.available {
+                        "available"
+                    } else {
+                        "unavailable"
+                    },
+                    if g.demo { " (demo)" } else { "" },
+                    if g.stealth { " [China mode]" } else { "" }
                 );
             }
             Ok(finish(&r))
@@ -315,6 +354,7 @@ pub fn vpn(data_dir: &Path, cmd: VpnCmd) -> CmdResult {
 }
 
 /// Settings commands (administrator): write the store, then tell the service.
+#[allow(clippy::too_many_lines)] // one flat match over the settings commands
 fn configure(data_dir: &Path, cmd: VpnCmd) -> CmdResult {
     match cmd {
         VpnCmd::Killswitch { state } => {
@@ -353,6 +393,45 @@ fn configure(data_dir: &Path, cmd: VpnCmd) -> CmdResult {
             s.split = split;
             save(&st, &s)?;
             notify(data_dir);
+            Ok(ExitCode::SUCCESS)
+        }
+        VpnCmd::China { state } => {
+            let st = store(data_dir)?;
+            let mut s = settings(&st);
+            s.china_mode = matches!(state, crate::protect::OnOff::On);
+            save(&st, &s)?;
+            notify(data_dir);
+            println!(
+                "China mode {}",
+                if s.china_mode {
+                    "on: TLS:443 transport, automatic location, full tunnel, kill switch"
+                } else {
+                    "off"
+                }
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        VpnCmd::Locations => {
+            for l in ss_vpn::locations::LOCATIONS {
+                println!(
+                    "{:<7} {:<2} {:<22} {:<18} {}{}{}",
+                    l.id,
+                    l.country,
+                    l.country_name,
+                    l.city,
+                    if l.premium { "Premium" } else { "Free" },
+                    if l.china_route > 0 {
+                        format!("  China route #{}", l.china_route)
+                    } else {
+                        String::new()
+                    },
+                    if l.mainland_cn {
+                        "  mainland China exit"
+                    } else {
+                        ""
+                    }
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
         VpnCmd::Lan { state } => {
@@ -394,6 +473,10 @@ fn gateway(data_dir: &Path, cmd: GatewayCmd) -> CmdResult {
             subnet,
             country,
             premium,
+            location,
+            stealth_endpoint,
+            stealth_sni,
+            stealth_pin,
         } => {
             let st = store(data_dir)?;
             let mut s = settings(&st);
@@ -407,6 +490,12 @@ fn gateway(data_dir: &Path, cmd: GatewayCmd) -> CmdResult {
                 subnet,
                 premium,
                 demo: false,
+                location,
+                stealth: stealth_endpoint.map(|endpoint| ss_vpn::stealth::StealthEndpoint {
+                    endpoint,
+                    sni: stealth_sni,
+                    pin: stealth_pin,
+                }),
             };
             g.validate()?;
             if s.directory().iter().any(|x| x.id == g.id) {

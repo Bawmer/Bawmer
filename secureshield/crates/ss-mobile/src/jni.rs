@@ -141,6 +141,11 @@ pub fn call(name: &str, args: &Value) -> Out {
             Ok(Value::Null)
         }
         "vpnGateways" => Ok(c.vpn_gateways()),
+        "vpnChinaMode" => Ok(json!(c.vpn_china_mode())),
+        "vpnSetChinaMode" => c
+            .vpn_set_china_mode(args["on"].as_bool().unwrap_or(false))
+            .map(|()| Value::Null)
+            .map_err(ce),
         "vpnSetDemoHost" => c
             .vpn_set_demo_host(&s("host"))
             .map(|()| Value::Null)

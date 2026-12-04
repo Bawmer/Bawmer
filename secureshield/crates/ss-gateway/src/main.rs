@@ -6,7 +6,14 @@
 //! ss-gateway --key-file gw.key --id home --subnet 100.100.0.0/16 --port 51820
 //! ss-gateway --genkey                         # new secret key + public key
 //! ss-gateway --print-directory 203.0.113.7    # demo directory JSON for that host
+//! ss-gateway --key-file gw.key ... --stealth-port 443 --tls-cert c.pem --tls-key k.pem
+//!                                             # plus the China mode TLS relay on :443
 //! ```
+//!
+//! `--stealth-port` adds the TLS relay of China mode ([`ss_vpn::stealth`])
+//! in front of the gateways. Without `--tls-cert` a self-signed certificate
+//! for `--tls-name` is generated; its SHA-256 pin is printed for the
+//! directory entry.
 //!
 //! Without `--nat` the gateway is a responder only: ICMP echo, DNS for
 //! `secureshield.test` and the leak-test service on its `.1` address. With
@@ -59,6 +66,18 @@ struct Args {
     /// Print a new key pair and exit.
     #[arg(long, exclusive = true)]
     genkey: bool,
+    /// Also serve the China mode TLS relay on this TCP port (normally 443).
+    #[arg(long, env = "SS_GW_STEALTH_PORT")]
+    stealth_port: Option<u16>,
+    /// PEM certificate chain for the relay.
+    #[arg(long, requires = "tls_key", env = "SS_GW_TLS_CERT")]
+    tls_cert: Option<std::path::PathBuf>,
+    /// PEM private key for the relay.
+    #[arg(long, requires = "tls_cert", env = "SS_GW_TLS_KEY")]
+    tls_key: Option<std::path::PathBuf>,
+    /// Name in the self-signed relay certificate.
+    #[arg(long, default_value = "localhost", env = "SS_GW_TLS_NAME")]
+    tls_name: String,
     /// Print the demo directory for gateways at this host and exit.
     #[arg(long, exclusive = true, value_name = "HOST")]
     print_directory: Option<String>,
@@ -179,6 +198,30 @@ table ip {t} {{
     Ok(Arc::new(tun))
 }
 
+type CertKey = (
+    Vec<rustls::pki_types::CertificateDer<'static>>,
+    rustls::pki_types::PrivateKeyDer<'static>,
+);
+
+fn relay_cert(a: &Args) -> Result<CertKey, String> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    if let (Some(c), Some(k)) = (&a.tls_cert, &a.tls_key) {
+        let chain = CertificateDer::pem_file_iter(c)
+            .map_err(|e| format!("{}: {e}", c.display()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("{}: {e}", c.display()))?;
+        let key = PrivateKeyDer::from_pem_file(k).map_err(|e| format!("{}: {e}", k.display()))?;
+        return Ok((chain, key));
+    }
+    let cert = rcgen::generate_simple_self_signed(vec![a.tls_name.clone()])
+        .map_err(|e| format!("self-signed certificate: {e}"))?;
+    Ok((
+        vec![cert.cert.der().clone()],
+        PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into()),
+    ))
+}
+
 fn main() -> ExitCode {
     let a = Args::parse();
     if a.genkey {
@@ -263,9 +306,42 @@ fn serve(a: &Args) -> Result<(), String> {
             );
             running.push(gw);
         }
+        let relay = match a.stealth_port {
+            Some(port) => {
+                let (chain, key) = relay_cert(a)?;
+                let pin = chain
+                    .first()
+                    .map(|c| ss_vpn::stealth::cert_sha256(c))
+                    .unwrap_or_default();
+                let targets = running
+                    .iter()
+                    .zip(&specs)
+                    .map(|(gw, s)| {
+                        let mut udp = gw.local_addr();
+                        if udp.ip().is_unspecified() {
+                            udp.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+                        }
+                        ss_vpn::stealth::RelayTarget {
+                            public_key: *s.key.public().as_bytes(),
+                            udp,
+                        }
+                    })
+                    .collect();
+                let listener = std::net::TcpListener::bind(SocketAddr::new(a.bind, port))
+                    .map_err(|e| format!("stealth port {port}: {e}"))?;
+                let r = ss_vpn::stealth::Relay::start(listener, chain, key, targets)
+                    .map_err(|e| format!("stealth relay: {e}"))?;
+                println!("stealth relay on {} pin {pin}", r.local_addr());
+                Some(r)
+            }
+            None => None,
+        };
         println!("ready");
         while !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(200));
+        }
+        if let Some(r) = relay {
+            r.stop();
         }
         Ok(())
     })();

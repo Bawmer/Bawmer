@@ -103,11 +103,16 @@ impl App {
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.vpn_choice, None, auto);
                         for g in &snap.gateways {
-                            let text = if g.available {
+                            let mut text = if g.available {
                                 format!("{} ({})", g.name, g.country)
+                            } else if v.china_mode && !g.stealth {
+                                format!("{} — {}", g.name, self.tr("vpn.no_china"))
                             } else {
                                 format!("{} — {}", g.name, self.tr("premium"))
                             };
+                            if g.stealth {
+                                text.push_str(" · 🛡");
+                            }
                             ui.add_enabled_ui(g.available, |ui| {
                                 ui.selectable_value(&mut self.vpn_choice, Some(g.id.clone()), text);
                             });
@@ -194,6 +199,19 @@ impl App {
             }
             ui.label(
                 RichText::new(self.tr("vpn.killswitch_help"))
+                    .small()
+                    .color(p.muted),
+            );
+            let mut china = v.china_mode;
+            if ui
+                .checkbox(&mut china, self.tr("vpn.china"))
+                .on_hover_text(self.tr("msg.uac"))
+                .changed()
+            {
+                self.admin(&["vpn", "china", if china { "on" } else { "off" }]);
+            }
+            ui.label(
+                RichText::new(self.tr("vpn.china_help"))
                     .small()
                     .color(p.muted),
             );

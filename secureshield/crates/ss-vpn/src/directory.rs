@@ -1,5 +1,10 @@
 //! VPN gateway directory.
 //!
+//! Gateways come from three places: the public demo gateways, the signed
+//! directory of the account backend ([`SignedDirectory`], with locations
+//! world-wide and optional stealth endpoints for China mode), and gateways
+//! an administrator adds.
+//!
 //! Phase 5 is local-only (ADR-0004): the product ships three **demo gateways**
 //! whose keys are derived from public seeds, so anyone can run them with
 //! `ss-gateway --demo N` (or `docker compose up` in `backend/vpn`). They are
@@ -34,6 +39,111 @@ pub struct Gateway {
     /// Demo gateway with a published key.
     #[serde(default)]
     pub demo: bool,
+    /// Location id from [`crate::locations`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    /// TLS:443 stealth endpoint (China mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stealth: Option<crate::stealth::StealthEndpoint>,
+}
+
+/// The gateway directory as published by the account backend: JSON of the
+/// gateway list, signed with the license key the clients already pin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedDirectory {
+    /// JSON of [`DirectoryDoc`].
+    pub doc: String,
+    /// Ed25519 signature over `doc` (hex).
+    pub sig: String,
+}
+
+/// Signed directory content.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DirectoryDoc {
+    /// Format version (1).
+    pub v: u8,
+    /// Issued at (Unix seconds); older directories never replace newer ones.
+    pub issued_at: i64,
+    /// Gateways.
+    pub gateways: Vec<Gateway>,
+}
+
+impl SignedDirectory {
+    /// Verify against any of `keys` and return the valid gateways (demo
+    /// flags are cleared: a signed entry is never a demo gateway).
+    ///
+    /// # Errors
+    /// Bad signature or JSON.
+    pub fn verify(&self, keys: &[[u8; 32]]) -> Result<DirectoryDoc, DirectoryError> {
+        let bad = |w: &str| DirectoryError::Invalid("directory".into(), w.into());
+        let sig: [u8; 64] = hex_bytes(&self.sig)
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| bad("signature"))?;
+        let ok = keys
+            .iter()
+            .any(|k| ring_verify(k, self.doc.as_bytes(), &sig));
+        if !ok {
+            return Err(bad("signature"));
+        }
+        let mut d: DirectoryDoc = serde_json::from_str(&self.doc).map_err(|_| bad("json"))?;
+        if d.v != 1 {
+            return Err(bad("version"));
+        }
+        d.gateways.retain(|g| g.validate().is_ok());
+        for g in &mut d.gateways {
+            g.demo = false;
+        }
+        Ok(d)
+    }
+}
+
+fn hex_bytes(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+fn ring_verify(public: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
+        .verify(msg, sig)
+        .is_ok()
+}
+
+/// Gateways to try in China mode, best first: those with a stealth
+/// endpoint, ordered by the location's China route rank (Hong Kong,
+/// Taiwan, Japan, …), then the other stealth gateways.
+pub fn china_candidates(dir: &[Gateway], premium: bool) -> Vec<Gateway> {
+    let rank = |g: &Gateway| {
+        g.location
+            .as_deref()
+            .and_then(crate::locations::by_id)
+            .map_or(u8::MAX, |l| {
+                if l.china_route == 0 {
+                    u8::MAX - 1
+                } else {
+                    l.china_route
+                }
+            })
+    };
+    let mut v: Vec<Gateway> = dir
+        .iter()
+        .filter(|g| g.stealth.is_some() && (premium || !g.premium))
+        .filter(|g| {
+            // A mainland exit is no way out of the Great Firewall.
+            !g.location
+                .as_deref()
+                .and_then(crate::locations::by_id)
+                .is_some_and(|l| l.mainland_cn)
+        })
+        .cloned()
+        .collect();
+    v.sort_by_key(rank);
+    v
 }
 
 /// Directory error.
@@ -79,6 +189,15 @@ pub fn demo_gateways(host: &str) -> Vec<Gateway> {
         subnet: format!("100.{}.0.0/16", 95 + u32::from(n)),
         premium,
         demo: true,
+        location: Some(
+            match n {
+                1 => "de-fra",
+                2 => "nl-ams",
+                _ => "us-nyc",
+            }
+            .into(),
+        ),
+        stealth: None,
     })
     .collect()
 }
@@ -109,6 +228,24 @@ impl Gateway {
     pub fn key(&self) -> Result<[u8; 32], DirectoryError> {
         decode_key(&self.public_key)
             .map_err(|_| DirectoryError::Invalid(self.id.clone(), "public key".into()))
+    }
+
+    /// Resolve the stealth endpoint (IPv4 preferred).
+    ///
+    /// # Errors
+    /// No stealth endpoint, or unresolvable.
+    pub fn resolve_stealth(&self) -> Result<SocketAddr, DirectoryError> {
+        let s = self.stealth.as_ref().ok_or_else(|| {
+            DirectoryError::Invalid(self.id.clone(), "no stealth endpoint".into())
+        })?;
+        let bad = || DirectoryError::Invalid(self.id.clone(), format!("stealth {}", s.endpoint));
+        let addrs: Vec<SocketAddr> = s.endpoint.to_socket_addrs().map_err(|_| bad())?.collect();
+        addrs
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or_else(|| addrs.first())
+            .copied()
+            .ok_or_else(bad)
     }
 
     /// Resolve the endpoint (IPv4 preferred: the tunnel carries IPv4).
@@ -154,6 +291,15 @@ impl Gateway {
         if host.is_empty() || port.parse::<u16>().map_or(true, |p| p == 0) {
             return Err(DirectoryError::Invalid(self.id.clone(), "endpoint".into()));
         }
+        if let Some(s) = &self.stealth {
+            s.validate()
+                .map_err(|e| DirectoryError::Invalid(self.id.clone(), e))?;
+        }
+        if let Some(l) = &self.location {
+            if crate::locations::by_id(l).is_none() {
+                return Err(DirectoryError::Invalid(self.id.clone(), "location".into()));
+            }
+        }
         Ok(())
     }
 }
@@ -177,6 +323,74 @@ mod tests {
         assert_eq!(keys.len(), 3);
         assert_eq!(g[1].subnet, "100.97.0.0/16");
         assert_eq!(demo_gateways("gw.example")[2].endpoint, "gw.example:51823");
+    }
+
+    #[test]
+    fn signed_directory_verifies_and_china_order() {
+        use ring::signature::KeyPair as _;
+        let kp = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[9u8; 32]).unwrap();
+        let public: [u8; 32] = kp.public_key().as_ref().try_into().unwrap();
+        let mk = |id: &str, loc: &str, stealth: bool| {
+            let mut g = demo_gateways("gw.example").remove(1);
+            g.id = id.into();
+            g.location = Some(loc.into());
+            g.stealth = stealth.then(|| crate::stealth::StealthEndpoint {
+                endpoint: format!("{id}.example:443"),
+                sni: None,
+                pin: None,
+            });
+            g
+        };
+        let gws = vec![
+            mk("jp", "jp-tyo", true),
+            mk("de", "de-fra", true),
+            mk("hk", "hk-hkg", true),
+            mk("cn", "cn-sha", true),
+            mk("us", "us-nyc", false),
+        ];
+        let doc = serde_json::to_string(&DirectoryDoc {
+            v: 1,
+            issued_at: 5,
+            gateways: gws,
+        })
+        .unwrap();
+        let sig = hex_encode(kp.sign(doc.as_bytes()).as_ref());
+        let sd = SignedDirectory {
+            doc: doc.clone(),
+            sig,
+        };
+        let d = sd.verify(&[public]).unwrap();
+        assert_eq!(d.gateways.len(), 5);
+        assert!(
+            d.gateways.iter().all(|g| !g.demo),
+            "signed entries are never demo"
+        );
+        assert!(sd.verify(&[[1u8; 32]]).is_err(), "other key");
+        let mut tampered = sd.clone();
+        tampered.doc = doc.replace("jp-tyo", "kr-sel");
+        assert!(tampered.verify(&[public]).is_err());
+
+        let order: Vec<_> = china_candidates(&d.gateways, true)
+            .into_iter()
+            .map(|g| g.id)
+            .collect();
+        assert_eq!(
+            order,
+            ["hk", "jp", "de"],
+            "China routes first, no mainland exit, stealth only"
+        );
+        assert!(
+            china_candidates(&d.gateways, false).is_empty(),
+            "all Premium"
+        );
+    }
+
+    fn hex_encode(b: &[u8]) -> String {
+        use std::fmt::Write as _;
+        b.iter().fold(String::new(), |mut s, x| {
+            let _ = write!(s, "{x:02x}");
+            s
+        })
     }
 
     #[test]

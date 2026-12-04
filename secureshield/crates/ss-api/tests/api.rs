@@ -1562,3 +1562,59 @@ fn lifetime_plan_purchase_and_refund() {
         "lifetime"
     );
 }
+
+#[test]
+fn signed_vpn_directory() {
+    let dir = std::env::temp_dir().join(format!("ss-vpn-dir-{}.json", std::process::id()));
+    std::fs::write(
+        &dir,
+        r#"[{"id":"hk-1","name":"Hong Kong","country":"HK","city":"Hong Kong","endpoint":"hk.example:51820",
+             "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","subnet":"100.120.0.0/16","premium":true,
+             "location":"hk-hkg","stealth":{"endpoint":"hk.example:443"}}]"#,
+    )
+    .unwrap();
+    let path = dir.to_string_lossy().into_owned();
+    let Some(s) = start("vpndir", move |c| c.vpn_directory = Some(path.clone())) else {
+        return;
+    };
+    let (tok, _) = s.register("vic@example.com", &key('a'));
+    assert_eq!(
+        s.call("GET", "/v1/vpn/directory", None, None).0,
+        401,
+        "needs a session"
+    );
+    let (c, v) = s.call("GET", "/v1/vpn/directory", Some(&tok), None);
+    assert_eq!(c, 200);
+    let doc = v["doc"].as_str().unwrap();
+    let (_, pk) = s.call("GET", "/v1/license/key", None, None);
+    let public: [u8; 32] = hex::decode(pk["public_key"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let sig: [u8; 64] = hex::decode(v["sig"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    ed25519_dalek::VerifyingKey::from_bytes(&public)
+        .unwrap()
+        .verify_strict(doc.as_bytes(), &ed25519_dalek::Signature::from_bytes(&sig))
+        .unwrap();
+    let d: Value = serde_json::from_str(doc).unwrap();
+    assert_eq!(
+        (d["v"].as_i64(), d["gateways"][0]["location"].as_str()),
+        (Some(1), Some("hk-hkg"))
+    );
+    let _ = std::fs::remove_file(&dir);
+}
+
+#[test]
+fn vpn_directory_absent() {
+    let Some(s) = start("vpnnodir", |_| {}) else {
+        return;
+    };
+    let (tok, _) = s.register("val@example.com", &key('a'));
+    assert_eq!(
+        s.call("GET", "/v1/vpn/directory", Some(&tok), None).1["error"],
+        "no_directory"
+    );
+}

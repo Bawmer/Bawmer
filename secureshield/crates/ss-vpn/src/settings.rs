@@ -27,6 +27,13 @@ pub struct VpnSettings {
     /// Block traffic outside the tunnel while the VPN should be connected
     /// (changing it requires Premium; on by default for everyone).
     pub kill_switch: bool,
+    /// China mode: TLS:443 stealth transport, automatic failover across
+    /// China-route locations, full tunnel and kill switch forced on.
+    pub china_mode: bool,
+    /// Gateways from the verified signed directory of the account backend.
+    pub signed: Vec<Gateway>,
+    /// `issued_at` of the directory in [`Self::signed`].
+    pub signed_issued_at: i64,
 }
 
 impl Default for VpnSettings {
@@ -36,6 +43,9 @@ impl Default for VpnSettings {
             gateways: Vec::new(),
             split: SplitConfig::default(),
             kill_switch: true,
+            china_mode: false,
+            signed: Vec::new(),
+            signed_issued_at: 0,
         }
     }
 }
@@ -52,22 +62,45 @@ impl VpnSettings {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".into())
     }
 
-    /// All gateways: the demo gateways, then administrator-added ones.
+    /// All gateways: the signed directory, the demo gateways, then
+    /// administrator-added ones (ids are unique; earlier sources win).
     pub fn directory(&self) -> Vec<Gateway> {
-        let mut v = demo_gateways(&self.demo_host);
+        let mut v: Vec<Gateway> = self
+            .signed
+            .iter()
+            .filter(|g| g.validate().is_ok())
+            .cloned()
+            .collect();
         v.extend(
-            self.gateways
-                .iter()
-                .filter(|g| g.validate().is_ok())
-                .cloned(),
+            demo_gateways(&self.demo_host)
+                .into_iter()
+                .filter(|d| !self.signed.iter().any(|s| s.id == d.id)),
         );
+        let admin: Vec<Gateway> = self
+            .gateways
+            .iter()
+            .filter(|g| g.validate().is_ok() && !v.iter().any(|x| x.id == g.id))
+            .cloned()
+            .collect();
+        v.extend(admin);
         v
     }
 
+    /// Install a verified signed directory unless it is older than the
+    /// current one. Returns whether it was installed.
+    pub fn install_signed(&mut self, doc: crate::directory::DirectoryDoc) -> bool {
+        if doc.issued_at < self.signed_issued_at {
+            return false;
+        }
+        self.signed = doc.gateways;
+        self.signed_issued_at = doc.issued_at;
+        true
+    }
+
     /// The effective split configuration for a tier: Free always uses the
-    /// full tunnel.
+    /// full tunnel, and so does China mode (nothing may bypass the tunnel).
     pub fn effective_split(&self, premium: bool) -> SplitConfig {
-        if premium {
+        if premium && !self.china_mode {
             self.split.clone()
         } else {
             SplitConfig {

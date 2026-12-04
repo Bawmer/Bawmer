@@ -428,6 +428,7 @@ pub struct ConnItem {
 }
 
 /// A VPN location.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayItem {
     /// Id.
@@ -444,9 +445,22 @@ pub struct GatewayItem {
     pub demo: bool,
     /// Usable with the current license.
     pub available: bool,
+    /// City.
+    #[serde(default)]
+    pub city: String,
+    /// Location id (`hk-hkg`).
+    #[serde(default)]
+    pub location: Option<String>,
+    /// Has a TLS:443 stealth endpoint (usable in China mode).
+    #[serde(default)]
+    pub stealth: bool,
+    /// The exit is in mainland China.
+    #[serde(default)]
+    pub mainland_cn: bool,
 }
 
 /// VPN state.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VpnStatus {
     /// `disconnected`, `connecting`, `connected`, `reconnecting`, `error`.
@@ -483,6 +497,12 @@ pub struct VpnStatus {
     pub quota_left: Option<u64>,
     /// Last error.
     pub error: Option<String>,
+    /// China mode on.
+    #[serde(default)]
+    pub china_mode: bool,
+    /// The connection uses the stealth transport.
+    #[serde(default)]
+    pub stealth: bool,
 }
 
 /// License as the service sees it.

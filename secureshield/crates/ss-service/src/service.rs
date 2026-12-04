@@ -128,6 +128,8 @@ pub struct Shared {
     pub(crate) firewall_status: Mutex<ss_ipc::FirewallStatus>,
     pub(crate) vpn_status: Mutex<ss_ipc::VpnStatus>,
     pub(crate) license_info: Mutex<ss_ipc::LicenseInfo>,
+    /// The account thread installed a new signed VPN directory.
+    pub(crate) vpn_directory_changed: AtomicBool,
     pub(crate) web_status: Mutex<ss_ipc::WebStatus>,
     /// Current web shield (answers `web_check` on the control channel).
     pub(crate) web_shield: Mutex<Arc<ss_web::Shield>>,
@@ -166,6 +168,7 @@ impl Shared {
                 ..ss_ipc::VpnStatus::default()
             }),
             license_info: Mutex::new(ss_ipc::LicenseInfo::default()),
+            vpn_directory_changed: AtomicBool::new(false),
             web_status: Mutex::new(ss_ipc::WebStatus::default()),
             web_shield: Mutex::new(Arc::new(ss_web::Shield::new(
                 &ss_web::WebLists::default(),
