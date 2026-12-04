@@ -22,7 +22,9 @@ pub const MAX_SKEW: i64 = 600;
 /// Sealing kind of a location result (AAD `ss-sync-v1|location`).
 pub const LOCATION_KIND: &str = "location";
 const NONCE_LOG: &str = "antitheft.nonces";
-const NONCE_KEEP: usize = 500;
+/// Upper bound on the replay log (the server accepts 30 commands per hour, so
+/// a 24-hour window holds far fewer).
+const NONCE_CAP: usize = 20_000;
 
 /// Key that authenticates commands.
 pub fn command_key(sync_key: &[u8; 32]) -> [u8; 32] {
@@ -186,12 +188,26 @@ impl Client {
     }
 }
 
-fn seen_nonces(st: &Store) -> Vec<String> {
-    st.get_setting(NONCE_LOG)
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str(&s).ok())
+/// Replay log: `(nonce, issued_at)`. Entries are kept for as long as their
+/// command could still pass the freshness check, so pruning never reopens a
+/// replay window (audit C-03; it used to keep the last 500 by count).
+fn seen_nonces(st: &Store, now: i64) -> Vec<(String, i64)> {
+    let raw = st.get_setting(NONCE_LOG).ok().flatten().unwrap_or_default();
+    serde_json::from_str::<Vec<(String, i64)>>(&raw)
+        .or_else(|_| {
+            // Log written by 0.10.0 (nonces only): keep them a full window.
+            serde_json::from_str::<Vec<String>>(&raw)
+                .map(|v| v.into_iter().map(|n| (n, now)).collect())
+        })
         .unwrap_or_default()
+}
+
+fn prune(seen: &mut Vec<(String, i64)>, now: i64) {
+    seen.retain(|(_, at)| *at >= now - MAX_AGE - MAX_SKEW);
+    if seen.len() > NONCE_CAP {
+        let cut = seen.len() - NONCE_CAP;
+        seen.drain(..cut);
+    }
 }
 
 /// Fetch pending commands, verify each with this device's sync key and return
@@ -207,12 +223,13 @@ pub fn poll(st: &Store, now: i64) -> Result<Vec<Command>> {
         .as_ref()
         .ok_or_else(|| Error::State("sync key unavailable: sign in again".into()))?;
     let c = state::client(st)?;
-    let mut seen = seen_nonces(st);
+    let mut seen = seen_nonces(st, now);
     let mut ok = Vec::new();
     for cmd in c.pending_commands()? {
-        match verify(key, s.device_id, &cmd, now, &seen) {
+        let nonces: Vec<String> = seen.iter().map(|(n, _)| n.clone()).collect();
+        match verify(key, s.device_id, &cmd, now, &nonces) {
             Ok(()) => {
-                seen.push(cmd.nonce.clone());
+                seen.push((cmd.nonce.clone(), cmd.issued_at));
                 ok.push(cmd);
             }
             Err(_) => {
@@ -220,10 +237,7 @@ pub fn poll(st: &Store, now: i64) -> Result<Vec<Command>> {
             }
         }
     }
-    if seen.len() > NONCE_KEEP {
-        let cut = seen.len() - NONCE_KEEP;
-        seen.drain(..cut);
-    }
+    prune(&mut seen, now);
     st.set_setting(NONCE_LOG, &serde_json::to_string(&seen).unwrap_or_default())?;
     Ok(ok)
 }
@@ -348,5 +362,20 @@ mod tests {
             .unwrap();
         let pt = crate::open(&keys.sync_key, LOCATION_KIND, &blob).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&pt).unwrap(), location);
+    }
+
+    #[test]
+    fn replay_log_keeps_every_nonce_that_could_still_verify() {
+        let now = 10_000_000;
+        let mut seen: Vec<(String, i64)> = (0..2_000)
+            .map(|i| (format!("{i:032x}"), now - 3600))
+            .collect();
+        seen.push(("old".into(), now - MAX_AGE - MAX_SKEW - 1));
+        prune(&mut seen, now);
+        assert_eq!(seen.len(), 2_000, "count no longer evicts live nonces");
+        assert!(seen.iter().all(|(n, _)| n != "old"));
+        let st = Store::open_in_memory().unwrap();
+        st.set_setting(NONCE_LOG, r#"["abc"]"#).unwrap();
+        assert_eq!(seen_nonces(&st, now), vec![("abc".to_owned(), now)]);
     }
 }

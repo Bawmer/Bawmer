@@ -218,7 +218,7 @@ Anti-theft console: `https://<domain>/console` (sign in with the account passwor
 derived in the page). Design and limits: [ADR-0017](docs/adr/0017-android.md).
 
 ## Security
-Latest audit: [`docs/security-audit-2026-12-03-phase6.md`](docs/security-audit-2026-12-03-phase6.md) — Phase 6, 8 findings fixed (B-01…B-08), 4 accepted.
+Latest audit: [`docs/security-audit-2026-12-04-phase10.md`](docs/security-audit-2026-12-04-phase10.md) — Phase 10, 6 findings fixed (C-01…C-06), 4 accepted.
 Earlier: [`docs/security-audit-2026-12-01.md`](docs/security-audit-2026-12-01.md) — 16 findings fixed; Phase 2 requirements P2-1…P2-7 fixed, P2-8 open.
 Release builds: `cargo build --release -p ss-cli -p ss-service --no-default-features` (compiles out the development trust store).
 

@@ -36,6 +36,10 @@ use std::time::{Duration, Instant};
 pub const DNS_ONLY_RESOLVER: Ipv4Addr = Ipv4Addr::new(10, 111, 222, 1);
 /// Interface address in DNS-only mode.
 pub const DNS_ONLY_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 111, 222, 2);
+/// Interface IPv6 address in WireGuard mode: IPv6 is routed into the
+/// interface only to be dropped there (the tunnel carries IPv4), so apps fall
+/// back to IPv4 instead of leaking around the VPN (audit C-02).
+pub const BLACKHOLE_V6: &str = "fd00:5ec:5ec::2";
 /// Interface MTU (WireGuard overhead on a 1500-byte path).
 pub const MTU: u16 = 1420;
 
@@ -71,6 +75,8 @@ pub struct Plan {
     pub address: String,
     /// Its prefix length.
     pub prefix: u8,
+    /// IPv6 interface address (`/128`), WireGuard mode only.
+    pub address6: Option<String>,
     /// Routes (`a.b.c.d/n`).
     pub routes: Vec<String>,
     /// DNS servers handed to Android.
@@ -156,6 +162,7 @@ pub fn plan(core: &Core, req: &Request) -> Result<Prepared> {
                 mode: Mode::Dns,
                 address: DNS_ONLY_ADDRESS.to_string(),
                 prefix: 32,
+                address6: None,
                 routes: vec![format!("{DNS_ONLY_RESOLVER}/32")],
                 dns: vec![DNS_ONLY_RESOLVER.to_string()],
                 mtu: MTU,
@@ -195,7 +202,8 @@ pub fn plan(core: &Core, req: &Request) -> Result<Prepared> {
             mode: Mode::Wireguard,
             address: me.to_string(),
             prefix: net.prefix(),
-            routes: vec!["0.0.0.0/0".into()],
+            address6: Some(BLACKHOLE_V6.into()),
+            routes: vec!["0.0.0.0/0".into(), "::/0".into()],
             dns: vec![gw_ip.to_string()],
             mtu: MTU,
             gateway: Some(gw.id.clone()),
@@ -209,6 +217,10 @@ pub fn plan(core: &Core, req: &Request) -> Result<Prepared> {
         }),
         upstreams,
     })
+}
+
+fn is_ipv6(pkt: &[u8]) -> bool {
+    pkt.first().is_some_and(|b| b >> 4 == 6)
 }
 
 /// The interface with DNS filtering in front of the tunnel.
@@ -226,6 +238,13 @@ impl PacketIo for FilteredIo {
             let Some(n) = self.dev.recv(buf, left)? else {
                 return Ok(None);
             };
+            if is_ipv6(&buf[..n]) {
+                // Never reaches the network: see BLACKHOLE_V6.
+                if left.is_zero() {
+                    return Ok(None);
+                }
+                continue;
+            }
             match self.filter.decide(&buf[..n], &self.resolvers) {
                 Decision::Reply(p) => {
                     let _ = self.dev.send(&p);
@@ -480,7 +499,8 @@ mod tests {
         let a = plan(&c, &req).unwrap();
         let b = plan(&c, &req).unwrap();
         assert_eq!(a.plan.address, b.plan.address, "stable device key");
-        assert_eq!(a.plan.routes, vec!["0.0.0.0/0"]);
+        assert_eq!(a.plan.routes, vec!["0.0.0.0/0", "::/0"]);
+        assert_eq!(a.plan.address6.as_deref(), Some(BLACKHOLE_V6));
         assert!(a.plan.dns[0].ends_with(".1"));
         // A fresh install runs the trial: every location, no allowance.
         assert_ne!(c.tier(), "free");
@@ -572,5 +592,60 @@ mod tests {
         assert_eq!(st["plan"]["mode"], "dns");
         assert!(!vpn.account(&c.store().unwrap(), true));
         vpn.stop();
+    }
+
+    #[test]
+    fn filtered_io_drops_ipv6_and_answers_blocked_dns() {
+        let d = tempfile::tempdir().unwrap();
+        let c = core(d.path());
+        c.set_web_settings(&json!({"block_domains": ["blocked.test"]}))
+            .unwrap();
+        let (os_side, vpn_side) = UnixDatagram::pair().unwrap();
+        os_side
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let gw: IpAddr = "100.96.0.1".parse().unwrap();
+        let me: IpAddr = "100.96.0.7".parse().unwrap();
+        let io = FilteredIo {
+            dev: Arc::new(FdDevice::adopt(vpn_side.into_raw_fd()).unwrap()),
+            filter: c.filter.clone(),
+            resolvers: vec![gw],
+        };
+        let v6 = build_udp(
+            "fd00:5ec:5ec::2".parse().unwrap(),
+            "2001:db8::1".parse().unwrap(),
+            1000,
+            443,
+            b"x",
+        )
+        .unwrap();
+        let mut q = vec![0x55, 0x66, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for l in ["www", "blocked", "test"] {
+            q.push(u8::try_from(l.len()).unwrap());
+            q.extend_from_slice(l.as_bytes());
+        }
+        q.extend_from_slice(&[0, 0, 1, 0, 1]);
+        let dns = build_udp(me, gw, 40001, 53, &q).unwrap();
+        let other = build_udp(me, "192.0.2.9".parse().unwrap(), 1000, 443, b"y").unwrap();
+        for p in [&v6, &dns, &other] {
+            os_side.send(p).unwrap();
+        }
+        let mut buf = [0u8; 1500];
+        // Only the ordinary IPv4 packet goes on to the tunnel.
+        let n = io.recv(&mut buf, Duration::from_secs(2)).unwrap().unwrap();
+        assert_eq!(&buf[..n], other.as_slice());
+        assert!(io
+            .recv(&mut buf, Duration::from_millis(100))
+            .unwrap()
+            .is_none());
+        // The blocked lookup was answered straight back into the interface.
+        let n = os_side.recv(&mut buf).unwrap();
+        let u = parse_udp(&buf[..n]).unwrap();
+        assert_eq!(
+            (u.sport, u.dport, &u.payload[..2]),
+            (53, 40001, &[0x55u8, 0x66][..])
+        );
+        io.send(b"in").unwrap();
+        assert_eq!(os_side.recv(&mut buf).unwrap(), 2);
     }
 }

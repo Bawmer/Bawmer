@@ -1322,6 +1322,11 @@ fn antitheft_console_commands_are_end_to_end_authenticated() {
         ("POST", "/v1/me/password"),
         ("GET", "/v1/sync/settings"),
         ("GET", "/v1/device/commands"),
+        // Audit C-01: prefixes used to let these through.
+        ("DELETE", "/v1/me"),
+        ("POST", "/v1/me/totp/disable"),
+        ("POST", "/v1/me/totp/setup"),
+        ("DELETE", "/v1/devices/1"),
     ] {
         assert_eq!(s.call(m, p, Some(&console), Some(json!({}))).0, 403, "{p}");
     }

@@ -11,3 +11,9 @@ Differences from the installer:
   * the browser extension's native host is not registered (install the extension
     from the "extensions" folder by hand if you want it);
   * Windows SmartScreen may warn, because the files are not Authenticode-signed yet.
+
+Security: the engine runs with administrator rights from this folder. Keep the
+folder where only administrators can write (for example C:\SecureShield created
+by an administrator), not in Downloads or on a shared drive: any program running
+as you could otherwise swap ssd.exe or wintun.dll before the next start. The
+installer avoids this by installing to Program Files.

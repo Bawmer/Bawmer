@@ -18,9 +18,22 @@ use std::sync::Arc;
 pub const SESSION_SECS: i64 = 30 * 86_400;
 /// Web-console session lifetime (not renewed).
 pub const CONSOLE_SECS: i64 = 3600;
-/// Path prefixes a web-console session may use (account view, devices and
-/// their commands, sign-out); everything else needs a device session.
-pub const CONSOLE_PATHS: &[&str] = &["/v1/me", "/v1/devices/", "/v1/sessions"];
+/// What a web-console session may do: read the account, list and send
+/// commands for a device, sign out. Everything else (account deletion, 2FA,
+/// password, removing devices, licenses, sync) needs a device session.
+pub fn console_allowed(method: &axum::http::Method, path: &str) -> bool {
+    use axum::http::Method;
+    let device_commands = path
+        .strip_prefix("/v1/devices/")
+        .and_then(|r| r.strip_suffix("/commands"))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    match *method {
+        Method::GET => path == "/v1/me" || device_commands,
+        Method::POST => device_commands,
+        Method::DELETE => path == "/v1/sessions",
+        _ => false,
+    }
+}
 const LOGIN_FAILS: u32 = 10;
 const LOGIN_WINDOW: i64 = 15 * 60;
 
@@ -31,7 +44,7 @@ pub struct Session {
     pub user_id: i64,
     /// Device id the session belongs to (0 for a web-console session).
     pub device_id: i64,
-    /// Web-console session: no device, limited to [`CONSOLE_PATHS`].
+    /// Web-console session: no device, limited by [`console_allowed`].
     pub console: bool,
     /// Normalised e-mail.
     pub email: String,
@@ -71,7 +84,7 @@ impl FromRequestParts<Arc<App>> for Session {
         let console: bool = row.get(4);
         if console {
             let path = parts.uri.path();
-            if path == "/v1/me/password" || !CONSOLE_PATHS.iter().any(|p| path.starts_with(p)) {
+            if !console_allowed(&parts.method, path) {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "console_session",
@@ -411,7 +424,7 @@ pub struct ConsoleLogin {
 
 /// `POST /v1/console/sessions`: a one-hour session for the web console. It
 /// belongs to no device (uses no device slot) and only reaches
-/// [`CONSOLE_PATHS`].
+/// what [`console_allowed`] permits.
 ///
 /// # Errors
 /// As for sign-in.

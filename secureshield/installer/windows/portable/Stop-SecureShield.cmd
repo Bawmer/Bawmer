@@ -4,7 +4,10 @@ setlocal
 cd /d "%~dp0"
 net session >nul 2>&1
 if errorlevel 1 (
-  powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+  rem The path goes through an environment variable, never into the command
+  rem text, so a folder name with quotes cannot change the command.
+  set "SS_SELF=%~f0"
+  powershell -NoProfile -Command "Start-Process -FilePath $env:SS_SELF -Verb RunAs"
   exit /b
 )
 ssctl.exe --data-dir data vpn reset

@@ -238,7 +238,10 @@ pub async fn report(
         .conn()
         .await?
         .execute(
-            "UPDATE device_commands SET status = $1, result = $2, updated_at = $3 WHERE id = $4 AND device_id = $5",
+            // A finished command stays finished: a later report cannot replace a
+            // "done" location or turn a "rejected" forgery into "done".
+            "UPDATE device_commands SET status = $1, result = $2, updated_at = $3 \
+             WHERE id = $4 AND device_id = $5 AND status IN ('pending', 'delivered')",
             &[&r.status, &blob, &app.now(), &id, &s.device_id],
         )
         .await?;

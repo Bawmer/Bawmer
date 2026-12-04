@@ -313,6 +313,14 @@ impl Core {
     /// # Errors
     /// Invalid URL or key.
     pub fn set_server(&self, url: &str, license_keys: &[String]) -> Result<()> {
+        // Any app on a phone can listen on 127.0.0.1, so the desktop's
+        // loopback exception (local development server) does not apply here
+        // (audit C-07); debug builds with the dev trust store keep it.
+        if !cfg!(feature = "dev-trust-store") && !url.trim().starts_with("https://") {
+            return Err(CoreError::Invalid(
+                "the account server must use https://".into(),
+            ));
+        }
         let a = lock(&self.agent);
         ss_account::state::set_server(&a.store, url, license_keys)?;
         self.cloud.configure(a.cloud_server());
