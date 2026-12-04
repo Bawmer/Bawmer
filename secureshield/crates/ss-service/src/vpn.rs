@@ -92,7 +92,7 @@ pub(crate) fn license_info(store: &Store) -> (Tier, LicenseInfo) {
     let now = u64::try_from(ss_store::now()).unwrap_or(0);
     let (tier, notice) = l.evaluate(now);
     let valid_until = match l.status {
-        LicenseStatus::Free => None,
+        LicenseStatus::Free | LicenseStatus::Lifetime => None,
         LicenseStatus::Trial { started_at } => {
             Some(started_at.saturating_add(ss_core::entitlement::TRIAL_SECS))
         }

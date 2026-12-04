@@ -79,7 +79,7 @@ pub struct Claims {
     pub uid: i64,
     /// Device id.
     pub dev: i64,
-    /// `free`, `trial` or `premium`.
+    /// `free`, `trial`, `premium` or `lifetime`.
     pub st: String,
     /// Premium: paid until; trial: trial end; free: 0.
     pub until: i64,
@@ -92,6 +92,12 @@ pub struct Claims {
     /// Key id.
     pub kid: String,
 }
+
+/// `subscriptions.status` of a one-time Lifetime purchase. Such a row has
+/// `paid_until = LIFETIME_UNTIL`, so it sorts first and stays "paid".
+pub const LIFETIME_STATUS: &str = "lifetime";
+/// `paid_until` stored for Lifetime rows (9999-12-31).
+pub const LIFETIME_UNTIL: i64 = 253_402_300_799;
 
 /// The newest relevant subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +154,7 @@ impl Effective {
             LicenseStatus::Premium { paid_until } => {
                 ("premium", i64::try_from(paid_until).unwrap_or(i64::MAX))
             }
+            LicenseStatus::Lifetime => ("lifetime", 0),
         }
     }
 
@@ -216,6 +223,7 @@ pub async fn effective(
         });
     let trial_end = trial.map(|t| t + i64::try_from(ss_core::entitlement::TRIAL_SECS).unwrap_or(0));
     let status = match (&sub, trial) {
+        (Some(s), _) if s.status == LIFETIME_STATUS => LicenseStatus::Lifetime,
         (Some(s), _) if s.paid_until > now => LicenseStatus::Premium {
             paid_until: u(s.paid_until),
         },
@@ -322,6 +330,8 @@ pub async fn plans() -> Json<Value> {
             { "id": "monthly", "price": 699, "interval": "month", "devices": device_limit(Tier::Premium),
               "vpn_monthly_bytes": null, "features": features(Tier::Premium) },
             { "id": "yearly", "price": 5999, "interval": "year", "devices": device_limit(Tier::Premium),
+              "vpn_monthly_bytes": null, "features": features(Tier::Premium) },
+            { "id": "lifetime", "price": 14999, "interval": null, "one_time": true, "devices": device_limit(Tier::Premium),
               "vpn_monthly_bytes": null, "features": features(Tier::Premium) },
         ],
     }))

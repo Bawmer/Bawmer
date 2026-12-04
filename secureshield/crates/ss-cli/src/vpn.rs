@@ -488,6 +488,7 @@ pub fn license(data_dir: &Path, cmd: &LicenseCmd) -> CmdResult {
                     "premium  until {}",
                     fmt_ts(i64::try_from(paid_until).unwrap_or(i64::MAX))
                 ),
+                LicenseStatus::Lifetime => println!("premium  lifetime (never expires)"),
             }
             if notice != ss_core::entitlement::LicenseNotice::None {
                 println!("notice   {notice:?}");

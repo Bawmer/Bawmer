@@ -150,7 +150,7 @@ pub struct Claims {
     pub uid: i64,
     /// Device id.
     pub dev: i64,
-    /// `free`, `trial` or `premium`.
+    /// `free`, `trial`, `premium` or `lifetime`.
     pub st: String,
     /// Paid until / trial end.
     pub until: i64,
@@ -178,6 +178,7 @@ impl Claims {
             "premium" => LicenseStatus::Premium {
                 paid_until: u(self.until),
             },
+            "lifetime" => LicenseStatus::Lifetime,
             _ => LicenseStatus::Free,
         }
     }

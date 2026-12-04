@@ -243,6 +243,9 @@ fn print_license(st: &Store) -> Result<(), Box<dyn std::error::Error>> {
                 fmt_ts(i64::try_from(paid_until).unwrap_or(i64::MAX))
             );
         }
+        ss_core::entitlement::LicenseStatus::Lifetime => {
+            println!("premium   lifetime (never expires)");
+        }
     }
     if notice != ss_core::entitlement::LicenseNotice::None {
         println!("notice    {notice:?}");

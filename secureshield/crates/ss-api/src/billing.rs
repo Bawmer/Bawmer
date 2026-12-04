@@ -6,6 +6,7 @@
 //! retries once the checkout link event has arrived.
 
 use crate::auth::Session;
+use crate::license::{LIFETIME_STATUS, LIFETIME_UNTIL};
 use crate::{ApiError, ApiResult, App};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -218,6 +219,62 @@ async fn apply(
     Ok(())
 }
 
+/// Record a paid one-time Lifetime purchase (`key` = the provider's
+/// payment id, so a refund can find it).
+async fn grant_lifetime(
+    c: &impl deadpool_postgres::GenericClient,
+    provider: &str,
+    key: &str,
+    customer: Option<&str>,
+    uid: i64,
+    now: i64,
+) -> ApiResult<()> {
+    c.execute(
+        "INSERT INTO subscriptions (user_id, provider, provider_subscription, provider_customer, status, paid_until, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (provider, provider_subscription) DO NOTHING",
+        &[&uid, &provider, &key, &customer, &LIFETIME_STATUS, &LIFETIME_UNTIL, &now],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Grant a Lifetime licence without a payment (`ss-api grant-lifetime`).
+///
+/// # Errors
+/// 404 unknown email, database errors.
+pub async fn grant_lifetime_manual(app: &App, email: &str) -> ApiResult<i64> {
+    let c = app.conn().await?;
+    let uid: i64 = c
+        .query_opt(
+            "SELECT id FROM users WHERE lower(email) = lower($1)",
+            &[&email.trim()],
+        )
+        .await?
+        .ok_or_else(ApiError::not_found)?
+        .get(0);
+    let now = app.now();
+    grant_lifetime(&c, "manual", &format!("manual_{uid}"), None, uid, now).await?;
+    app.audit(Some(uid), "lifetime_granted", "manual").await;
+    Ok(uid)
+}
+
+/// Revoke a refunded Lifetime purchase; returns its user, if any.
+async fn refund_lifetime(
+    c: &impl deadpool_postgres::GenericClient,
+    provider: &str,
+    key: &str,
+    now: i64,
+) -> ApiResult<Option<i64>> {
+    Ok(c
+        .query_opt(
+            "UPDATE subscriptions SET status = 'refunded', paid_until = LEAST(paid_until, $3), updated_at = $3 \
+             WHERE provider = $1 AND provider_subscription = $2 AND status = $4 RETURNING user_id",
+            &[&provider, &key, &now, &LIFETIME_STATUS],
+        )
+        .await?
+        .map(|r| r.get(0)))
+}
+
 enum Outcome {
     Applied(i64),
     Ignored,
@@ -334,6 +391,36 @@ pub async fn paddle_webhook(
         let uid = resolve_user(&tx, &u).await?.ok_or_else(unknown_user)?;
         apply(&tx, &u, uid, now).await?;
         Outcome::Applied(uid)
+    } else if kind == "transaction.completed"
+        && ev["data"]["subscription_id"].is_null()
+        && ev["data"]["custom_data"]["plan"].as_str() == Some("lifetime")
+    {
+        // One-time Lifetime purchase (no subscription behind it).
+        let d = &ev["data"];
+        let (Some(txn), Some(uid)) = (d["id"].as_str(), user_id_of(&d["custom_data"]["user_id"]))
+        else {
+            return finish(&app, tx, "paddle", &id, Outcome::Ignored).await;
+        };
+        if tx
+            .query_opt("SELECT 1 FROM users WHERE id = $1", &[&uid])
+            .await?
+            .is_none()
+        {
+            return Err(unknown_user());
+        }
+        grant_lifetime(&tx, "paddle", txn, d["customer_id"].as_str(), uid, now).await?;
+        Outcome::Applied(uid)
+    } else if kind.starts_with("adjustment.")
+        && ev["data"]["action"].as_str() == Some("refund")
+        && ev["data"]["status"].as_str() == Some("approved")
+    {
+        match ev["data"]["transaction_id"].as_str() {
+            Some(txn) => match refund_lifetime(&tx, "paddle", txn, now).await? {
+                Some(uid) => Outcome::Applied(uid),
+                None => Outcome::Ignored,
+            },
+            None => Outcome::Ignored,
+        }
     } else {
         Outcome::Ignored
     };
@@ -372,6 +459,37 @@ pub async fn stripe_webhook(
         return Ok(duplicate());
     }
     let out = match kind.as_str() {
+        "checkout.session.completed"
+            if ev["data"]["object"]["mode"].as_str() == Some("payment") =>
+        {
+            // One-time Lifetime purchase from the Lifetime payment link.
+            let o = &ev["data"]["object"];
+            let (Some(pi), Some(uid)) = (
+                o["payment_intent"].as_str(),
+                user_id_of(&o["client_reference_id"]),
+            ) else {
+                return finish(&app, tx, "stripe", &id, Outcome::Ignored).await;
+            };
+            if o["payment_status"].as_str() != Some("paid") {
+                return finish(&app, tx, "stripe", &id, Outcome::Ignored).await;
+            }
+            if tx
+                .query_opt("SELECT 1 FROM users WHERE id = $1", &[&uid])
+                .await?
+                .is_none()
+            {
+                return Err(unknown_user());
+            }
+            grant_lifetime(&tx, "stripe", pi, o["customer"].as_str(), uid, now).await?;
+            Outcome::Applied(uid)
+        }
+        "charge.refunded" => match ev["data"]["object"]["payment_intent"].as_str() {
+            Some(pi) => match refund_lifetime(&tx, "stripe", pi, now).await? {
+                Some(uid) => Outcome::Applied(uid),
+                None => Outcome::Ignored,
+            },
+            None => Outcome::Ignored,
+        },
         "checkout.session.completed" => {
             let o = &ev["data"]["object"];
             let (Some(sub), Some(uid)) = (
@@ -435,7 +553,7 @@ fn urlenc(s: &str) -> String {
         .collect()
 }
 
-/// A checkout URL for `plan` (`monthly` | `yearly`).
+/// A checkout URL for `plan` (`monthly` | `yearly` | `lifetime`).
 ///
 /// # Errors
 /// 400 unknown plan, 503 billing not configured.
@@ -444,15 +562,28 @@ pub async fn checkout(
     s: Session,
     Json(b): Json<Checkout>,
 ) -> ApiResult<Json<Value>> {
-    if !matches!(b.plan.as_str(), "monthly" | "yearly") {
-        return Err(ApiError::bad("unknown_plan", "plan is monthly or yearly"));
+    let stripe_link = match b.plan.as_str() {
+        "monthly" => &app.cfg.stripe_links.0,
+        "yearly" => &app.cfg.stripe_links.1,
+        "lifetime" => &app.cfg.stripe_link_lifetime,
+        _ => {
+            return Err(ApiError::bad(
+                "unknown_plan",
+                "plan is monthly, yearly or lifetime",
+            ))
+        }
+    };
+    if b.plan == "lifetime" {
+        let eff = crate::license::effective(&app.conn().await?, s.user_id, app.now()).await?;
+        if eff.status == ss_core::entitlement::LicenseStatus::Lifetime {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "already_lifetime",
+                "this account already has a Lifetime licence",
+            ));
+        }
     }
     let uid = s.user_id.to_string();
-    let stripe_link = if b.plan == "monthly" {
-        &app.cfg.stripe_links.0
-    } else {
-        &app.cfg.stripe_links.1
-    };
     let url = match (b.provider.as_deref(), &app.cfg.paddle_checkout, stripe_link) {
         (None | Some("paddle"), Some(t), _) => Some(
             t.replace("{user_id}", &uid)
@@ -490,19 +621,25 @@ pub async fn mock_checkout(
     if !app.cfg.mock_billing {
         return Err(ApiError::not_found());
     }
-    let days = match b.plan.as_str() {
-        "monthly" => 30,
-        "yearly" => 365,
-        _ => return Err(ApiError::bad("unknown_plan", "plan is monthly or yearly")),
-    };
     let now = app.now();
+    let (status, until) = match b.plan.as_str() {
+        "monthly" => ("active", now + 30 * 86_400),
+        "yearly" => ("active", now + 365 * 86_400),
+        "lifetime" => (LIFETIME_STATUS, LIFETIME_UNTIL),
+        _ => {
+            return Err(ApiError::bad(
+                "unknown_plan",
+                "plan is monthly, yearly or lifetime",
+            ))
+        }
+    };
     let id = format!("mock_{}_{}", s.user_id, hex::encode(crate::random::<6>()));
     app.conn()
         .await?
         .execute(
             "INSERT INTO subscriptions (user_id, provider, provider_subscription, status, paid_until, updated_at) \
-             VALUES ($1, 'mock', $2, 'active', $3, $4)",
-            &[&s.user_id, &id, &(now + days * 86_400), &now],
+             VALUES ($1, 'mock', $2, $3, $4, $5)",
+            &[&s.user_id, &id, &status, &until, &now],
         )
         .await?;
     app.audit(Some(s.user_id), "mock_checkout", &b.plan).await;
@@ -589,13 +726,16 @@ async fn provider_call(app: &App, sub: &crate::license::Sub, cancel: bool) -> Ap
 async fn set_renewal(app: &App, s: &Session, cancel: bool) -> ApiResult<Json<Value>> {
     let now = app.now();
     let eff = crate::license::effective(&app.conn().await?, s.user_id, now).await?;
-    let sub = eff.sub.filter(|x| x.paid_until > now).ok_or_else(|| {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            "no_subscription",
-            "there is no running subscription",
-        )
-    })?;
+    let sub = eff
+        .sub
+        .filter(|x| x.paid_until > now && x.status != LIFETIME_STATUS)
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "no_subscription",
+                "there is no running subscription",
+            )
+        })?;
     provider_call(app, &sub, cancel).await?;
     app.conn()
         .await?

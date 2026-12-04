@@ -423,7 +423,7 @@ fn trial_license_token_and_mock_purchase() {
     };
     let (tok, uid) = s.register("carol@example.com", &key('a'));
     let (_, plans) = s.call("GET", "/v1/plans", None, None);
-    assert_eq!(plans["plans"].as_array().unwrap().len(), 3);
+    assert_eq!(plans["plans"].as_array().unwrap().len(), 4);
     assert_eq!(plans["trial_days"], 30);
     let (_, pk) = s.call("GET", "/v1/license/key", None, None);
     let public: [u8; 32] = hex::decode(pk["public_key"].as_str().unwrap())
@@ -1463,4 +1463,102 @@ fn antitheft_console_commands_are_end_to_end_authenticated() {
     let list = state::client(&phone).unwrap().list_commands(dev).unwrap();
     assert_ne!(list.len(), 0);
     assert!(list.iter().all(|c| c["result"].is_null()));
+}
+
+#[test]
+fn lifetime_plan_purchase_and_refund() {
+    let Some(s) = start("lifetime", |_| {}) else {
+        return;
+    };
+    let (tok, uid) = s.register("lia@example.com", &key('a'));
+    let (_, plans) = s.call("GET", "/v1/plans", None, None);
+    let lt = plans["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "lifetime")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        (lt["one_time"].as_bool(), lt["interval"].is_null()),
+        (Some(true), true)
+    );
+
+    // Mock purchase: lifetime status, token st=lifetime, no renewal to cancel.
+    assert_eq!(
+        s.call(
+            "POST",
+            "/v1/mock/checkout",
+            Some(&tok),
+            Some(json!({"plan":"lifetime"}))
+        )
+        .0,
+        200
+    );
+    let (_, lic) = s.call("GET", "/v1/license", Some(&tok), None);
+    assert_eq!(
+        (lic["status"].as_str(), lic["tier"].as_str()),
+        (Some("lifetime"), Some("premium"))
+    );
+    let body = lic["token"]
+        .as_str()
+        .unwrap()
+        .split('.')
+        .next()
+        .unwrap()
+        .to_owned();
+    let claims: Value = serde_json::from_slice(
+        &data_encoding::BASE64URL_NOPAD
+            .decode(body.as_bytes())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claims["st"], "lifetime");
+    assert_eq!(
+        s.call("POST", "/v1/subscription/cancel", Some(&tok), None)
+            .1["error"],
+        "no_subscription",
+        "nothing renews"
+    );
+    assert_eq!(
+        s.call(
+            "POST",
+            "/v1/checkout",
+            Some(&tok),
+            Some(json!({"plan":"lifetime"}))
+        )
+        .1["error"],
+        "already_lifetime"
+    );
+
+    // Stripe one-time payment grants it; a refund revokes it.
+    let (tok2, uid2) = s.register("lou@example.com", &key('b'));
+    let paid = json!({"id":"evt_lt1","type":"checkout.session.completed","data":{"object":{
+        "mode":"payment","payment_status":"paid","payment_intent":"pi_123",
+        "client_reference_id": uid2.to_string(),"customer":"cus_9"}}});
+    assert_eq!(s.webhook("stripe", &paid, 0).0, 200);
+    assert_eq!(
+        s.call("GET", "/v1/license", Some(&tok2), None).1["status"],
+        "lifetime"
+    );
+    let refund = json!({"id":"evt_lt2","type":"charge.refunded","data":{"object":{"payment_intent":"pi_123"}}});
+    assert_eq!(s.webhook("stripe", &refund, 0).0, 200);
+    assert_eq!(
+        s.call("GET", "/v1/license", Some(&tok2), None).1["tier"],
+        "free"
+    );
+
+    // Paddle one-time transaction, then an approved refund adjustment.
+    let txn = json!({"event_id":"evt_p1","event_type":"transaction.completed","data":{
+        "id":"txn_1","subscription_id":null,"customer_id":"ctm_1",
+        "custom_data":{"user_id": uid.to_string(),"plan":"lifetime"}}});
+    assert_eq!(s.webhook("paddle", &txn, 0).0, 200);
+    let adj = json!({"event_id":"evt_p2","event_type":"adjustment.updated","data":{
+        "action":"refund","status":"approved","transaction_id":"txn_1"}});
+    assert_eq!(s.webhook("paddle", &adj, 0).0, 200);
+    // The mock lifetime row is untouched by the Paddle refund.
+    assert_eq!(
+        s.call("GET", "/v1/license", Some(&tok), None).1["status"],
+        "lifetime"
+    );
 }

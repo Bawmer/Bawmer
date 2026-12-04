@@ -273,6 +273,9 @@ impl App {
                     pill(ui, self.tr("ac.2fa_on"), p.ok);
                 }
             });
+            if info.plan == "lifetime" {
+                ui.label(self.tr("ac.lifetime_note"));
+            }
             if let Some(u) = info.until.filter(|_| info.plan != "free") {
                 let key = if info.plan == "trial" {
                     "ac.trial_until"
@@ -299,10 +302,10 @@ impl App {
                     for plan in info.plans.iter().filter(|x| x.id != "free") {
                         let label = format!(
                             "{} — {}",
-                            self.tr(if plan.id == "monthly" {
-                                "ac.monthly"
-                            } else {
-                                "ac.yearly"
+                            self.tr(match plan.id.as_str() {
+                                "monthly" => "ac.monthly",
+                                "lifetime" => "ac.lifetime",
+                                _ => "ac.yearly",
                             }),
                             price(plan.price, &plan.currency)
                         );

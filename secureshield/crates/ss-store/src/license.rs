@@ -24,6 +24,7 @@ fn encode(s: LicenseStatus) -> String {
         LicenseStatus::Free => "\"free\"".into(),
         LicenseStatus::Trial { started_at } => format!("\"trial:{started_at}\""),
         LicenseStatus::Premium { paid_until } => format!("\"premium:{paid_until}\""),
+        LicenseStatus::Lifetime => "\"lifetime\"".into(),
     }
 }
 
@@ -31,6 +32,9 @@ fn encode(s: LicenseStatus) -> String {
 pub fn decode(json: &str) -> LicenseStatus {
     let v = json.trim().trim_matches('"');
     let num = |s: &str| s.parse::<u64>().ok();
+    if v == "lifetime" {
+        return LicenseStatus::Lifetime;
+    }
     match v.split_once(':') {
         Some(("trial", t)) => num(t).map_or(LicenseStatus::Free, |started_at| {
             LicenseStatus::Trial { started_at }

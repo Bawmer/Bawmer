@@ -163,6 +163,10 @@ pub enum LicenseStatus {
         /// Paid-through date (Unix seconds).
         paid_until: u64,
     },
+    /// One-time purchase: Premium that never expires and keeps working
+    /// offline indefinitely (no periodic server check). A refund revokes it
+    /// the next time the device reaches the server.
+    Lifetime,
 }
 
 /// Locally cached license plus when the server last confirmed it.
@@ -215,6 +219,7 @@ impl License {
                 paid_until,
                 LicenseNotice::SubscriptionExpired,
             ),
+            LicenseStatus::Lifetime => return (Tier::Premium, LicenseNotice::None),
         };
         if now >= valid_until {
             return (Tier::Free, expired_notice);
@@ -286,6 +291,18 @@ pub const fn device_limit(tier: Tier) -> u8 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn lifetime_never_expires_and_needs_no_check() {
+        let l = License {
+            status: LicenseStatus::Lifetime,
+            last_verified_at: 0,
+        };
+        for now in [0, OFFLINE_GRACE_SECS * 10, u64::MAX] {
+            assert_eq!(l.evaluate(now), (Tier::Premium, LicenseNotice::None));
+        }
+    }
+
     use super::*;
 
     const DAY: u64 = 24 * 3600;

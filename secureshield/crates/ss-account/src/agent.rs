@@ -177,6 +177,7 @@ impl Agent {
                 ("trial", Some(started_at + ss_core::entitlement::TRIAL_SECS))
             }
             LicenseStatus::Premium { paid_until } => ("premium", Some(paid_until)),
+            LicenseStatus::Lifetime => ("lifetime", None),
         };
         let session = state::session(st);
         let mut info = AccountInfo {

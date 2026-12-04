@@ -6,6 +6,7 @@
 //! ss-api seed <signatures-dir>     load hashes.json and breaches.json
 //! ss-api keygen                    print a new license seed and its public key
 //! ss-api keygen <seed-file>        create the seed file once (0600); print the public key
+//! ss-api grant-lifetime <email>    give an account a Lifetime licence (owner, support, gifts)
 //! ss-api replay <paddle|stripe> <event.json> [base-url]
 //!                                  sign a fixture with the webhook secret and post it
 //! ```
@@ -13,7 +14,7 @@
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ss-api serve | migrate | seed <signatures-dir> | keygen [seed-file] | replay <paddle|stripe> <event.json> [base-url]");
+    eprintln!("usage: ss-api serve | migrate | seed <signatures-dir> | keygen [seed-file] | grant-lifetime <email> | replay <paddle|stripe> <event.json> [base-url]");
     ExitCode::from(2)
 }
 
@@ -164,6 +165,15 @@ fn main() -> ExitCode {
                 let (b, k) =
                     ss_api::reputation::seed_breaches(&app, &read("breaches.json")?).await?;
                 println!("{n} hashes, {b} breaches, {k} address keys");
+                Ok(())
+            }
+            ["grant-lifetime", email] => {
+                let app = app()?;
+                ss_api::db::migrate(&app).await.map_err(|e| e.message)?;
+                let uid = ss_api::billing::grant_lifetime_manual(&app, email)
+                    .await
+                    .map_err(|e| e.message)?;
+                println!("Lifetime licence granted to account {uid}");
                 Ok(())
             }
             _ => Err(String::new()),
