@@ -491,8 +491,10 @@ pub fn refresh_firewall(shared: &Shared) {
         },
         Err(ss_firewall::FwError::Unsupported) => ss_ipc::FirewallStatus::default(),
         Err(e) => {
+            // Degrade to "unavailable" rather than keep showing a stale,
+            // healthy-looking status (risk R-35).
             log::warn(&format!("firewall status: {e}"));
-            return;
+            ss_ipc::FirewallStatus::default()
         }
     };
     *crate::service::lock(&shared.firewall_status) = st;

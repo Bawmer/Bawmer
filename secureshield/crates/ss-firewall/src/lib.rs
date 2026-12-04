@@ -95,6 +95,10 @@ pub struct Profile {
     /// (restored exactly when stealth mode is switched off).
     #[serde(default)]
     pub allow_inbound_raw: String,
+    /// `NotifyOnListen` as configured: `True`, `False` or `NotConfigured`
+    /// (stealth mode turns it off; restored when switched off).
+    #[serde(default)]
+    pub notify_on_listen_raw: String,
 }
 
 /// Firewall state.
@@ -139,13 +143,38 @@ pub fn rule_name(program: &str, dir: Direction, action: RuleAction) -> String {
     format!("SecureShield-{d}-{a}-{}", &h[..12])
 }
 
+/// Characters PowerShell treats as a single quote: ASCII `'` and the
+/// typographic quotes U+2018..U+201B. All of them end a single-quoted
+/// literal, so each one must be doubled.
+const PS_SINGLE_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
+
+/// The other action.
+pub fn opposite_action(a: RuleAction) -> RuleAction {
+    match a {
+        RuleAction::Allow => RuleAction::Block,
+        RuleAction::Block => RuleAction::Allow,
+    }
+}
+
 /// Quote for a PowerShell single-quoted string literal.
 pub fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        if PS_SINGLE_QUOTES.contains(&c) {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
 }
 
 fn validate_program(p: &str) -> Result<()> {
-    if p.is_empty() || p.contains(['\n', '\r', '\0', '`']) {
+    if p.is_empty()
+        || p.contains(['\n', '\r', '\0', '`'])
+        || p.chars().any(|c| PS_SINGLE_QUOTES[1..].contains(&c))
+    {
         return Err(FwError::Invalid("program path".into()));
     }
     let ext_ok = std::path::Path::new(p)
@@ -253,11 +282,13 @@ pub fn parse_status(json: &str) -> Result<Status> {
             default_inbound: action_name(p, "DefaultInboundAction"),
             allow_inbound_rules: gpo(p, "AllowInboundRules") != "False",
             allow_inbound_raw: gpo(p, "AllowInboundRules"),
+            notify_on_listen_raw: gpo(p, "NotifyOnListen"),
         })
         .collect();
     let stealth = profiles
         .iter()
-        .any(|p| p.name == "Public" && !p.allow_inbound_rules && p.default_inbound == "Block");
+        // `NotConfigured` inbound means the Windows default, which is Block.
+        .any(|p| p.name == "Public" && !p.allow_inbound_rules && p.default_inbound != "Allow");
     let rules = as_list(&v["rules"])
         .iter()
         .map(|r| Rule {
@@ -308,7 +339,7 @@ pub fn parse_status(json: &str) -> Result<Status> {
 pub fn status() -> Result<Status> {
     #[cfg(windows)]
     {
-        let script = "$p = Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction,AllowInboundRules; \
+        let script = "$p = Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction,AllowInboundRules,NotifyOnListen; \
             $r = @(Get-NetFirewallRule -Group 'SecureShield' -ErrorAction SilentlyContinue | ForEach-Object { \
                  $app = ($_ | Get-NetFirewallApplicationFilter).Program; \
                  [pscustomobject]@{Name=$_.Name; Direction=$_.Direction; Action=$_.Action; Enabled=$_.Enabled; Program=$app} }); \
@@ -348,10 +379,15 @@ pub fn add_rule(program: &str, dir: Direction, action: RuleAction) -> Result<Str
                 .map(|f| f.to_string_lossy().into_owned())
                 .unwrap_or_default()
         );
+        // Block rules beat allow rules in Windows Firewall, so the rule with
+        // the opposite action for the same program and direction goes too:
+        // otherwise "allow" after "block" would silently have no effect.
+        let opposite = rule_name(program, dir, opposite_action(action));
         let script = format!(
-            "Remove-NetFirewallRule -Name {n} -ErrorAction SilentlyContinue; \
+            "Remove-NetFirewallRule -Name {n},{o} -ErrorAction SilentlyContinue; \
              New-NetFirewallRule -Name {n} -DisplayName {dn} -Group 'SecureShield' -Direction {d} -Action {a} -Program {p} -Profile Any -Enabled True | Out-Null",
             n = ps_quote(&name),
+            o = ps_quote(&opposite),
             dn = ps_quote(&display),
             p = ps_quote(program),
         );
@@ -404,12 +440,29 @@ pub fn remove_all() -> Result<()> {
     }
 }
 
+/// Public-profile settings saved before stealth mode, restored afterwards.
+/// Each value is `Allow`/`Block`/`NotConfigured` (inbound) or
+/// `True`/`False`/`NotConfigured` (the others).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StealthPrev<'a> {
+    /// `DefaultInboundAction`.
+    pub inbound: &'a str,
+    /// `AllowInboundRules`.
+    pub allow: &'a str,
+    /// `NotifyOnListen`.
+    pub notify: &'a str,
+}
+
 /// PowerShell that restores the Public profile after stealth mode. Values
 /// are normalised to the three accepted spellings, so nothing from the
 /// database reaches the command line verbatim. Without saved values the
 /// Windows defaults (`NotConfigured`) are restored.
-pub fn stealth_off_script(previous: Option<(&str, &str)>) -> String {
-    let (inb, allow) = previous.unwrap_or(("NotConfigured", "NotConfigured"));
+pub fn stealth_off_script(previous: Option<StealthPrev<'_>>) -> String {
+    let p = previous.unwrap_or(StealthPrev {
+        inbound: "NotConfigured",
+        allow: "NotConfigured",
+        notify: "NotConfigured",
+    });
     let norm = |v: &str, yes: &'static str, no: &'static str| {
         if v.eq_ignore_ascii_case(yes) {
             yes
@@ -420,19 +473,19 @@ pub fn stealth_off_script(previous: Option<(&str, &str)>) -> String {
         }
     };
     format!(
-        "Set-NetFirewallProfile -Name Public -DefaultInboundAction {} -AllowInboundRules {}",
-        norm(inb, "Allow", "Block"),
-        norm(allow, "True", "False")
+        "Set-NetFirewallProfile -Name Public -DefaultInboundAction {} -AllowInboundRules {} -NotifyOnListen {}",
+        norm(p.inbound, "Allow", "Block"),
+        norm(p.allow, "True", "False"),
+        norm(p.notify, "True", "False")
     )
 }
 
-/// Switch stealth mode on the Public profile. `previous` is the
-/// `(default_inbound, allow_inbound_rules)` to restore when switching off,
-/// each `Allow`/`Block`/`NotConfigured` and `True`/`False`/`NotConfigured`.
+/// Switch stealth mode on the Public profile. `previous` holds the settings
+/// to restore when switching off.
 ///
 /// # Errors
 /// Unsupported platform, command errors.
-pub fn set_stealth(on: bool, previous: Option<(&str, &str)>) -> Result<()> {
+pub fn set_stealth(on: bool, previous: Option<StealthPrev<'_>>) -> Result<()> {
     #[cfg(windows)]
     {
         let script = if on {
@@ -627,21 +680,34 @@ mod tests {
     #[test]
     fn stealth_off_restores_exact_tristate() {
         assert_eq!(
-            stealth_off_script(Some(("notconfigured", "NotConfigured"))),
-            "Set-NetFirewallProfile -Name Public -DefaultInboundAction NotConfigured -AllowInboundRules NotConfigured"
+            stealth_off_script(Some(StealthPrev { inbound: "notconfigured", allow: "NotConfigured", notify: "notconfigured" })),
+            "Set-NetFirewallProfile -Name Public -DefaultInboundAction NotConfigured -AllowInboundRules NotConfigured -NotifyOnListen NotConfigured"
         );
+        assert!(stealth_off_script(Some(StealthPrev {
+            inbound: "block",
+            allow: "true",
+            notify: "TRUE"
+        }))
+        .ends_with("Block -AllowInboundRules True -NotifyOnListen True"));
         assert!(
-            stealth_off_script(Some(("block", "true"))).ends_with("Block -AllowInboundRules True")
-        );
-        assert!(
-            stealth_off_script(Some(("Allow; rm x", "1")))
-                .ends_with("NotConfigured -AllowInboundRules NotConfigured"),
+            stealth_off_script(Some(StealthPrev {
+                inbound: "Allow; rm x",
+                allow: "1",
+                notify: "$(x)"
+            }))
+            .ends_with(
+                "NotConfigured -AllowInboundRules NotConfigured -NotifyOnListen NotConfigured"
+            ),
             "never verbatim"
         );
         assert!(stealth_off_script(None).contains("NotConfigured"));
         let st = parse_status(r#"{"profiles":[{"Name":"Public","Enabled":1,"DefaultInboundAction":0,"AllowInboundRules":2}],"rules":[],"categories":[]}"#).unwrap();
         assert_eq!(st.profiles[0].allow_inbound_raw, "NotConfigured");
         assert!(st.profiles[0].allow_inbound_rules && !st.stealth);
+        // Stealth with the inbound default left at NotConfigured (= Block).
+        let st = parse_status(r#"{"profiles":[{"Name":"Public","Enabled":1,"DefaultInboundAction":0,"AllowInboundRules":0,"NotifyOnListen":1}],"rules":[],"categories":[]}"#).unwrap();
+        assert!(st.stealth);
+        assert_eq!(st.profiles[0].notify_on_listen_raw, "True");
     }
 
     #[test]
@@ -669,6 +735,17 @@ mod tests {
         );
         assert!(validate_program("C:\\a.exe\n").is_err());
         assert_eq!(ps_quote("it's"), "'it''s'");
+        // PowerShell also ends a single-quoted string at typographic quotes.
+        assert_eq!(ps_quote("a\u{2019}b"), "'a\u{2019}\u{2019}b'");
+        assert!(
+            validate_program("C:\\x\u{2019}; calc; \u{2018}.exe").is_err(),
+            "typographic quotes refused"
+        );
+        assert_eq!(
+            opposite_action(RuleAction::Allow),
+            RuleAction::Block,
+            "allow replaces block"
+        );
         assert!(
             remove_rule("CoreNet-DHCP-In").is_err(),
             "foreign rules untouchable"

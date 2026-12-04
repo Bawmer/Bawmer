@@ -270,7 +270,7 @@ pub fn firewall(data_dir: &Path, cmd: FirewallCmd) -> CmdResult {
                     .iter()
                     .find(|p| p.name.eq_ignore_ascii_case("public"))
                 {
-                    let prev = serde_json::json!({"inbound": p.default_inbound, "allow": p.allow_inbound_raw});
+                    let prev = serde_json::json!({"inbound": p.default_inbound, "allow": p.allow_inbound_raw, "notify": p.notify_on_listen_raw});
                     if !s.stealth {
                         st.set_setting(STEALTH_PREV, &prev.to_string())?;
                     }
@@ -309,9 +309,18 @@ fn stealth_off(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             serde_json::Value::String(t) => t.clone(),
             _ => "NotConfigured".to_owned(),
         };
-        (inbound, allow)
+        // Saves before 0.10.2 have no `notify`: restore the Windows default.
+        let notify = v["notify"].as_str().unwrap_or("NotConfigured").to_owned();
+        (inbound, allow, notify)
     });
-    ss_firewall::set_stealth(false, saved.as_ref().map(|(i, a)| (i.as_str(), a.as_str())))?;
+    ss_firewall::set_stealth(
+        false,
+        saved.as_ref().map(|(i, a, n)| ss_firewall::StealthPrev {
+            inbound: i,
+            allow: a,
+            notify: n,
+        }),
+    )?;
     if let Ok(st) = store(data_dir) {
         let _ = st.set_setting(STEALTH_PREV, "null");
     }
