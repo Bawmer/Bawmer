@@ -4,7 +4,7 @@
 #   SS_SIGNING_KEY=/path/signing.key SIG_VERSION=5 \
 #   SS_ANDROID_KEYSTORE=/path/release.jks SS_ANDROID_KEYSTORE_PASSWORD=... ./build.sh
 #
-# 1. cross-compiles libss_mobile.so (cargo-ndk, arm64-v8a + x86_64, API 26),
+# 1. cross-compiles libss_mobile.so (cargo-ndk, arm64-v8a + armeabi-v7a + x86_64, API 26),
 # 2. signs the baseline signature bundle with the release key (same bundle as
 #    the desktop installer) and verifies it against the pinned key,
 # 3. runs unit tests + lint, assembles the minified, signed release APK.
@@ -18,7 +18,7 @@ export ANDROID_HOME ANDROID_NDK_HOME
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
 
 echo "==> native core $VERSION"
-(cd "$ROOT" && cargo ndk -t arm64-v8a -t x86_64 -P 26 -o "$PWD/apps/android/app/src/main/jniLibs" build --release --locked -p ss-mobile)
+(cd "$ROOT" && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 26 -o "$PWD/apps/android/app/src/main/jniLibs" build --release --locked -p ss-mobile)
 # cargo-ndk copies every cdylib in the graph; only ours is loaded.
 find app/src/main/jniLibs -name '*.so' ! -name 'libss_mobile.so' -delete
 
