@@ -42,3 +42,17 @@ APK="app/build/outputs/apk/release/app-release.apk"
 mkdir -p "$ROOT/dist"
 cp "$APK" "$ROOT/dist/SecureShield-$VERSION.apk"
 sha256sum "$ROOT/dist/SecureShield-$VERSION.apk"
+
+# Google Play: Android App Bundle signed with the upload key (Play App
+# Signing re-signs it with the app signing key Google holds). The upload
+# keystore is supplied from outside the repository, like the release one.
+if [[ -n "${SS_ANDROID_UPLOAD_KEYSTORE:-}" ]]; then
+  echo "==> Play bundle (upload key)"
+  SS_ANDROID_KEYSTORE="$SS_ANDROID_UPLOAD_KEYSTORE" \
+  SS_ANDROID_KEYSTORE_PASSWORD="$SS_ANDROID_UPLOAD_KEYSTORE_PASSWORD" \
+  SS_ANDROID_KEY_PASSWORD="$SS_ANDROID_UPLOAD_KEYSTORE_PASSWORD" \
+  SS_ANDROID_KEY_ALIAS="${SS_ANDROID_UPLOAD_KEY_ALIAS:-upload}" \
+    "$GRADLE" --no-daemon -q bundleRelease
+  cp app/build/outputs/bundle/release/app-release.aab "$ROOT/dist/SecureShield-$VERSION.aab"
+  sha256sum "$ROOT/dist/SecureShield-$VERSION.aab"
+fi
