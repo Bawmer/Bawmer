@@ -45,3 +45,15 @@ def fake_group(paths: list[str], utf8_dupes: bool = True, compress: bool = False
 @pytest.fixture
 def wav():
     return make_wav
+
+
+FIXTURE_XML = Path(__file__).parent / "fixtures" / "template_drumrack_fixture.xml"
+
+
+@pytest.fixture
+def template_path(tmp_path):
+    """The fixture template, gzipped like a real .adg."""
+    import gzip
+    p = tmp_path / "template_drumrack.adg"
+    p.write_bytes(gzip.compress(FIXTURE_XML.read_bytes()))
+    return p

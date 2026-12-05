@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- TEST FIXTURE ONLY. Shaped like a Live 12 Drum Rack preset (one Simpler on C1),
+     trimmed. The app never ships this: users save the real template from Live. -->
+<Ableton MajorVersion="5" MinorVersion="12.0_12049" SchemaChangeCount="7" Creator="Ableton Live 12.0.5" Revision="fixture">
+	<GroupDevicePreset>
+		<OverwriteProtectionNumber Value="3073" />
+		<Device>
+			<DrumGroupDevice Id="0">
+				<LomId Value="0" />
+				<IsExpanded Value="true" />
+				<On>
+					<LomId Value="0" />
+					<Manual Value="true" />
+					<AutomationTarget Id="8">
+						<LockEnvelope Value="0" />
+					</AutomationTarget>
+				</On>
+				<UserName Value="" />
+				<Branches>
+					<DrumBranch Id="0">
+						<LomId Value="0" />
+						<Name>
+							<EffectiveName Value="Kick" />
+							<UserName Value="" />
+							<Annotation Value="" />
+							<MemorizedFirstClipName Value="" />
+						</Name>
+						<IsSelected Value="true" />
+						<DeviceChain>
+							<MidiToAudioDeviceChain Id="0">
+								<Devices>
+									<OriginalSimpler Id="0">
+										<LomId Value="0" />
+										<On>
+											<LomId Value="0" />
+											<Manual Value="true" />
+											<AutomationTarget Id="20">
+												<LockEnvelope Value="0" />
+											</AutomationTarget>
+										</On>
+										<UserName Value="" />
+										<Player>
+											<MultiSampleMap>
+												<SampleParts>
+													<MultiSamplePart Id="0" HasImportedSlicePoints="false" NeedsAnalysisData="false">
+														<LomId Value="0" />
+														<Name Value="Kick" />
+														<Selection Value="true" />
+														<IsActive Value="true" />
+														<KeyRange>
+															<Min Value="0" />
+															<Max Value="127" />
+														</KeyRange>
+														<RootKey Value="60" />
+														<Detune Value="0" />
+														<TuneScale Value="100" />
+														<Panorama Value="0" />
+														<Volume Value="1" />
+														<SampleStart Value="0" />
+														<SampleEnd Value="22050" />
+														<SustainLoop>
+															<Start Value="0" />
+															<End Value="22050" />
+															<Mode Value="0" />
+														</SustainLoop>
+														<ReleaseLoop>
+															<Start Value="0" />
+															<End Value="22050" />
+															<Mode Value="3" />
+														</ReleaseLoop>
+														<SampleRef>
+															<FileRef>
+																<RelativePathType Value="1" />
+																<RelativePath Value="../../Samples/Kick.wav" />
+																<Path Value="C:/Users/me/Music/Samples/Kick.wav" />
+																<Type Value="1" />
+																<LivePackName Value="" />
+																<LivePackId Value="" />
+																<OriginalFileSize Value="44144" />
+																<OriginalCrc Value="48384" />
+															</FileRef>
+															<LastModDate Value="1700000000" />
+															<SourceContext />
+															<SampleUsageHint Value="0" />
+															<DefaultDuration Value="22050" />
+															<DefaultSampleRate Value="44100" />
+														</SampleRef>
+													</MultiSamplePart>
+												</SampleParts>
+											</MultiSampleMap>
+										</Player>
+										<Pitch>
+											<TransposeKey>
+												<LomId Value="0" />
+												<Manual Value="0" />
+												<AutomationTarget Id="30">
+													<LockEnvelope Value="0" />
+												</AutomationTarget>
+											</TransposeKey>
+											<TransposeFine>
+												<LomId Value="0" />
+												<Manual Value="0" />
+												<AutomationTarget Id="31">
+													<LockEnvelope Value="0" />
+												</AutomationTarget>
+											</TransposeFine>
+										</Pitch>
+										<VolumeAndPan>
+											<Volume>
+												<Manual Value="-12" />
+												<AutomationTarget Id="32">
+													<LockEnvelope Value="0" />
+												</AutomationTarget>
+											</Volume>
+										</VolumeAndPan>
+										<MacroLink>
+											<PointeeId Value="30" />
+										</MacroLink>
+									</OriginalSimpler>
+								</Devices>
+								<SignalModulations />
+							</MidiToAudioDeviceChain>
+						</DeviceChain>
+						<IsSoloed Value="false" />
+						<MixerDevice>
+							<LomId Value="0" />
+							<Speaker>
+								<LomId Value="0" />
+								<Manual Value="true" />
+								<AutomationTarget Id="40">
+									<LockEnvelope Value="0" />
+								</AutomationTarget>
+							</Speaker>
+							<Volume>
+								<LomId Value="0" />
+								<Manual Value="1" />
+								<AutomationTarget Id="41">
+									<LockEnvelope Value="0" />
+								</AutomationTarget>
+								<ModulationTarget Id="42">
+									<LockEnvelope Value="0" />
+								</ModulationTarget>
+							</Volume>
+							<Pan>
+								<LomId Value="0" />
+								<Manual Value="0" />
+								<AutomationTarget Id="43">
+									<LockEnvelope Value="0" />
+								</AutomationTarget>
+							</Pan>
+						</MixerDevice>
+						<BranchInfo>
+							<ReceivingNote Value="92" />
+							<SendingNote Value="60" />
+							<ChokeGroup Value="0" />
+						</BranchInfo>
+					</DrumBranch>
+				</Branches>
+				<MacroControls.0>
+					<LomId Value="0" />
+					<Manual Value="0" />
+					<AutomationTarget Id="50">
+						<LockEnvelope Value="0" />
+					</AutomationTarget>
+				</MacroControls.0>
+			</DrumGroupDevice>
+		</Device>
+	</GroupDevicePreset>
+</Ableton>
