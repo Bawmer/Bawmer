@@ -14,6 +14,14 @@ the `.adg`, and the preset refers to them with relative paths.
 
 ---
 
+## Install (Windows 10/11 x64)
+
+Download **`release/KitBridge-Setup-1.0.0-win-x64.exe`** and run it. It installs for your user
+(no admin prompt; "all users" is offered), adds Start-menu entries **KitBridge** and
+**KitBridge template folder**, an optional desktop icon, and an uninstaller.
+Then put your `template_drumrack.adg` (see below) in the template folder
+(`%APPDATA%\KitBridge\templates`).
+
 ## 1. Make the template in Ableton Live 12 (once)
 
 KitBridge never writes the Ableton schema itself. It clones a rack that Live saved, so you need
@@ -26,6 +34,8 @@ to make that rack once:
 3. Don't add other pads, effects or macro mappings.
 4. Save the rack as a preset (the disk icon in the rack title bar) and name it `template_drumrack`.
 5. Copy the `.adg` from your User Library (`Presets\Instruments\Drum Rack\`) to
+   - `%APPDATA%\KitBridge\templates\template_drumrack.adg` (installed app; Start menu →
+     *KitBridge template folder*), **or**
    - `kitbridge\templates\template_drumrack.adg` (source checkout or build), **and/or**
    - `templates\template_drumrack.adg` next to `KitBridge.exe`,
    - or point **Settings → Template** at it.
@@ -77,7 +87,10 @@ This makes a venv, installs the requirements, runs the tests and then runs
 build time, it's also baked into the exe. A `templates\` folder next to the exe always takes
 priority, so you can swap the template without rebuilding.
 
-CI (`.github/workflows/kitbridge.yml`) builds the same exe on Windows. Download it from the run's
+If Inno Setup 6 is installed, `build.bat` also builds the installer
+`dist\KitBridge-Setup-1.0.0-win-x64.exe` from `installer\kitbridge.iss`.
+
+CI (`.github/workflows/kitbridge.yml`) builds the same exe and installer (and test-installs it) on Windows. Download it from the run's
 **KitBridge-win-x64** artifact.
 
 The exe is unsigned. If SmartScreen blocks it, choose **More info → Run anyway**.

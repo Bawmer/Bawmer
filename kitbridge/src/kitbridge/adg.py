@@ -49,6 +49,8 @@ def find_template(configured: str = "") -> Path:
     cands: list[Path] = []
     if configured:
         cands.append(Path(configured))
+    from .settings import config_dir  # %APPDATA%\KitBridge\templates (always user-writable)
+    cands.append(config_dir() / "templates" / TEMPLATE_NAME)
     if getattr(sys, "frozen", False):
         cands.append(Path(sys.executable).parent / "templates" / TEMPLATE_NAME)
         cands.append(Path(getattr(sys, "_MEIPASS", "")) / "templates" / TEMPLATE_NAME)
@@ -60,8 +62,8 @@ def find_template(configured: str = "") -> Path:
             return c
     raise TemplateError(
         f"{TEMPLATE_NAME} not found. Save an empty Drum Rack with one Simpler on pad C1 "
-        "from Ableton Live 12 and put it in the 'templates' folder next to KitBridge.exe "
-        "(or choose it in Settings). Looked in:\n  " + "\n  ".join(str(c) for c in cands))
+        "from Ableton Live 12 and put it in %APPDATA%\\KitBridge\\templates (Start menu: "
+        "'KitBridge template folder'), next to KitBridge.exe in 'templates', or choose it in Settings. Looked in:\n  " + "\n  ".join(str(c) for c in cands))
 
 
 def _set(el: etree._Element | None, value) -> bool:

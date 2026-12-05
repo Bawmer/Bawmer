@@ -33,9 +33,27 @@ jobs:
           Copy-Item templates\HOW_TO_MAKE_THE_TEMPLATE.txt dist\templates\
           $p = Start-Process dist\KitBridge.exe -ArgumentList 'inspect','tests' -Wait -PassThru
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc /Qp installer\kitbridge.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke-test the installer (silent install + uninstall)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\KitBridge-Setup-*-win-x64.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/CURRENTUSER','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "install failed: $($p.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\KitBridge\KitBridge.exe"
+          if (-not (Test-Path $exe)) { throw "KitBridge.exe not installed at $exe" }
+          if (-not (Test-Path "$env:APPDATA\KitBridge\templates")) { throw "template folder missing" }
+          $u = Start-Process "$env:LOCALAPPDATA\Programs\KitBridge\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "uninstall failed: $($u.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
           name: KitBridge-win-x64
           path: |
             kitbridge/dist/KitBridge.exe
-            kitbridge/dist/templates/
+            kitbridge/dist/KitBridge-Setup-*-win-x64.exe
