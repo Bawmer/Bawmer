@@ -1,0 +1,11 @@
+Put template_drumrack.adg in this folder (and next to KitBridge.exe in templates\).
+
+Make it once in Ableton Live 12:
+ 1. New MIDI track. Drag an empty "Drum Rack" onto it.
+ 2. Drag any short one-shot sample (e.g. a kick) onto pad C1.
+    Live creates a Simpler on that pad. Leave Warp OFF (default for one-shots).
+ 3. Do not add more pads, effects or macro mappings.
+ 4. Click the Drum Rack title bar, then Save Preset (floppy icon), or
+    drag the rack into the browser. Name it template_drumrack.
+ 5. Find the .adg in your User Library (Presets\Instruments\Drum Rack\)
+    and copy it here as template_drumrack.adg.
