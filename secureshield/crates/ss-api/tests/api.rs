@@ -1501,7 +1501,7 @@ fn lifetime_plan_purchase_and_refund() {
     let Some(s) = start("lifetime", |_| {}) else {
         return;
     };
-    let (tok, uid) = s.register("lia@example.com", &key('a'));
+    let (tok, _uid) = s.register("lia@example.com", &key('a'));
     let (_, plans) = s.call("GET", "/v1/plans", None, None);
     let lt = plans["plans"]
         .as_array()
@@ -1564,15 +1564,37 @@ fn lifetime_plan_purchase_and_refund() {
 
     // Stripe one-time payment grants it; a refund revokes it.
     let (tok2, uid2) = s.register("lou@example.com", &key('b'));
+    // Audit D-01: a cheaper one-time payment with our client_reference_id
+    // (or the wrong currency) does not grant Lifetime.
+    for (n, amount, cur) in [(0, 499, "eur"), (1, 14_999, "usd")] {
+        let cheap = json!({"id":format!("evt_cheap{n}"),"type":"checkout.session.completed","data":{"object":{
+            "mode":"payment","payment_status":"paid","payment_intent":format!("pi_cheap{n}"),
+            "amount_total":amount,"currency":cur,
+            "client_reference_id": uid2.to_string(),"customer":"cus_9"}}});
+        assert_eq!(s.webhook("stripe", &cheap, 0).0, 200);
+        assert_eq!(
+            s.call("GET", "/v1/license", Some(&tok2), None).1["tier"],
+            "free",
+            "{amount} {cur}"
+        );
+    }
     let paid = json!({"id":"evt_lt1","type":"checkout.session.completed","data":{"object":{
         "mode":"payment","payment_status":"paid","payment_intent":"pi_123",
+        "amount_total":14_999,"currency":"eur",
         "client_reference_id": uid2.to_string(),"customer":"cus_9"}}});
     assert_eq!(s.webhook("stripe", &paid, 0).0, 200);
     assert_eq!(
         s.call("GET", "/v1/license", Some(&tok2), None).1["status"],
         "lifetime"
     );
-    let refund = json!({"id":"evt_lt2","type":"charge.refunded","data":{"object":{"payment_intent":"pi_123"}}});
+    // A partial refund keeps the licence; a full refund revokes it.
+    let partial = json!({"id":"evt_lt2p","type":"charge.refunded","data":{"object":{"payment_intent":"pi_123","refunded":false}}});
+    assert_eq!(s.webhook("stripe", &partial, 0).0, 200);
+    assert_eq!(
+        s.call("GET", "/v1/license", Some(&tok2), None).1["status"],
+        "lifetime"
+    );
+    let refund = json!({"id":"evt_lt2","type":"charge.refunded","data":{"object":{"payment_intent":"pi_123","refunded":true}}});
     assert_eq!(s.webhook("stripe", &refund, 0).0, 200);
     assert_eq!(
         s.call("GET", "/v1/license", Some(&tok2), None).1["tier"],
@@ -1580,13 +1602,34 @@ fn lifetime_plan_purchase_and_refund() {
     );
 
     // Paddle one-time transaction, then an approved refund adjustment.
+    let (tok3, uid3) = s.register("lee@example.com", &key('c'));
+    // custom_data is set in the browser: a cheap transaction claiming
+    // plan=lifetime is ignored.
+    let cheap = json!({"event_id":"evt_p0","event_type":"transaction.completed","data":{
+        "id":"txn_0","status":"completed","subscription_id":null,"customer_id":"ctm_1","currency_code":"EUR",
+        "details":{"totals":{"grand_total":"499"}},
+        "custom_data":{"user_id": uid3.to_string(),"plan":"lifetime"}}});
+    assert_eq!(s.webhook("paddle", &cheap, 0).0, 200);
+    assert_eq!(
+        s.call("GET", "/v1/license", Some(&tok3), None).1["tier"],
+        "free"
+    );
     let txn = json!({"event_id":"evt_p1","event_type":"transaction.completed","data":{
-        "id":"txn_1","subscription_id":null,"customer_id":"ctm_1",
-        "custom_data":{"user_id": uid.to_string(),"plan":"lifetime"}}});
+        "id":"txn_1","status":"completed","subscription_id":null,"customer_id":"ctm_1","currency_code":"EUR",
+        "details":{"totals":{"grand_total":"14999"}},
+        "custom_data":{"user_id": uid3.to_string(),"plan":"lifetime"}}});
     assert_eq!(s.webhook("paddle", &txn, 0).0, 200);
+    assert_eq!(
+        s.call("GET", "/v1/license", Some(&tok3), None).1["status"],
+        "lifetime"
+    );
     let adj = json!({"event_id":"evt_p2","event_type":"adjustment.updated","data":{
         "action":"refund","status":"approved","transaction_id":"txn_1"}});
     assert_eq!(s.webhook("paddle", &adj, 0).0, 200);
+    assert_eq!(
+        s.call("GET", "/v1/license", Some(&tok3), None).1["tier"],
+        "free"
+    );
     // The mock lifetime row is untouched by the Paddle refund.
     assert_eq!(
         s.call("GET", "/v1/license", Some(&tok), None).1["status"],

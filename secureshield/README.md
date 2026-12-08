@@ -3,7 +3,7 @@
 All-in-one consumer security suite: antivirus, ransomware shield, firewall, no-logs VPN,
 web/email shield, password vault, breach monitor, cleanup — one dashboard, one subscription.
 
-**Release 0.11.0** — 49 international VPN locations published through a signed gateway
+**Release 0.11.1** (security fixes, see audit below) on top of **0.11.0** — 49 international VPN locations published through a signed gateway
 directory, **China mode** (WireGuard inside TLS 1.3 on port 443 with automatic fail-over across
 Hong Kong, Taiwan, Japan, Korea, Singapore and US/Canada West, full tunnel and kill switch forced),
 a one-time **Lifetime** licence, account deletion in the app and web console, and a
@@ -225,7 +225,7 @@ Anti-theft console: `https://<domain>/console` (sign in with the account passwor
 derived in the page). Design and limits: [ADR-0017](docs/adr/0017-android.md).
 
 ## Security
-Latest audit: [`docs/security-audit-2026-12-04-phase10.md`](docs/security-audit-2026-12-04-phase10.md) — Phase 10, 6 findings fixed (C-01…C-06), 4 accepted.
+Latest audit: [`docs/security-audit-2026-12-08-0.11.md`](docs/security-audit-2026-12-08-0.11.md) — 0.11 changes, 4 findings fixed (D-01…D-04, incl. a High in Lifetime payment verification).
 Earlier: [`docs/security-audit-2026-12-01.md`](docs/security-audit-2026-12-01.md) — 16 findings fixed; Phase 2 requirements P2-1…P2-7 fixed, P2-8 open.
 Release builds: `cargo build --release -p ss-cli -p ss-service --no-default-features` (compiles out the development trust store).
 

@@ -68,6 +68,14 @@ pub struct Config {
     pub vpn_directory: Option<String>,
     /// Stripe payment link for the one-time Lifetime plan.
     pub stripe_link_lifetime: Option<String>,
+    /// Stripe payment link id (`plink_…`) a Lifetime payment must come from.
+    pub stripe_lifetime_payment_link: Option<String>,
+    /// Paddle price id (`pri_…`) a Lifetime transaction must contain.
+    pub paddle_lifetime_price: Option<String>,
+    /// Minimum Lifetime payment in minor units (default 14 999).
+    pub lifetime_price_minor: Option<i64>,
+    /// Lifetime currency, ISO 4217 (default `EUR`).
+    pub lifetime_currency: Option<String>,
     /// Allow the mock checkout (local demo, tests).
     pub mock_billing: bool,
     /// Take the client address from `X-Forwarded-For` (behind the proxy).
@@ -110,6 +118,15 @@ impl Config {
                 env("SS_API_STRIPE_LINK_YEARLY"),
             ),
             stripe_link_lifetime: env("SS_API_STRIPE_LINK_LIFETIME"),
+            stripe_lifetime_payment_link: env("SS_API_STRIPE_LIFETIME_PAYMENT_LINK"),
+            paddle_lifetime_price: env("SS_API_PADDLE_LIFETIME_PRICE"),
+            lifetime_price_minor: env("SS_API_LIFETIME_PRICE_MINOR")
+                .map(|v| {
+                    v.parse()
+                        .map_err(|_| "SS_API_LIFETIME_PRICE_MINOR must be a number")
+                })
+                .transpose()?,
+            lifetime_currency: env("SS_API_LIFETIME_CURRENCY"),
             vpn_directory: env("SS_API_VPN_DIRECTORY"),
             mock_billing: env("SS_API_MOCK_BILLING").is_some_and(|v| v == "1"),
             trust_proxy: env("SS_API_TRUST_PROXY").is_some_and(|v| v == "1"),

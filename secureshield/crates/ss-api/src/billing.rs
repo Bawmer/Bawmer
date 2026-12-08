@@ -354,6 +354,62 @@ fn parse(body: &[u8]) -> ApiResult<Value> {
     serde_json::from_slice(body).map_err(|_| ApiError::bad("bad_json", "body is not JSON"))
 }
 
+/// Lifetime price (minor units) and currency a one-time payment must reach.
+fn lifetime_price(app: &App) -> (i64, String) {
+    (
+        app.cfg
+            .lifetime_price_minor
+            .unwrap_or(crate::license::LIFETIME_PRICE_MINOR),
+        app.cfg
+            .lifetime_currency
+            .clone()
+            .unwrap_or_else(|| "EUR".into())
+            .to_ascii_uppercase(),
+    )
+}
+
+/// Audit D-01: a one-time payment grants Lifetime only if it is for the
+/// Lifetime price (and, when configured, the Lifetime price id / payment
+/// link). `custom_data` and `client_reference_id` are set in the buyer's
+/// browser and prove nothing about what was paid for.
+fn paddle_is_lifetime(app: &App, d: &Value) -> bool {
+    let (min, cur) = lifetime_price(app);
+    let total = d["details"]["totals"]["grand_total"]
+        .as_str()
+        .and_then(|t| t.parse::<i64>().ok())
+        .or_else(|| d["details"]["totals"]["grand_total"].as_i64());
+    let currency_ok = d["currency_code"]
+        .as_str()
+        .is_some_and(|c| c.eq_ignore_ascii_case(&cur));
+    let price_ok = app.cfg.paddle_lifetime_price.as_deref().is_none_or(|want| {
+        d["items"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|i| i["price"]["id"].as_str() == Some(want))
+        })
+    });
+    d["status"].as_str() == Some("completed")
+        && currency_ok
+        && total.is_some_and(|t| t >= min)
+        && price_ok
+}
+
+/// See [`paddle_is_lifetime`].
+fn stripe_is_lifetime(app: &App, o: &Value) -> bool {
+    let (min, cur) = lifetime_price(app);
+    let link_ok = app
+        .cfg
+        .stripe_lifetime_payment_link
+        .as_deref()
+        .is_none_or(|want| o["payment_link"].as_str() == Some(want));
+    o["payment_status"].as_str() == Some("paid")
+        && o["currency"]
+            .as_str()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&cur))
+        && o["amount_total"].as_i64().is_some_and(|t| t >= min)
+        && link_ok
+}
+
 /// `POST /v1/webhooks/paddle`.
 ///
 /// # Errors
@@ -401,6 +457,11 @@ pub async fn paddle_webhook(
         else {
             return finish(&app, tx, "paddle", &id, Outcome::Ignored).await;
         };
+        if !paddle_is_lifetime(&app, d) {
+            app.audit(Some(uid), "lifetime_rejected", &format!("paddle {txn}"))
+                .await;
+            return finish(&app, tx, "paddle", &id, Outcome::Ignored).await;
+        }
         if tx
             .query_opt("SELECT 1 FROM users WHERE id = $1", &[&uid])
             .await?
@@ -470,7 +531,9 @@ pub async fn stripe_webhook(
             ) else {
                 return finish(&app, tx, "stripe", &id, Outcome::Ignored).await;
             };
-            if o["payment_status"].as_str() != Some("paid") {
+            if !stripe_is_lifetime(&app, o) {
+                app.audit(Some(uid), "lifetime_rejected", &format!("stripe {pi}"))
+                    .await;
                 return finish(&app, tx, "stripe", &id, Outcome::Ignored).await;
             }
             if tx
@@ -483,13 +546,16 @@ pub async fn stripe_webhook(
             grant_lifetime(&tx, "stripe", pi, o["customer"].as_str(), uid, now).await?;
             Outcome::Applied(uid)
         }
-        "charge.refunded" => match ev["data"]["object"]["payment_intent"].as_str() {
-            Some(pi) => match refund_lifetime(&tx, "stripe", pi, now).await? {
-                Some(uid) => Outcome::Applied(uid),
+        // Only a full refund revokes Lifetime (partial refunds are goodwill).
+        "charge.refunded" if ev["data"]["object"]["refunded"].as_bool() == Some(true) => {
+            match ev["data"]["object"]["payment_intent"].as_str() {
+                Some(pi) => match refund_lifetime(&tx, "stripe", pi, now).await? {
+                    Some(uid) => Outcome::Applied(uid),
+                    None => Outcome::Ignored,
+                },
                 None => Outcome::Ignored,
-            },
-            None => Outcome::Ignored,
-        },
+            }
+        }
         "checkout.session.completed" => {
             let o = &ev["data"]["object"];
             let (Some(sub), Some(uid)) = (

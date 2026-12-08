@@ -753,16 +753,19 @@ impl Relay {
                         let Ok(tls) = Tls::new(conn, sock) else {
                             continue;
                         };
-                        let (targets, active) = (targets.clone(), active.clone());
+                        let (targets, slot) = (targets.clone(), active.clone());
                         active.fetch_add(1, Ordering::Relaxed);
                         let spawned = std::thread::Builder::new()
                             .name("stealth-conn".into())
                             .spawn(move || {
                                 let tls = Arc::new(tls);
                                 let _ = relay_conn(&tls, &targets);
-                                active.fetch_sub(1, Ordering::Relaxed);
+                                slot.fetch_sub(1, Ordering::Relaxed);
                             });
                         if spawned.is_err() {
+                            // Audit D-02: give the slot back, or failed spawns
+                            // would leak it until the relay refuses everyone.
+                            active.fetch_sub(1, Ordering::Relaxed);
                             std::thread::sleep(Duration::from_millis(200));
                         }
                     }

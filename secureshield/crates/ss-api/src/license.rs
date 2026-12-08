@@ -103,6 +103,8 @@ pub struct Claims {
 pub const LIFETIME_STATUS: &str = "lifetime";
 /// `paid_until` stored for Lifetime rows (9999-12-31).
 pub const LIFETIME_UNTIL: i64 = 253_402_300_799;
+/// Lifetime list price in minor units (EUR 149.99).
+pub const LIFETIME_PRICE_MINOR: i64 = 14_999;
 
 /// The newest relevant subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,7 +375,7 @@ pub async fn plans() -> Json<Value> {
               "vpn_monthly_bytes": null, "features": features(Tier::Premium) },
             { "id": "yearly", "price": 5999, "interval": "year", "devices": device_limit(Tier::Premium),
               "vpn_monthly_bytes": null, "features": features(Tier::Premium) },
-            { "id": "lifetime", "price": 14999, "interval": null, "one_time": true, "devices": device_limit(Tier::Premium),
+            { "id": "lifetime", "price": LIFETIME_PRICE_MINOR, "interval": null, "one_time": true, "devices": device_limit(Tier::Premium),
               "vpn_monthly_bytes": null, "features": features(Tier::Premium) },
         ],
     }))
