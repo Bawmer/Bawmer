@@ -7,6 +7,7 @@
 //! Upstream answers are relayed byte for byte after checking that their id
 //! and question match the query.
 
+use crate::dnscache::{DnsCache, Resolver};
 use crate::policy::{Action, Shield, Verdict};
 use crate::target::Target;
 use std::io::{self, Read, Write};
@@ -120,7 +121,8 @@ pub type OnEvent = Arc<dyn Fn(DnsEvent) + Send + Sync>;
 
 struct Inner {
     shield: RwLock<Arc<Shield>>,
-    upstreams: RwLock<Vec<SocketAddr>>,
+    resolver: Resolver,
+    cache: DnsCache,
     timeout: Duration,
     stop: AtomicBool,
     inflight: AtomicUsize,
@@ -153,27 +155,31 @@ impl Inner {
                 return Some(blocked_answer(query, &q));
             }
         }
-        let ups: Vec<SocketAddr> = self
-            .upstreams
-            .read()
-            .ok()?
-            .iter()
-            .copied()
-            .filter(|u| *u != self.local)
-            .collect();
-        for up in ups {
-            let r = if tcp {
-                forward_tcp(query, up, self.timeout)
-            } else {
-                forward_udp(query, up, self.timeout)
-            };
-            if let Ok(resp) = r {
-                if answers(&resp, query, &q) {
-                    return Some(resp);
-                }
-            }
+        // Allowed: answer from the cache, else ask upstream (hedged over UDP).
+        if let Some(hit) = self.cache.get(query, &q, !tcp) {
+            return Some(hit);
         }
-        Some(servfail(query, &q))
+        let resp = if tcp {
+            self.resolver
+                .upstreams()
+                .into_iter()
+                .filter(|u| *u != self.local)
+                .find_map(|up| {
+                    forward_tcp(query, up, self.timeout)
+                        .ok()
+                        .filter(|r| answers(r, query, &q))
+                })
+        } else {
+            self.resolver
+                .exchange_udp(query, &q, self.timeout, Some(self.local))
+        };
+        match resp {
+            Some(r) => {
+                self.cache.put(query, &q, &r);
+                Some(r)
+            }
+            None => Some(servfail(query, &q)),
+        }
     }
 }
 
@@ -268,7 +274,8 @@ impl DnsFilter {
         tcp.set_nonblocking(true)?;
         let inner = Arc::new(Inner {
             shield: RwLock::new(shield),
-            upstreams: RwLock::new(upstreams),
+            resolver: Resolver::new(upstreams),
+            cache: DnsCache::new(),
             timeout: Duration::from_secs(3),
             stop: AtomicBool::new(false),
             inflight: AtomicUsize::new(0),
@@ -300,9 +307,16 @@ impl DnsFilter {
 
     /// Replace the upstream resolvers (e.g. the VPN gateway while connected).
     pub fn set_upstreams(&self, ups: Vec<SocketAddr>) {
-        if let Ok(mut u) = self.inner.upstreams.write() {
-            *u = ups;
+        if self.inner.resolver.upstreams() != ups {
+            // Other resolvers may answer differently (VPN, captive portal).
+            self.inner.cache.clear();
+            self.inner.resolver.set_upstreams(ups);
         }
+    }
+
+    /// Cache (hits, misses).
+    pub fn cache_stats(&self) -> (u64, u64) {
+        self.inner.cache.stats()
     }
 
     /// Queries received so far (to check that the system really sends its
@@ -313,11 +327,7 @@ impl DnsFilter {
 
     /// Current upstream resolvers.
     pub fn upstreams(&self) -> Vec<SocketAddr> {
-        self.inner
-            .upstreams
-            .read()
-            .map(|u| u.clone())
-            .unwrap_or_default()
+        self.inner.resolver.upstreams()
     }
 
     /// Stop and wait for the listener threads.

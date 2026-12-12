@@ -289,3 +289,60 @@ fn stealth_transport_carries_wireguard_and_probes_get_a_decoy() {
     assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
     relay.stop();
 }
+
+#[test]
+fn stealth_transport_survives_sustained_load() {
+    // Regression: the relay used to read a full socket buffer of TLS records
+    // before draining plaintext; rustls then refused more ciphertext and the
+    // connection dropped under load.
+    let sink = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    sink.set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let key = [3u8; 32];
+    let cert = rcgen::generate_simple_self_signed(vec!["cdn.example".into()]).unwrap();
+    let der = cert.cert.der().clone();
+    let relay = crate::stealth::Relay::start(
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+        vec![der],
+        rustls::pki_types::PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into()),
+        vec![crate::stealth::RelayTarget {
+            public_key: key,
+            udp: sink.local_addr().unwrap(),
+        }],
+    )
+    .unwrap();
+    let ep = crate::stealth::StealthEndpoint {
+        endpoint: relay.local_addr().to_string(),
+        sni: None,
+        pin: None,
+    };
+    let c = crate::stealth::StealthClient::connect(
+        relay.local_addr(),
+        &ep,
+        &key,
+        Duration::from_secs(5),
+        |_| Ok(()),
+    )
+    .unwrap();
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let (sink, counter) = (sink.try_clone().unwrap(), counter.clone());
+        std::thread::spawn(move || {
+            let mut b = [0u8; 2048];
+            while sink.recv(&mut b).is_ok() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+    }
+    let pkt = [0x5Au8; 1400];
+    for i in 0..20_000 {
+        crate::tunnel::Transport::send(&c, &pkt).unwrap_or_else(|e| panic!("send {i}: {e}"));
+    }
+    let t0 = std::time::Instant::now();
+    while counter.load(std::sync::atomic::Ordering::Relaxed) < 19_000
+        && t0.elapsed() < Duration::from_secs(10)
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(counter.load(std::sync::atomic::Ordering::Relaxed) >= 19_000);
+}

@@ -3,7 +3,7 @@
 All-in-one consumer security suite: antivirus, ransomware shield, firewall, no-logs VPN,
 web/email shield, password vault, breach monitor, cleanup — one dashboard, one subscription.
 
-**Release 0.11.1** (security fixes, see audit below) on top of **0.11.0** — 49 international VPN locations published through a signed gateway
+**Release 0.11.2** (faster internet: DNS answer cache, parallel resolvers, China-mode stealth transport up to 16× faster — see [docs/performance.md](docs/performance.md)) and **0.11.1** (security fixes, see audit below) on top of **0.11.0** — 49 international VPN locations published through a signed gateway
 directory, **China mode** (WireGuard inside TLS 1.3 on port 443 with automatic fail-over across
 Hong Kong, Taiwan, Japan, Korea, Singapore and US/Canada West, full tunnel and kill switch forced),
 a one-time **Lifetime** licence, account deletion in the app and web console, and a

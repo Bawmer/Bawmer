@@ -299,6 +299,7 @@ impl Gateway {
     /// Socket errors.
     pub fn start(cfg: GatewayConfig, egress: Option<Arc<dyn PacketIo>>) -> io::Result<Self> {
         let sock = UdpSocket::bind(cfg.listen)?;
+        crate::tunnel::tune_udp(&sock);
         sock.set_read_timeout(Some(Duration::from_millis(100)))?;
         let local = sock.local_addr()?;
         let ctx = Arc::new(Ctx {

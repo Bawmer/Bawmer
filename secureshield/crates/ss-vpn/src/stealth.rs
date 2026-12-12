@@ -168,13 +168,41 @@ pub fn cert_sha256(der: &[u8]) -> String {
 // Framing
 // ---------------------------------------------------------------------------
 
+/// Bytes read from the socket at a time.
+const READ_CHUNK: usize = 64 * 1024;
+/// Socket buffer size asked for (the OS may cap it).
+pub(crate) const SOCK_BUF: usize = 4 * 1024 * 1024;
+
+/// Larger kernel buffers: fewer stalls on fast or long-distance links.
+fn tune_tcp(sock: &TcpStream) {
+    let s = socket2::SockRef::from(sock);
+    let _ = s.set_recv_buffer_size(SOCK_BUF);
+    let _ = s.set_send_buffer_size(SOCK_BUF);
+}
+
+thread_local! {
+    static PAD_RNG: std::cell::Cell<u64> = std::cell::Cell::new({
+        let mut b = [0u8; 8];
+        let _ = getrandom::getrandom(&mut b);
+        u64::from_le_bytes(b) | 1
+    });
+}
+
+/// Padding length for a datagram (0–96 bytes under 256 bytes). A per-thread
+/// xorshift seeded from the OS: the length only blurs packet sizes inside
+/// TLS, so it needs no system call per packet.
 fn padding_for(len: usize) -> usize {
     if len >= 256 {
         return 0;
     }
-    let mut b = [0u8; 1];
-    let _ = getrandom::getrandom(&mut b);
-    usize::from(b[0]) % 97
+    PAD_RNG.with(|r| {
+        let mut x = r.get();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        r.set(x);
+        usize::try_from(x % 97).unwrap_or(0)
+    })
 }
 
 /// Encode one datagram as a frame.
@@ -189,9 +217,8 @@ pub fn encode_frame(payload: &[u8]) -> io::Result<Vec<u8>> {
     f.extend_from_slice(&len.to_be_bytes());
     f.extend_from_slice(&u16::try_from(pad).unwrap_or(0).to_be_bytes());
     f.extend_from_slice(payload);
-    let mut p = vec![0u8; pad];
-    let _ = getrandom::getrandom(&mut p);
-    f.extend_from_slice(&p);
+    // Padding content is encrypted by TLS; zeros are as good as random.
+    f.resize(4 + payload.len() + pad, 0);
     Ok(f)
 }
 
@@ -221,6 +248,8 @@ struct Tls<C> {
     read_sock: TcpStream,
     write_sock: Mutex<TcpStream>,
     plain: Mutex<(Vec<u8>, VecDeque<Vec<u8>>)>,
+    /// Socket read buffer, reused (only the reading thread uses it).
+    rbuf: Mutex<Vec<u8>>,
     closed: AtomicBool,
 }
 
@@ -277,11 +306,13 @@ where
     fn new(conn: C, sock: TcpStream) -> io::Result<Self> {
         sock.set_nodelay(true)?;
         sock.set_read_timeout(Some(Duration::from_millis(100)))?;
+        tune_tcp(&sock);
         Ok(Self {
             conn: Mutex::new(conn),
             read_sock: sock.try_clone()?,
             write_sock: Mutex::new(sock),
             plain: Mutex::new((Vec::new(), VecDeque::new())),
+            rbuf: Mutex::new(vec![0u8; READ_CHUNK]),
             closed: AtomicBool::new(false),
         })
     }
@@ -307,7 +338,7 @@ where
     /// Read from the socket once (up to the socket timeout) and move any
     /// decrypted bytes into the plaintext buffer.
     fn pump(&self) -> io::Result<()> {
-        let mut buf = vec![0u8; 32 * 1024];
+        let mut buf = lock(&self.rbuf);
         let n = match (&self.read_sock).read(&mut buf) {
             Ok(0) => {
                 self.closed.store(true, Ordering::Relaxed);
@@ -317,22 +348,24 @@ where
             Err(e) => return Err(e),
         };
         let mut c = lock(&self.conn);
+        let mut p = lock(&self.plain);
         let mut rd = &buf[..n];
         while !rd.is_empty() {
-            c.c_read_tls(&mut rd)?;
-            if let Err(e) = c.c_process() {
+            let r = c
+                .c_read_tls(&mut rd)
+                .and_then(|_| c.c_process())
+                // Drain after every batch: rustls refuses more ciphertext
+                // once its plaintext buffer is full, which used to drop the
+                // connection under sustained load.
+                .and_then(|()| c.c_plaintext(&mut p.0));
+            if let Err(e) = r {
                 self.closed.store(true, Ordering::Relaxed);
                 let _ = self.flush(&mut c);
                 return Err(e);
             }
         }
-        let mut p = lock(&self.plain);
-        let r = c.c_plaintext(&mut p.0);
+        drop(p);
         self.flush(&mut c)?;
-        if let Err(e) = r {
-            self.closed.store(true, Ordering::Relaxed);
-            return Err(e);
-        }
         Ok(())
     }
 
@@ -638,6 +671,7 @@ fn relay_conn(tls: &Arc<Tls<ServerConnection>>, targets: &[RelayTarget]) -> io::
         "[::]:0".parse().expect("literal")
     };
     let udp = Arc::new(UdpSocket::bind(bind)?);
+    crate::tunnel::tune_udp(&udp);
     udp.connect(t.udp)?;
     udp.set_read_timeout(Some(Duration::from_millis(200)))?;
     let last = Arc::new(Mutex::new(Instant::now()));

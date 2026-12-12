@@ -8,6 +8,7 @@
 //! - [`mail`]: e-mail analysis (attachments, links, sender spoofing).
 
 pub mod dns;
+pub mod dnscache;
 pub mod heuristics;
 pub mod mail;
 pub mod policy;

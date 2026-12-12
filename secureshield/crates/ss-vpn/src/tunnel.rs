@@ -63,6 +63,14 @@ impl Transport for UdpSocket {
     }
 }
 
+/// Larger kernel buffers so bursts (a page load, a download ramping up) are
+/// not dropped before the data plane reads them; best effort, the OS caps it.
+pub(crate) fn tune_udp(s: &UdpSocket) {
+    let r = socket2::SockRef::from(s);
+    let _ = r.set_recv_buffer_size(crate::stealth::SOCK_BUF);
+    let _ = r.set_send_buffer_size(crate::stealth::SOCK_BUF);
+}
+
 fn raw_udp(s: &UdpSocket) -> RawSock {
     #[cfg(unix)]
     {
@@ -245,6 +253,7 @@ impl Client {
             (Arc::new(c), bind)
         } else {
             let sock = UdpSocket::bind(bind)?;
+            tune_udp(&sock);
             prepare(raw_udp(&sock))?;
             sock.connect(cfg.endpoint)?;
             sock.set_read_timeout(Some(Duration::from_millis(100)))?;

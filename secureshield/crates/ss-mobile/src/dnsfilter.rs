@@ -9,10 +9,11 @@
 use crate::packet::{build_udp, parse_udp};
 use serde::Serialize;
 use ss_web::dns::{answers, blocked_answer, parse_query, servfail, Question};
+use ss_web::dnscache::{DnsCache, Resolver};
 use ss_web::target::Target;
 use ss_web::{Action, Shield};
 use std::collections::VecDeque;
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -164,40 +165,55 @@ impl Filter {
     }
 }
 
-/// Forwards queries to upstream resolvers on worker threads (DNS-only mode).
+/// Forwards queries to upstream resolvers on worker threads (DNS-only mode),
+/// with an answer cache and hedged upstreams ([`ss_web::dnscache`]).
 pub struct Forwarder {
-    upstreams: Vec<SocketAddr>,
+    resolver: Arc<Resolver>,
+    cache: Arc<DnsCache>,
     timeout: Duration,
     inflight: Arc<AtomicUsize>,
 }
 
 impl Forwarder {
-    /// Forwarder to `upstreams` (tried in order).
+    /// Forwarder to `upstreams` (fastest first, others as backup).
     pub fn new(upstreams: Vec<SocketAddr>, timeout: Duration) -> Self {
         Self {
-            upstreams,
+            resolver: Arc::new(Resolver::new(upstreams)),
+            cache: Arc::new(DnsCache::new()),
             timeout,
             inflight: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    /// Resolve `q` in the background and hand the answer packet to `out`.
-    /// Drops the query (the client retries) when too many are in flight.
+    /// Cache (hits, misses).
+    pub fn cache_stats(&self) -> (u64, u64) {
+        self.cache.stats()
+    }
+
+    /// Resolve `q` and hand the answer packet to `out`: at once from the
+    /// cache, else in the background. Drops the query (the client retries)
+    /// when too many are in flight.
     pub fn forward(&self, q: Query, out: impl FnOnce(Vec<u8>) + Send + 'static) {
+        if let Some(hit) = self.cache.get(&q.message, &q.question, true) {
+            if let Some(p) = Filter::reply(&q, Some(&hit)) {
+                out(p);
+            }
+            return;
+        }
         if self.inflight.fetch_add(1, Ordering::SeqCst) >= MAX_INFLIGHT {
             self.inflight.fetch_sub(1, Ordering::SeqCst);
             return;
         }
-        let ups = self.upstreams.clone();
+        let (resolver, cache) = (self.resolver.clone(), self.cache.clone());
         let timeout = self.timeout;
         let inflight = self.inflight.clone();
         let spawned = std::thread::Builder::new()
             .name("dns-fwd".into())
             .spawn(move || {
-                let resp = ups.iter().find_map(|up| {
-                    let r = udp_exchange(&q.message, *up, timeout).ok()?;
-                    answers(&r, &q.message, &q.question).then_some(r)
-                });
+                let resp = resolver.exchange_udp(&q.message, &q.question, timeout, None);
+                if let Some(r) = &resp {
+                    cache.put(&q.message, &q.question, r);
+                }
                 if let Some(p) = Filter::reply(&q, resp.as_deref()) {
                     out(p);
                 }
@@ -209,22 +225,6 @@ impl Forwarder {
     }
 }
 
-fn udp_exchange(msg: &[u8], up: SocketAddr, timeout: Duration) -> std::io::Result<Vec<u8>> {
-    let bind: SocketAddr = if up.is_ipv4() {
-        ([0, 0, 0, 0], 0).into()
-    } else {
-        ([0u16; 8], 0).into()
-    };
-    let s = UdpSocket::bind(bind)?;
-    s.connect(up)?;
-    s.set_read_timeout(Some(timeout))?;
-    s.send(msg)?;
-    let mut buf = vec![0u8; 4096];
-    let n = s.recv(&mut buf)?;
-    buf.truncate(n);
-    Ok(buf)
-}
-
 #[cfg(test)]
 #[allow(clippy::many_single_char_names)]
 mod tests {
@@ -232,6 +232,7 @@ mod tests {
     use ss_sigdb::{WebCategory, WebDomain, WebLists};
     use ss_web::dns::{answer_ips, build_query};
     use ss_web::WebSettings;
+    use std::net::UdpSocket;
 
     pub(crate) fn shield() -> Arc<Shield> {
         let lists = WebLists {
