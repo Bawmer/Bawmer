@@ -164,3 +164,6 @@ target_link_libraries(hf_export_presets PRIVATE hf_dsp)
 # singing-voice synthesizer + demo renderer (makes test/demo material, no recorded audio)
 add_executable(hf_make_demos tools/MakeDemos.cpp)
 target_link_libraries(hf_make_demos PRIVATE hf_dsp)
+# arrange a real vocal recording into finished harmony stacks
+add_executable(hf_arrange_vocal tools/ArrangeVocal.cpp)
+target_link_libraries(hf_arrange_vocal PRIVATE hf_dsp)
