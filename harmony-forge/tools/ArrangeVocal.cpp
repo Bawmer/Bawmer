@@ -123,6 +123,9 @@ struct Stereo
     std::vector<float> l, r;
 };
 
+int detectedRoot = -1, detectedScale = 0;
+float detectedConfidence = 0.0f;
+
 Stereo render (const std::vector<float>& mono, double sr, const Arrangement& arr, int quality, int key,
                int scale)
 {
@@ -182,6 +185,9 @@ Stereo render (const std::vector<float>& mono, double sr, const Arrangement& arr
     }
     out.l.erase (out.l.begin (), out.l.begin () + lat);
     out.r.erase (out.r.begin (), out.r.begin () + lat);
+    detectedRoot = e->effectiveRootNow ();
+    detectedScale = e->effectiveScaleNow ();
+    detectedConfidence = e->keyDetector ().current ().confidence;
     return out;
 }
 
@@ -283,6 +289,11 @@ int main (int argc, char** argv)
             return 1;
         }
         std::printf ("  wrote %s  (%s)\n", path, arr.describes);
+        if (made == 0 && key < 0)
+            std::printf ("  plug-in detected key: %s %s (confidence %.0f%%)\n",
+                         hf::noteNames ()[size_t (std::clamp (detectedRoot, 0, 11))].c_str (),
+                         hf::scaleNames ()[size_t (std::clamp (detectedScale, 0, 6))].c_str (),
+                         double (detectedConfidence) * 100.0);
         ++made;
     }
     if (made == 0)
