@@ -107,7 +107,8 @@ harmony-forge/
 ├── src/plugin/     Processor, Controller, Factory, StateIO (binary state), Ids, Version
 ├── src/gui/        Editor (layout, presets, A/B, undo, resize), Widgets (custom-drawn controls)
 ├── tests/          DspTests.cpp (93 tests), PluginTests.cpp (VST3-level), TestSignals.h
-├── tools/          hf_bench (CPU), hf_render (offline WAV render), hf_export_presets, hf_ui_snapshot
+├── tools/          hf_bench (CPU), hf_render (offline WAV render), hf_export_presets, hf_ui_snapshot,
+│                   hf_make_demos + VoiceSynth.h (singing synthesizer for test/demo material)
 ├── presets/        factory bank as .hfp files
 ├── installer/      Inno Setup script
 ├── resources/      Windows version resource
@@ -185,6 +186,11 @@ and through the preset menu. User presets are text `.hfp` files in
 `%APPDATA%\HarmonyForge\Presets`. HarmonyForge writes files only to that folder. The preset menu
 can save, load, delete, import and export them. You can also drag an `.hfp` file onto the editor.
 Host presets (`.vstpreset`) and project recall use the plug-in's state chunk.
+
+## Demo audio
+`hf_make_demos` renders a demo set — solo leads, two HarmonyForge arrangements, a four-singer
+quartet and a voice-type comparison — from a singing synthesizer written for this project
+(`tools/VoiceSynth.h`). No recorded audio is bundled. See [docs/DEMOS.md](docs/DEMOS.md).
 
 ## Using it
 See [docs/USER_GUIDE.md](docs/USER_GUIDE.md). It has quick recipes for a thirds stack, octave
