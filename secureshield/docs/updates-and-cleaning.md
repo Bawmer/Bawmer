@@ -1,23 +1,30 @@
-# Automatic virus-definition updates and system cleaning (0.12.0, updated in 0.12.1)
+# Automatic virus-definition updates and system cleaning (0.12.0, updated in 0.12.2)
 
 ## Virus definitions are always kept up to date
 
 | | Windows / Linux | Android |
 |---|---|---|
-| Source | `update.source` if set, else the build's `SS_UPDATE_SOURCE`, else the account server's mirror `https://<server>/v1/definitions` | same |
+| Source | `update.source` if set, else the build's `SS_UPDATE_SOURCE`, else the free public server **https://bawmer.github.io/secureshield-definitions** | same |
 | How often | every hour (`ssctl update --set-interval 1-24`), first check 30 s after start | every hour (WorkManager, needs a network) and at app start |
 | After a failure | retried after 5, 10, 20, 40 min, then hourly | retried from 5 min with exponential backoff |
 | Manual | Dashboard → *Check for updates*, `ssctl update` | Home → *Update now* |
 | Safety | manifest, bundles and deltas are verified against the pinned release key; nothing changes on any error | same (native core) |
 
-**Server side.** Publish with `ssctl sigdb publish` into `SS_SIG_DIR`. Caddy
+**Free update server (default since 0.12.2).** The public GitHub repository
+`Bawmer/secureshield-definitions` holds the definitions source (`signatures/`).
+Its workflow runs every day and on every change: it builds a new bundle, signs
+it with the release key (Actions secret `SS_SIGNING_KEY`), publishes it with a
+14-day manifest and serves it on GitHub Pages for free. To add definitions, edit
+`signatures/` there. If the job stops, clients keep their definitions and show
+them as out of date after 14 days.
+
+**Own server (optional).** Publish with `ssctl sigdb publish` into `SS_SIG_DIR`. Caddy
 serves the same signed repository at `/sig/` and `/v1/definitions/` (manifest
 `no-cache`, bundles immutable); `ss-api` serves it too when run without Caddy
 (`SS_API_DEFINITIONS_DIR`). No account is needed to download definitions.
 
-**Builds.** Set `SS_ACCOUNT_SERVER=https://<your-domain>` (or
-`SS_UPDATE_SOURCE=…`) when building the installer and the APK so that fresh
-installs update with no setup at all.
+Point clients at it with `ssctl update --set-source https://<server>/v1/definitions`
+or build with `SS_UPDATE_SOURCE=…`.
 
 ## System cleaning
 

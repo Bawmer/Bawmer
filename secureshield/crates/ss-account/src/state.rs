@@ -505,8 +505,15 @@ pub fn install_id(store: &Store, month: &str) -> Result<String> {
     Ok(id)
 }
 
-/// Update location baked in at build time (`SS_UPDATE_SOURCE`), if any.
-pub const DEFAULT_UPDATE_SOURCE: Option<&str> = option_env!("SS_UPDATE_SOURCE");
+/// The free public update server: signed definitions published daily by the
+/// `secureshield-definitions` repository's workflow on GitHub Pages.
+pub const PUBLIC_UPDATE_SOURCE: &str = "https://bawmer.github.io/secureshield-definitions";
+
+/// Update location: `SS_UPDATE_SOURCE` at build time, else the public server.
+pub const DEFAULT_UPDATE_SOURCE: Option<&str> = match option_env!("SS_UPDATE_SOURCE") {
+    Some(s) => Some(s),
+    None => Some(PUBLIC_UPDATE_SOURCE),
+};
 
 /// Where virus definitions come from, so that updates run without any
 /// setup: the configured `update.source`, else the build's default, else

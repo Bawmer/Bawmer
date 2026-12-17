@@ -1,6 +1,6 @@
 # SecureShield Privacy Policy
 
-**Effective date:** 4 December 2026 · **Applies to:** SecureShield for Windows, Linux and
+**Effective date:** 17 December 2026 · **Applies to:** SecureShield for Windows, Linux and
 Android, the browser extensions, the SecureShield VPN and the SecureShield account service.
 
 > **Before publishing:** replace every `[…]` placeholder below with your own details. This text
@@ -95,8 +95,10 @@ URLs or account data are stored. *Legal basis:* consent (Art. 6(1)(a)), which yo
 time in Settings. *Kept:* 90 days.
 
 ### 4.10 Updates
-The apps download signed signature and web-filter updates from our servers. Our web server does not
-keep access logs of these downloads.
+The apps download signed signature and web-filter updates once an hour from GitHub Pages
+(`bawmer.github.io`, operated by GitHub, Inc.). Only your IP address and standard request data reach
+GitHub; no account data, file or scan result is sent. GitHub may log these requests under its own
+privacy statement. If you set your own update server, the apps download from it instead.
 
 ### 4.11 File samples
 A file is uploaded for analysis **only** if you explicitly choose to submit that file.
@@ -120,6 +122,7 @@ If you e-mail us, we use your message and address to answer you and delete them 
 ## 6. Who receives data
 
 * **Hosting providers** that run our servers and VPN gateways, as processors under contract.
+* **GitHub** hosts the virus-definition updates (sees the IP address of each download, see 4.10).
 * **Paddle / Stripe** for payments (independent controllers for payment data).
 * Authorities only where we are legally required, and only data we actually hold (see above).
 
