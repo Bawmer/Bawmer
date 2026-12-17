@@ -6,3 +6,4 @@ dev-keys/
 *.ssdb
 dist/
 extension/node_modules/
+apps/android/.kotlin/
