@@ -200,6 +200,95 @@ impl Core {
         self.install_bundle(bytes).map(Some)
     }
 
+    /// Fetch and install new virus definitions from the definition source
+    /// (the account server's signed mirror unless another is configured).
+    /// Every file is verified against the pinned release keys; the active
+    /// bundle is unchanged on any error. Runs hourly from the app's worker.
+    ///
+    /// # Errors
+    /// No source, network, verification or installation errors (also saved
+    /// as `update.last_error`).
+    pub fn update_definitions(&self) -> Result<Value> {
+        let (source, last_seen) = {
+            let a = lock(&self.agent);
+            let last = a
+                .store
+                .get_setting("update.manifest_version")
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u64>().ok());
+            (ss_account::state::definitions_source(&a.store), last)
+        };
+        let Some(source) = source else {
+            return Err(CoreError::Invalid(
+                "no definition source: sign in or set the account server".into(),
+            ));
+        };
+        let now = ss_store::now();
+        self.with_store(|s| s.set_setting("update.last_check", &now.to_string()))?;
+        // The network fetch runs without holding the agent lock.
+        let res = ss_update::update(
+            ss_update::source_from(&source).as_ref(),
+            &self.sigs,
+            last_seen,
+            u64::try_from(now).unwrap_or(0),
+            Engine::validate,
+        );
+        match res {
+            Ok((outcome, manifest)) => {
+                self.with_store(|s| -> Result<()> {
+                    s.set_setting("update.manifest_version", &manifest.to_string())?;
+                    s.set_setting("update.last_success", &now.to_string())?;
+                    s.set_setting("update.last_error", "null")?;
+                    Ok(())
+                })?;
+                Ok(match outcome {
+                    ss_update::Outcome::Installed {
+                        to,
+                        via_delta,
+                        downloaded,
+                        ..
+                    } => {
+                        let b = self.sigs.load_current()?;
+                        self.activate(&b)?;
+                        json!({ "installed": true, "version": to, "delta": via_delta, "bytes": downloaded })
+                    }
+                    ss_update::Outcome::UpToDate { version } => {
+                        json!({ "installed": false, "version": version })
+                    }
+                })
+            }
+            Err(e) => {
+                let msg = serde_json::to_string(&e.to_string()).unwrap_or_default();
+                let _ = self.with_store(|s| s.set_setting("update.last_error", &msg));
+                Err(CoreError::Invalid(format!("definition update failed: {e}")))
+            }
+        }
+    }
+
+    /// When definitions were last checked successfully, and the last error.
+    fn update_info(&self) -> Value {
+        self.with_store(|s| {
+            let num = |k: &str| {
+                s.get_setting(k)
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.parse::<i64>().ok())
+            };
+            let err = s
+                .get_setting("update.last_error")
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::from_str::<Option<String>>(&v).ok().flatten());
+            json!({
+                "last_check": num("update.last_check"),
+                "last_success": num("update.last_success"),
+                "last_error": err,
+                "published_at": self.sigs.load_current().ok().map(|b| b.published_at),
+            })
+        })
+    }
+
     fn engine(&self) -> Result<Arc<Engine>> {
         self.engine
             .read()
@@ -221,6 +310,7 @@ impl Core {
             "web": self.web_settings(),
             "tier": info.tier,
             "signed_in": info.signed_in,
+            "updates": self.update_info(),
         })
     }
 
@@ -445,5 +535,76 @@ impl Core {
         a.store
             .set_setting(ss_vpn::settings::SETTINGS_KEY, &s.to_json())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle(key: &ed25519_dalek::SigningKey, version: u64, now: u64) -> Vec<u8> {
+        let body = ss_sigdb::BundleBody {
+            yara_rules: format!(
+                "rule r{version} {{ strings: $a = \"marker-{version}\" condition: $a }}"
+            ),
+            hashes: Vec::new(),
+            web: ss_sigdb::WebLists::default(),
+            breaches: ss_sigdb::BreachData::default(),
+        };
+        ss_sigdb::encode(&body, version, now, key).unwrap()
+    }
+
+    fn set_source(c: &Core, s: &str) {
+        c.with_store(|st| st.set_setting("update.source", &serde_json::to_string(s).unwrap()))
+            .unwrap();
+    }
+
+    #[test]
+    fn untrusted_definitions_are_refused_and_reported() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Core::open(&d.path().join("core"), &[], Kdf::insecure_for_tests()).unwrap();
+        if ss_account::state::definitions_source(&c.store().unwrap()).is_none() {
+            assert!(c
+                .update_definitions()
+                .unwrap_err()
+                .to_string()
+                .contains("no definition source"));
+        }
+        // A repository signed by a key that is not pinned.
+        let key = ss_sigdb::generate_key().unwrap();
+        let now = u64::try_from(ss_store::now()).unwrap();
+        let repo = d.path().join("repo");
+        ss_update::publish(&repo, &bundle(&key, 5, now), &key, now, 86_400, 1).unwrap();
+        set_source(&c, repo.to_str().unwrap());
+        assert!(c.update_definitions().is_err());
+        let st = c.status();
+        assert!(st["signatures"].is_null(), "nothing installed");
+        assert!(st["updates"]["last_error"].as_str().is_some());
+        assert!(st["updates"]["last_check"].as_i64().is_some());
+        assert!(st["updates"]["last_success"].is_null());
+    }
+
+    #[cfg(feature = "dev-trust-store")]
+    #[test]
+    fn definitions_update_from_the_mirror_and_activate() {
+        let d = tempfile::tempdir().unwrap();
+        let key = ss_sigdb::generate_key().unwrap();
+        let pk = hex::encode(key.verifying_key().as_bytes());
+        let c = Core::open(&d.path().join("core"), &[pk], Kdf::insecure_for_tests()).unwrap();
+        let now = u64::try_from(ss_store::now()).unwrap();
+        let repo = d.path().join("repo");
+        ss_update::publish(&repo, &bundle(&key, 1, now), &key, now, 86_400, 1).unwrap();
+        set_source(&c, repo.to_str().unwrap());
+        assert_eq!(c.update_definitions().unwrap()["version"], 1);
+        assert_eq!(c.status()["signatures"], 1);
+        assert_eq!(c.update_definitions().unwrap()["installed"], false);
+        ss_update::publish(&repo, &bundle(&key, 2, now), &key, now, 86_400, 1).unwrap();
+        let r = c.update_definitions().unwrap();
+        assert_eq!(
+            (r["installed"].clone(), r["version"].clone()),
+            (json!(true), json!(2))
+        );
+        assert_eq!(c.status()["signatures"], 2, "the new rules are active");
+        assert!(c.status()["updates"]["last_success"].as_i64().is_some());
     }
 }

@@ -13,6 +13,7 @@ mod breach;
 mod log;
 mod protect;
 mod service;
+mod sysclean;
 mod vpn;
 mod web;
 

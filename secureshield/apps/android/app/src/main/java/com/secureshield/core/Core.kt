@@ -76,6 +76,7 @@ object Core {
         call("cloudLookup", JSONObject().put("hashes", JSONArray(hashes)))
     fun account(action: JSONObject) = call("account", action)
     fun tick() = call("tick")
+    fun updateDefinitions() = call("updateDefinitions")
     fun setWebSettings(patch: JSONObject) = call("setWebSettings", patch)
     fun vpnGateways() = call("vpnGateways")
     fun vpnChinaMode() = call("vpnChinaMode")

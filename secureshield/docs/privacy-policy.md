@@ -109,6 +109,7 @@ If you e-mail us, we use your message and address to answer you and delete them 
 | Permission | Used for |
 |---|---|
 | Query all packages | scanning installed apps for malware and risky permissions (on device) |
+| All files access (optional, Android 11+) / storage (Android 8–10) | phone cleaning: finding leftover installers, unfinished downloads, temp files and thumbnail caches. Only file names, sizes and dates are read, on the device; nothing is uploaded |
 | VPN service | the local web shield (DNS filter) and the SecureShield VPN |
 | Notification access | checking links in SMS/chat notifications for phishing (on device) |
 | Call screening, Contacts | blocking spam calls; contacts are never blocked and never uploaded |

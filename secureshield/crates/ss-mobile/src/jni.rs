@@ -112,6 +112,7 @@ pub fn call(name: &str, args: &Value) -> Out {
             Ok(c.account(a))
         }
         "tick" => Ok(c.tick().unwrap_or(Value::Null)),
+        "updateDefinitions" => c.update_definitions().map_err(ce),
         "setServer" => {
             let keys: Vec<String> =
                 serde_json::from_value(args.get("license_keys").cloned().unwrap_or(json!([])))

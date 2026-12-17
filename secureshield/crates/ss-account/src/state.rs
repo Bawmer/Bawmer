@@ -504,3 +504,20 @@ pub fn install_id(store: &Store, month: &str) -> Result<String> {
     set_json(store, INSTALL_ID, &(month, &id))?;
     Ok(id)
 }
+
+/// Update location baked in at build time (`SS_UPDATE_SOURCE`), if any.
+pub const DEFAULT_UPDATE_SOURCE: Option<&str> = option_env!("SS_UPDATE_SOURCE");
+
+/// Where virus definitions come from, so that updates run without any
+/// setup: the configured `update.source`, else the build's default, else
+/// the account server's mirror (`/v1/definitions`).
+pub fn definitions_source(store: &Store) -> Option<String> {
+    store
+        .get_setting("update.source")
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str::<Option<String>>(&v).ok().flatten())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| DEFAULT_UPDATE_SOURCE.map(str::to_owned))
+        .or_else(|| server(store).map(|s| format!("{}/v1/definitions", s.trim_end_matches('/'))))
+}

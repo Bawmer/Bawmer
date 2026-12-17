@@ -85,6 +85,16 @@ impl Rule {
         }
     }
 
+    pub(crate) fn matches_entry(
+        &self,
+        path: &Path,
+        m: &std::fs::Metadata,
+        now: i64,
+        depth: usize,
+    ) -> bool {
+        self.matches(path, m, now, depth)
+    }
+
     fn matches(&self, path: &Path, m: &std::fs::Metadata, now: i64, depth: usize) -> bool {
         if self.top_level_only && depth != 1 {
             return false;

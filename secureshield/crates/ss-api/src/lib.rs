@@ -25,6 +25,7 @@ pub mod auth;
 pub mod billing;
 pub mod console;
 pub mod db;
+pub mod definitions;
 pub mod license;
 pub mod ratelimit;
 pub mod reputation;
@@ -66,6 +67,9 @@ pub struct Config {
     /// JSON file with the VPN gateway list served (signed) at
     /// `/v1/vpn/directory`.
     pub vpn_directory: Option<String>,
+    /// Folder with the signed virus-definition repository (`ssctl sigdb
+    /// publish`), mirrored at `/v1/definitions/…` for automatic updates.
+    pub definitions_dir: Option<String>,
     /// Stripe payment link for the one-time Lifetime plan.
     pub stripe_link_lifetime: Option<String>,
     /// Stripe payment link id (`plink_…`) a Lifetime payment must come from.
@@ -128,6 +132,7 @@ impl Config {
                 .transpose()?,
             lifetime_currency: env("SS_API_LIFETIME_CURRENCY"),
             vpn_directory: env("SS_API_VPN_DIRECTORY"),
+            definitions_dir: env("SS_API_DEFINITIONS_DIR"),
             mock_billing: env("SS_API_MOCK_BILLING").is_some_and(|v| v == "1"),
             trust_proxy: env("SS_API_TRUST_PROXY").is_some_and(|v| v == "1"),
         })
@@ -335,6 +340,7 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/console/{file}", get(console::asset))
         .route("/v1/license", get(license::get_license))
         .route("/v1/vpn/directory", get(license::vpn_directory))
+        .route("/v1/definitions/{*path}", get(definitions::file))
         .route("/v1/license/key", get(license::public_key))
         .route("/v1/trial", post(license::start_trial))
         .route("/v1/plans", get(license::plans))

@@ -130,6 +130,51 @@ pub enum Request {
         /// What to do.
         action: AccountAction,
     },
+    /// System cleaning: last scan, last run and whether it is busy. Starts a
+    /// new scan in the background when the last one is older than 2 minutes.
+    SystemCleanStatus,
+    /// Clean system junk in the background (`categories` empty: all).
+    SystemClean {
+        /// Category keys (`system_temp`, `update_cache`, `system_dumps`,
+        /// `old_logs`, `delivery_optimization`).
+        #[serde(default)]
+        categories: Vec<String>,
+    },
+    /// Automatic system cleaning every `days` days (0: off, at most 90).
+    SystemCleanAuto {
+        /// Interval in days.
+        days: u32,
+    },
+}
+
+/// One system-junk category.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemJunkItem {
+    /// Category key.
+    pub category: String,
+    /// Files found.
+    pub files: u64,
+    /// Their size in bytes.
+    pub bytes: u64,
+}
+
+/// System cleaning state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemCleanInfo {
+    /// Last scan per category.
+    pub categories: Vec<SystemJunkItem>,
+    /// When it was scanned (Unix seconds).
+    pub scanned_at: Option<i64>,
+    /// A scan or clean is running.
+    pub busy: bool,
+    /// Last clean (manual or automatic).
+    pub last_run: Option<i64>,
+    /// Bytes freed by the last clean.
+    pub last_freed: u64,
+    /// Files deleted by the last clean.
+    pub last_deleted: u64,
+    /// Automatic cleaning interval in days (0: off).
+    pub auto_days: u32,
 }
 
 /// Account actions (handled by the service, which holds the session).
@@ -319,6 +364,9 @@ impl Request {
                 | Self::Update
                 | Self::ScanNow { full: false }
                 | Self::Account { .. }
+                | Self::SystemCleanStatus
+                | Self::SystemClean { .. }
+                | Self::SystemCleanAuto { .. }
         )
     }
 }
@@ -773,6 +821,9 @@ pub struct Response {
     /// Payload for [`Request::Account`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AccountInfo>,
+    /// Payload for the system-cleaning requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_clean: Option<SystemCleanInfo>,
 }
 
 /// Web shield verdict.

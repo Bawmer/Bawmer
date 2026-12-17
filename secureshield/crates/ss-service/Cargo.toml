@@ -31,6 +31,7 @@ ss-update.workspace = true
 ss-vpn.workspace = true
 ss-web.workspace = true
 ss-account.workspace = true
+ss-clean.workspace = true
 base64 = "0.22"
 serde.workspace = true
 hex.workspace = true

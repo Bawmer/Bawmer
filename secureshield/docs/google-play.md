@@ -22,6 +22,7 @@ certificate.
 | Item | Why the app needs it |
 |---|---|
 | `QUERY_ALL_PACKAGES` | antivirus: scans every installed app for malware and risky permissions |
+| `MANAGE_EXTERNAL_STORAGE` (All files access) | antivirus + cleanup: finds and removes leftover APK installers, unfinished downloads, temp files and thumbnail caches in shared storage; optional, asked for only when the user taps "Allow file access" in *Clean phone*. Declare it under **Permitted uses → Anti-virus / file cleanup**. If Play rejects it, remove the permission from `AndroidManifest.xml`: the cleaner then cleans only its own cache and opens Android's *Free up space* |
 | `ACCESS_BACKGROUND_LOCATION` | anti-theft: reports the location of a lost phone when the owner asks (short video of the flow required) |
 | `FOREGROUND_SERVICE_SPECIAL_USE` | the always-on VPN / web shield service |
 | `VpnService` | local DNS web filter and the SecureShield VPN; no traffic is sold or shared |

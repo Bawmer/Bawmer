@@ -70,6 +70,8 @@ fn fixture(name: &str) -> (Fx, Config) {
     cfg.watch_roots = Some(vec![watched.clone()]);
     cfg.shield_roots = Some(vec![docs.clone()]);
     cfg.firewall_refresh = Duration::ZERO;
+    // Never clean the real system folders of the machine running the tests.
+    cfg.system_clean_roots = Some(ss_clean::sysclean::Roots::default());
     // Only the dedicated behaviour test runs a monitor: in a parallel run,
     // every service would otherwise kill the other tests' lookalike processes.
     cfg.behavior = false;
@@ -990,5 +992,91 @@ fn account_actions_and_cloud_reputation() {
         n
     );
     assert!(acct(AccountAction::SignOut).ok);
+    h.shutdown();
+}
+
+#[test]
+fn failed_definition_checks_are_retried_soon() {
+    let hour = Duration::from_secs(3600);
+    let mins: Vec<u64> = (1..=6)
+        .map(|n| service::retry_delay(n, hour).as_secs() / 60)
+        .collect();
+    assert_eq!(mins, [5, 10, 20, 40, 60, 60]);
+    assert_eq!(
+        service::retry_delay(1, Duration::from_secs(120)),
+        Duration::from_secs(120),
+        "never later than the normal check"
+    );
+}
+
+#[test]
+fn system_cleaning_runs_in_the_background() {
+    use ss_clean::junk::Rule;
+    use ss_clean::sysclean::{Category, Roots};
+    let (fx, mut cfg) = fixture("sysclean");
+    let junk = fx.data.parent().unwrap().join("systemp");
+    std::fs::create_dir_all(&junk).unwrap();
+    let old = junk.join("old.tmp");
+    std::fs::write(&old, vec![0u8; 300]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(5 * 86_400))
+        .unwrap();
+    std::fs::write(junk.join("fresh.tmp"), b"x").unwrap();
+    let mut roots = Roots::default();
+    roots.add(
+        Category::SystemTemp,
+        junk.clone(),
+        Rule {
+            min_age: 86_400,
+            extensions: Vec::new(),
+            top_level_only: false,
+            prefix: None,
+        },
+        true,
+    );
+    cfg.system_clean_roots = Some(roots);
+    let h = service::start(&cfg).unwrap();
+    let info = |h: &service::Handle| call(h, &Request::SystemCleanStatus).system_clean.unwrap();
+    assert!(wait_until(Duration::from_secs(10), || {
+        let i = info(&h);
+        !i.busy && i.scanned_at.is_some()
+    }));
+    let i = info(&h);
+    assert_eq!(i.auto_days, 7, "weekly by default");
+    let t = i
+        .categories
+        .iter()
+        .find(|c| c.category == "system_temp")
+        .unwrap();
+    assert_eq!((t.files, t.bytes), (1, 300));
+    let bad = call(
+        &h,
+        &Request::SystemClean {
+            categories: vec!["windows".into()],
+        },
+    );
+    assert!(!bad.ok);
+    assert!(
+        call(
+            &h,
+            &Request::SystemClean {
+                categories: Vec::new()
+            }
+        )
+        .ok
+    );
+    assert!(wait_until(Duration::from_secs(10), || {
+        let i = info(&h);
+        !i.busy && i.last_run.is_some()
+    }));
+    let i = info(&h);
+    assert_eq!((i.last_deleted, i.last_freed), (1, 300));
+    assert!(!old.exists() && junk.join("fresh.tmp").exists());
+    assert!(!call(&h, &Request::SystemCleanAuto { days: 91 }).ok);
+    let off = call(&h, &Request::SystemCleanAuto { days: 0 });
+    assert_eq!(off.system_clean.unwrap().auto_days, 0);
     h.shutdown();
 }

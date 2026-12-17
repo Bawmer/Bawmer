@@ -23,6 +23,19 @@ use std::process::ExitCode;
 
 #[derive(Subcommand)]
 pub enum CleanCmd {
+    /// System cleaning (run by the service): Windows temp folder, update
+    /// downloads, system crash dumps, old system logs.
+    System {
+        /// Clean now (default: only show what would be freed).
+        #[arg(long)]
+        apply: bool,
+        /// Categories to clean (default: all).
+        #[arg(long = "category", value_name = "KEY")]
+        categories: Vec<String>,
+        /// Automatic cleaning every N days (0: off).
+        #[arg(long, value_name = "DAYS")]
+        auto_days: Option<u32>,
+    },
     /// Temp files, browser caches, thumbnails, crash dumps, Recycle Bin.
     Junk {
         /// Delete (default: only show what would be freed).
@@ -200,20 +213,13 @@ fn default_paths(p: Vec<PathBuf>) -> Vec<PathBuf> {
 pub fn clean(data_dir: &Path, cmd: CleanCmd) -> CmdResult {
     match cmd {
         CleanCmd::Junk { apply, categories } => junk_cmd(apply, &categories),
+        CleanCmd::System {
+            apply,
+            categories,
+            auto_days,
+        } => system_cmd(data_dir, apply, categories, auto_days),
         CleanCmd::Startup(c) => startup_cmd(c),
-        CleanCmd::Large { paths, min_mb, top } => {
-            let v = files::large(&default_paths(paths), min_mb * 1_048_576, top);
-            for f in &v {
-                out!(
-                    "{:>10}  {}  {}",
-                    human(f.bytes),
-                    crate::fmt_ts(f.modified),
-                    f.path.display()
-                );
-            }
-            out!("{} file(s)", v.len());
-            Ok(ExitCode::SUCCESS)
-        }
+        CleanCmd::Large { paths, min_mb, top } => Ok(large_cmd(paths, min_mb, top)),
         CleanCmd::Dupes {
             paths,
             min_kb,
@@ -638,4 +644,106 @@ pub fn browser(data_dir: &Path, cmd: BrowserCmd) -> CmdResult {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn service_call(data_dir: &Path, req: &ss_ipc::Request) -> Result<ss_ipc::Response, String> {
+    let r = match ss_ipc::call(&crate::endpoint(data_dir), req) {
+        Err(_) if req.allowed_for_user() => ss_ipc::call(
+            &ss_platform::ipc::Endpoint::user_for_data_dir(data_dir, "default"),
+            req,
+        ),
+        other => other,
+    }
+    .map_err(|e| format!("cannot reach the SecureShield service ({e}). Is it running?"))?;
+    if r.ok {
+        Ok(r)
+    } else {
+        Err(r.message.unwrap_or_else(|| "the service refused".into()))
+    }
+}
+
+fn system_cmd(
+    data_dir: &Path,
+    apply: bool,
+    categories: Vec<String>,
+    auto_days: Option<u32>,
+) -> CmdResult {
+    use ss_ipc::Request;
+    if let Some(days) = auto_days {
+        service_call(data_dir, &Request::SystemCleanAuto { days })?;
+        if days == 0 {
+            out!("Automatic system cleaning: off");
+        } else {
+            out!("Automatic system cleaning: every {days} day(s)");
+        }
+        if !apply {
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    // The service marks itself busy before it answers a clean request, so
+    // "not busy" afterwards means the clean has finished.
+    let wait_idle = || -> Result<ss_ipc::SystemCleanInfo, String> {
+        let start = std::time::Instant::now();
+        loop {
+            let i = service_call(data_dir, &Request::SystemCleanStatus)?
+                .system_clean
+                .unwrap_or_default();
+            let done = !i.busy && i.scanned_at.is_some();
+            if done {
+                return Ok(i);
+            }
+            if start.elapsed() > std::time::Duration::from_secs(600) {
+                return Err("system cleaning did not finish in 10 minutes".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    };
+    let before = wait_idle()?;
+    if apply {
+        service_call(data_dir, &Request::SystemClean { categories })?;
+        let after = wait_idle()?;
+        out!(
+            "Freed {} ({} files).",
+            human(after.last_freed),
+            after.last_deleted
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut total = 0;
+    for c in &before.categories {
+        out!(
+            "{:<24} {:>10}  {} files",
+            c.category,
+            human(c.bytes),
+            c.files
+        );
+        total += c.bytes;
+    }
+    out!("Total: {}. Run with --apply to clean.", human(total));
+    if let Some(t) = before.last_run {
+        out!("Last cleaned: {}", crate::fmt_ts(t));
+    }
+    out!(
+        "Automatic cleaning: {}",
+        if before.auto_days == 0 {
+            "off".to_owned()
+        } else {
+            format!("every {} day(s)", before.auto_days)
+        }
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn large_cmd(paths: Vec<PathBuf>, min_mb: u64, top: usize) -> ExitCode {
+    let v = files::large(&default_paths(paths), min_mb * 1_048_576, top);
+    for f in &v {
+        out!(
+            "{:>10}  {}  {}",
+            human(f.bytes),
+            crate::fmt_ts(f.modified),
+            f.path.display()
+        );
+    }
+    out!("{} file(s)", v.len());
+    ExitCode::SUCCESS
 }

@@ -57,9 +57,13 @@ services:
       SS_API_PADDLE_LIFETIME_PRICE: ${SS_API_PADDLE_LIFETIME_PRICE:-}
       # Gateway list served signed at /v1/vpn/directory (docs/vpn-locations.md).
       SS_API_VPN_DIRECTORY: /etc/ss/vpn-directory.json
+      # Signed definition repository (`ssctl sigdb publish`); Caddy serves it
+      # directly, the API serves it when run without Caddy.
+      SS_API_DEFINITIONS_DIR: /srv/sig
     volumes:
       - keys:/keys:ro
       - ${SS_VPN_DIRECTORY_FILE:-./vpn/directory.empty.json}:/etc/ss/vpn-directory.json:ro
+      - ${SS_SIG_DIR:-../dist/sig}:/srv/sig:ro
     # Not published: only Caddy reaches it.
     expose: ["8080"]
 

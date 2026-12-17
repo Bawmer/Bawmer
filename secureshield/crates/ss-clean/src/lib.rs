@@ -13,6 +13,9 @@
 //! * [`shred`] — overwrite files with random data before deleting them.
 //! * [`browser`] — cookies, history, sessions and cache of closed browsers;
 //!   saved passwords, bookmarks and autofill are never touched.
+//! * [`sysclean`] — **system cleaning** (Windows temp, update downloads,
+//!   system crash dumps, old logs). The one module that runs in the
+//!   service with elevated rights; see its own safety rules.
 //! * [`system`] — resource monitor, Boost (working-set trim + startup
 //!   suggestions), Do-Not-Disturb detection.
 //!
@@ -26,6 +29,7 @@ pub mod files;
 pub mod junk;
 pub mod shred;
 pub mod startup;
+pub mod sysclean;
 pub mod system;
 
 use std::path::{Path, PathBuf};

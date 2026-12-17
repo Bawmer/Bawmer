@@ -43,6 +43,8 @@ pub struct Config {
     pub instance: String,
     /// Quiet time after the last event before a file is scanned.
     pub debounce: Duration,
+    /// System-cleaning locations (`None`: this machine's system folders).
+    pub system_clean_roots: Option<ss_clean::sysclean::Roots>,
     /// Delay before the first update check after start.
     pub first_update_delay: Duration,
     /// How often schedules are evaluated.
@@ -76,7 +78,8 @@ impl Config {
             data_dir,
             instance: "default".into(),
             debounce: Duration::from_millis(750),
-            first_update_delay: Duration::from_secs(120),
+            first_update_delay: Duration::from_secs(30),
+            system_clean_roots: None,
             schedule_poll: Duration::from_secs(30),
             watch_roots: None,
             shield_roots: None,
@@ -142,6 +145,8 @@ pub struct Shared {
     pub(crate) breach_status: Mutex<ss_ipc::BreachStatus>,
     /// Tracker network names from the signed web lists (+ "Other").
     pub(crate) tracker_owners: Mutex<std::collections::HashSet<String>>,
+    /// System cleaning state (cleaning thread).
+    pub(crate) sysclean: Mutex<ss_ipc::SystemCleanInfo>,
 }
 
 impl Shared {
@@ -182,6 +187,7 @@ impl Shared {
             breach_index: Mutex::new(Arc::new(ss_sigdb::BreachIndex::default())),
             breach_status: Mutex::new(ss_ipc::BreachStatus::default()),
             tracker_owners: Mutex::new(std::collections::HashSet::new()),
+            sysclean: Mutex::new(ss_ipc::SystemCleanInfo::default()),
         }
     }
 
@@ -247,6 +253,7 @@ struct Cmds {
     web: mpsc::Sender<crate::web::WebCmd>,
     web_events: mpsc::SyncSender<ss_store::WebEventRow>,
     account: mpsc::Sender<crate::account::AccountCmd>,
+    clean: mpsc::Sender<crate::sysclean::CleanCmd>,
 }
 
 enum MaintCmd {
@@ -337,6 +344,7 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
     let (web_tx, web_rx) = mpsc::channel::<crate::web::WebCmd>();
     let (ev_tx, ev_rx) = mpsc::sync_channel::<ss_store::WebEventRow>(1024);
     let (acct_tx, acct_rx) = mpsc::channel::<crate::account::AccountCmd>();
+    let (clean_tx, clean_rx) = mpsc::channel::<crate::sysclean::CleanCmd>();
 
     if rt_agent.engine().is_none() {
         log::warn(
@@ -411,6 +419,14 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
     {
         let shared = shared.clone();
         let db = db_path.clone();
+        let roots = cfg.system_clean_roots.clone();
+        threads.push(spawn("clean", move || {
+            crate::sysclean::clean_thread(&db, roots.as_ref(), &clean_rx, &shared);
+        }));
+    }
+    {
+        let shared = shared.clone();
+        let db = db_path.clone();
         let kdf = cfg.account_kdf;
         threads.push(spawn("account", move || {
             crate::account::account_thread(&db, kdf, &acct_rx, &shared, &cloud);
@@ -424,6 +440,7 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
             web: web_tx.clone(),
             web_events: ev_tx.clone(),
             account: acct_tx.clone(),
+            clean: clean_tx.clone(),
         };
         let db = db_path.clone();
         threads.push(spawn("ipc", move || {
@@ -438,6 +455,7 @@ pub fn start(cfg: &Config) -> Result<Handle, String> {
             web: web_tx,
             web_events: ev_tx,
             account: acct_tx,
+            clean: clean_tx,
         };
         threads.push(spawn("ipc-user", move || {
             ipc_loop(user_server, true, &db_path, &cmds, &shared);
@@ -674,13 +692,16 @@ fn refresh_snapshot(agent: &Agent, shared: &Shared) {
         signature_version: info.map(|i| i.0),
         signature_published_at: info.map(|i| i.1),
         signatures_stale: agent.signatures_stale(),
-        update_source: us.source,
+        update_source: us
+            .source
+            .or_else(|| ss_account::state::definitions_source(agent.store())),
         update_last_check: us.last_check,
         update_last_error: us.last_error,
         schedules,
     };
 }
 
+/// Hours between definition checks: 1 by default, never more than a day.
 fn update_interval(agent: &Agent) -> Duration {
     let hours = agent
         .store()
@@ -688,16 +709,25 @@ fn update_interval(agent: &Agent) -> Duration {
         .ok()
         .flatten()
         .and_then(|v| v.parse::<u64>().ok())
-        .filter(|h| (1..=168).contains(h))
-        .unwrap_or(4);
+        .map_or(1, |h| h.clamp(1, 24));
     Duration::from_secs(hours * 3600)
 }
 
-fn do_update(agent: &mut Agent, shared: &Shared) {
-    if agent.update_status().ok().and_then(|s| s.source).is_none() {
-        return;
-    }
-    match agent.update(None) {
+/// Wait before the next try after a failed check: 5, 10, 20, 40 … minutes,
+/// never longer than the normal interval.
+pub(crate) fn retry_delay(failures: u32, interval: Duration) -> Duration {
+    let mins = 5u64 << failures.saturating_sub(1).min(6);
+    Duration::from_secs(mins * 60).min(interval)
+}
+
+/// Check for new definitions. `true` when the check succeeded (installed or
+/// already up to date).
+fn do_update(agent: &mut Agent, shared: &Shared) -> bool {
+    let Some(source) = ss_account::state::definitions_source(agent.store()) else {
+        log::warn("no definition source: set a server or `ssctl update --set-source`");
+        return false;
+    };
+    match agent.update(Some(&source)) {
         Ok(ss_update::Outcome::Installed {
             from,
             to,
@@ -712,11 +742,16 @@ fn do_update(agent: &mut Agent, shared: &Shared) {
                 downloaded,
                 if via_delta { "delta" } else { "full" }
             ));
+            true
         }
         Ok(ss_update::Outcome::UpToDate { version }) => {
             log::info(&format!("signatures up to date (v{version})"));
+            true
         }
-        Err(e) => log::warn(&format!("signature update failed: {e}")),
+        Err(e) => {
+            log::warn(&format!("signature update failed: {e}"));
+            false
+        }
     }
 }
 
@@ -761,13 +796,19 @@ fn run_scan(agent: &mut Agent, shared: &Shared, full: Option<bool>) {
 
 fn maintenance(mut agent: Agent, cfg: &Config, rx: &mpsc::Receiver<MaintCmd>, shared: &Shared) {
     let mut next_update = Instant::now() + cfg.first_update_delay;
+    let mut failures = 0u32;
     let mut next_schedule = Instant::now();
     let mut next_firewall = Instant::now();
     let mut seen_gen = shared.sig_gen.load(Ordering::Relaxed);
     refresh_snapshot(&agent, shared);
     while !shared.shutdown.load(Ordering::Relaxed) {
         match rx.recv_timeout(Duration::from_secs(1)) {
-            Ok(MaintCmd::Update) => do_update(&mut agent, shared),
+            Ok(MaintCmd::Update) => {
+                if do_update(&mut agent, shared) {
+                    failures = 0;
+                    next_update = Instant::now() + update_interval(&agent);
+                }
+            }
             Ok(MaintCmd::Reload) => match agent.reload_signatures() {
                 Ok(v) => {
                     shared.sig_gen.fetch_add(1, Ordering::SeqCst);
@@ -791,8 +832,14 @@ fn maintenance(mut agent: Agent, cfg: &Config, rx: &mpsc::Receiver<MaintCmd>, sh
             }
         }
         if Instant::now() >= next_update {
-            next_update = Instant::now() + update_interval(&agent);
-            do_update(&mut agent, shared);
+            let interval = update_interval(&agent);
+            if do_update(&mut agent, shared) {
+                failures = 0;
+                next_update = Instant::now() + interval;
+            } else {
+                failures += 1;
+                next_update = Instant::now() + retry_delay(failures, interval);
+            }
         }
         if !cfg.firewall_refresh.is_zero() && Instant::now() >= next_firewall {
             next_firewall = Instant::now() + cfg.firewall_refresh;
@@ -878,6 +925,10 @@ fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
         Request::BreachCheck { keys } => return crate::breach::check(shared, keys),
         Request::PwnedRange { prefix } => return crate::breach::pwned_range(shared, prefix),
         Request::Account { action } => return account_call(action, cmds),
+        Request::SystemCleanStatus => return crate::sysclean::status(&cmds.clean, shared),
+        Request::SystemClean { categories } => {
+            return crate::sysclean::clean(&cmds.clean, shared, categories)
+        }
         _ => {}
     }
     match *req {
@@ -908,7 +959,10 @@ fn handle(req: &Request, cmds: &Cmds, shared: &Shared) -> Response {
         | Request::WebReload
         | Request::BreachCheck { .. }
         | Request::PwnedRange { .. }
-        | Request::Account { .. } => Response::err("internal: request not routed"),
+        | Request::Account { .. }
+        | Request::SystemCleanStatus
+        | Request::SystemClean { .. }
+        | Request::SystemCleanAuto { .. } => Response::err("internal: request not routed"),
         Request::Pause { minutes } => {
             if !(1..=1440).contains(&minutes) {
                 return Response::err("minutes must be between 1 and 1440");
@@ -1045,6 +1099,7 @@ fn data(req: &Request, store: Option<&ss_store::Store>, shared: &Shared) -> Opti
             ..Response::default()
         }),
         Request::WebEvents { limit } => Ok(crate::web::events_response(store, limit)),
+        Request::SystemCleanAuto { days } => Ok(crate::sysclean::set_auto(store, shared, days)),
         Request::TrackerStats { days } => crate::breach::tracker_stats(store, days),
         Request::TrackerReport {
             ref day,

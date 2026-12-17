@@ -60,7 +60,7 @@ Common commands (ssctl is on the PATH)
   ssctl service resume
   ssctl schedule list                    a weekly quick scan (Sun 12:00) is preset
   ssctl schedule add --every daily --at 03:00 --full
-  ssctl update --set-source <folder or https URL>   automatic updates (every 4 h)
+  ssctl update --set-source <folder or https URL>   definition source (default: the account server) — checked every hour, retried within minutes after a failure
   ssctl update                           check for signature updates now
 
 Web shield (Premium; included in the trial)

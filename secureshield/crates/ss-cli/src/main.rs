@@ -78,7 +78,7 @@ enum Cmd {
         /// Save this source for the service's automatic updates and exit.
         #[arg(long, value_name = "SOURCE")]
         set_source: Option<String>,
-        /// Automatic update interval in hours (1-168), saved for the service.
+        /// Automatic update interval in hours (1-24, default 1), saved for the service.
         #[arg(long, value_name = "HOURS")]
         set_interval: Option<u64>,
     },
@@ -426,7 +426,7 @@ fn run(cmd: Cmd, data_dir: &Path) -> CmdResult {
     }
 }
 
-fn endpoint(data_dir: &Path) -> ss_platform::ipc::Endpoint {
+pub(crate) fn endpoint(data_dir: &Path) -> ss_platform::ipc::Endpoint {
     ss_platform::ipc::Endpoint::for_data_dir(data_dir, "default")
 }
 
@@ -549,8 +549,8 @@ fn update(
             println!("Update source saved: {}", safe(src));
         }
         if let Some(h) = set_interval {
-            if !(1..=168).contains(&h) {
-                return Err("interval must be 1-168 hours".into());
+            if !(1..=24).contains(&h) {
+                return Err("interval must be 1-24 hours".into());
             }
             a.store()
                 .set_setting("update.interval_hours", &h.to_string())?;
@@ -558,7 +558,10 @@ fn update(
         }
         return Ok(ExitCode::SUCCESS);
     }
-    match a.update(source)? {
+    let source = source
+        .map(str::to_owned)
+        .or_else(|| ss_account::state::definitions_source(a.store()));
+    match a.update(source.as_deref())? {
         ss_update::Outcome::UpToDate { version } => {
             println!("Signatures are up to date (v{version}).");
         }

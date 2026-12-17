@@ -34,12 +34,17 @@ pub struct Shared {
     busy: Option<&'static str>,
     /// Outcome of the last action (ok, text).
     message: Option<(bool, String)>,
+    /// System cleaning state from the service (`Err`: not reachable).
+    system: Option<Result<ss_ipc::SystemCleanInfo, String>>,
 }
 
 /// Page state.
 pub struct PerfForm {
     shared: Arc<Mutex<Shared>>,
     junk_sel: BTreeSet<String>,
+    sys_sel: BTreeSet<String>,
+    sys_polled: Option<std::time::Instant>,
+    sys_polling: Arc<AtomicBool>,
     monitor_on: Arc<AtomicBool>,
     monitor_started: bool,
     visited: bool,
@@ -64,6 +69,12 @@ impl Default for PerfForm {
                 .filter(|c| c.default_selected())
                 .map(|c| c.key().to_owned())
                 .collect(),
+            sys_sel: ss_clean::sysclean::Category::ALL
+                .iter()
+                .map(|c| c.key().to_owned())
+                .collect(),
+            sys_polled: None,
+            sys_polling: Arc::default(),
             monitor_on: Arc::default(),
             monitor_started: false,
             visited: false,
@@ -263,6 +274,9 @@ impl App {
                 }
             }
         });
+        ui.add_space(8.0);
+
+        self.system_card(ui, p);
         ui.add_space(8.0);
 
         // ---- Boost, DND, monitor ------------------------------------------
@@ -731,5 +745,141 @@ impl App {
     /// Stop sampling when the page is hidden.
     pub(super) fn perf_leave(&self) {
         self.pf.monitor_on.store(false, Ordering::Relaxed);
+    }
+}
+
+impl App {
+    /// Ask the service for the system-cleaning state (every 2 s while it
+    /// works, every 30 s otherwise), off the UI thread.
+    fn poll_system(&mut self) {
+        let busy = matches!(&lock(&self.pf.shared).system, Some(Ok(i)) if i.busy);
+        let every = std::time::Duration::from_secs(if busy { 2 } else { 30 });
+        if self.pf.sys_polled.is_some_and(|t| t.elapsed() < every)
+            || self.pf.sys_polling.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        self.pf.sys_polled = Some(std::time::Instant::now());
+        let (client, shared, flag) = (
+            self.client.clone(),
+            self.pf.shared.clone(),
+            self.pf.sys_polling.clone(),
+        );
+        std::thread::spawn(move || {
+            let r = client
+                .call(&ss_ipc::Request::SystemCleanStatus)
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.system_clean.ok_or_else(|| r.message.unwrap_or_default()));
+            lock(&shared).system = Some(r);
+            flag.store(false, Ordering::SeqCst);
+        });
+    }
+
+    fn system_request(&mut self, req: ss_ipc::Request) {
+        let (client, shared) = (self.client.clone(), self.pf.shared.clone());
+        if let Some(Ok(i)) = &mut lock(&shared).system {
+            i.busy = true;
+        }
+        self.pf.sys_polled = Some(std::time::Instant::now());
+        std::thread::spawn(move || match client.call(&req) {
+            Ok(r) if r.ok => {
+                if let Some(i) = r.system_clean {
+                    lock(&shared).system = Some(Ok(i));
+                }
+            }
+            Ok(r) => set_message(&shared, false, r.message.unwrap_or_default()),
+            Err(e) => set_message(&shared, false, e.to_string()),
+        });
+    }
+
+    fn system_card(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let lang = self.lang;
+        let tr = |k: &str| crate::i18n::t(lang, k);
+        self.poll_system();
+        let state = lock(&self.pf.shared).system.clone();
+        card(ui, p, |ui| {
+            ui.label(RichText::new(tr("sc.title")).size(18.0).strong());
+            ui.label(RichText::new(tr("sc.help")).small().color(p.muted));
+            ui.add_space(6.0);
+            let info = match state {
+                None => {
+                    ui.spinner();
+                    return;
+                }
+                Some(Err(_)) => {
+                    ui.label(RichText::new(tr("sc.no_service")).color(p.muted));
+                    return;
+                }
+                Some(Ok(i)) => i,
+            };
+            let mut total = 0;
+            for c in &info.categories {
+                let mut on = self.pf.sys_sel.contains(&c.category);
+                ui.horizontal(|ui| {
+                    let label = tr(&format!("sc.cat.{}", c.category));
+                    if ui.checkbox(&mut on, label).changed() {
+                        if on {
+                            self.pf.sys_sel.insert(c.category.clone());
+                        } else {
+                            self.pf.sys_sel.remove(&c.category);
+                        }
+                    }
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {} {}",
+                            human_bytes(c.bytes),
+                            c.files,
+                            tr("pf.files")
+                        ))
+                        .color(p.muted),
+                    );
+                });
+                if on {
+                    total += c.bytes;
+                }
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if info.busy {
+                    ui.spinner();
+                    ui.label(RichText::new(tr("sc.busy")).color(p.muted));
+                } else {
+                    let label = format!("{} ({})", tr("sc.clean"), human_bytes(total));
+                    let any = !self.pf.sys_sel.is_empty();
+                    if ui
+                        .add_enabled_ui(any, |ui| primary(ui, p, &label))
+                        .inner
+                        .clicked()
+                    {
+                        let categories = self.pf.sys_sel.iter().cloned().collect();
+                        self.system_request(ss_ipc::Request::SystemClean { categories });
+                    }
+                }
+            });
+            let last = match info.last_run {
+                Some(t) => format!(
+                    "{}: {} · {} {}",
+                    tr("sc.last"),
+                    super::fmt_time(t),
+                    human_bytes(info.last_freed),
+                    tr("sc.freed")
+                ),
+                None => tr("sc.never").to_owned(),
+            };
+            ui.label(RichText::new(last).small().color(p.muted));
+            ui.horizontal(|ui| {
+                ui.label(tr("sc.auto"));
+                let mut days = info.auto_days;
+                for d in [0u32, 1, 7, 30] {
+                    ui.radio_value(&mut days, d, tr(&format!("sc.auto.{d}")));
+                }
+                if days != info.auto_days {
+                    self.system_request(ss_ipc::Request::SystemCleanAuto { days });
+                    if let Some(Ok(i)) = &mut lock(&self.pf.shared).system {
+                        i.auto_days = days;
+                    }
+                }
+            });
+        });
     }
 }

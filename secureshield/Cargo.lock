@@ -5840,7 +5840,7 @@ dependencies = [
 
 [[package]]
 name = "ss-account"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -5866,7 +5866,7 @@ dependencies = [
 
 [[package]]
 name = "ss-agent"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -5889,7 +5889,7 @@ dependencies = [
 
 [[package]]
 name = "ss-api"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "argon2",
  "axum",
@@ -5908,6 +5908,7 @@ dependencies = [
  "ss-core",
  "ss-sigdb",
  "ss-store",
+ "ss-update",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -5917,7 +5918,7 @@ dependencies = [
 
 [[package]]
 name = "ss-behavior"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "ss-core",
  "sysinfo",
@@ -5926,7 +5927,7 @@ dependencies = [
 
 [[package]]
 name = "ss-clean"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "getrandom 0.2.17",
  "hex",
@@ -5944,7 +5945,7 @@ dependencies = [
 
 [[package]]
 name = "ss-cli"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -5975,11 +5976,11 @@ dependencies = [
 
 [[package]]
 name = "ss-core"
-version = "0.11.2"
+version = "0.12.0"
 
 [[package]]
 name = "ss-engine"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "hex",
  "sha2 0.10.9",
@@ -5992,7 +5993,7 @@ dependencies = [
 
 [[package]]
 name = "ss-firewall"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "hex",
  "serde",
@@ -6003,7 +6004,7 @@ dependencies = [
 
 [[package]]
 name = "ss-gateway"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -6016,7 +6017,7 @@ dependencies = [
 
 [[package]]
 name = "ss-ipc"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6025,7 +6026,7 @@ dependencies = [
 
 [[package]]
 name = "ss-mobile"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -6040,6 +6041,7 @@ dependencies = [
  "ss-platform",
  "ss-sigdb",
  "ss-store",
+ "ss-update",
  "ss-vpn",
  "ss-web",
  "tempfile",
@@ -6048,7 +6050,7 @@ dependencies = [
 
 [[package]]
 name = "ss-platform"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "rustix 1.1.6",
  "tempfile",
@@ -6060,7 +6062,7 @@ dependencies = [
 
 [[package]]
 name = "ss-quarantine"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.2.17",
@@ -6076,7 +6078,7 @@ dependencies = [
 
 [[package]]
 name = "ss-safebrowse"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "getrandom 0.2.17",
  "hex",
@@ -6089,7 +6091,7 @@ dependencies = [
 
 [[package]]
 name = "ss-service"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "base64 0.22.1",
  "ctrlc",
@@ -6102,6 +6104,7 @@ dependencies = [
  "ss-account",
  "ss-agent",
  "ss-behavior",
+ "ss-clean",
  "ss-core",
  "ss-engine",
  "ss-firewall",
@@ -6119,7 +6122,7 @@ dependencies = [
 
 [[package]]
 name = "ss-shield"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "getrandom 0.2.17",
  "hex",
@@ -6135,7 +6138,7 @@ dependencies = [
 
 [[package]]
 name = "ss-sigdb"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
@@ -6152,7 +6155,7 @@ dependencies = [
 
 [[package]]
 name = "ss-store"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "rusqlite",
  "ss-core",
@@ -6162,7 +6165,7 @@ dependencies = [
 
 [[package]]
 name = "ss-ui"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "data-encoding",
  "eframe",
@@ -6180,7 +6183,7 @@ dependencies = [
 
 [[package]]
 name = "ss-update"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -6196,7 +6199,7 @@ dependencies = [
 
 [[package]]
 name = "ss-vault"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -6221,7 +6224,7 @@ dependencies = [
 
 [[package]]
 name = "ss-vpn"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "base64 0.22.1",
  "boringtun",
@@ -6241,7 +6244,7 @@ dependencies = [
 
 [[package]]
 name = "ss-web"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "hex",
  "idna",
@@ -6257,7 +6260,7 @@ dependencies = [
 
 [[package]]
 name = "ss-webhost"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "serde",
  "serde_json",

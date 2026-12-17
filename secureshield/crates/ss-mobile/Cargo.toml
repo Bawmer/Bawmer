@@ -26,6 +26,7 @@ ss-web.workspace = true
 ss-vpn.workspace = true
 ss-account.workspace = true
 ss-ipc.workspace = true
+ss-update.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

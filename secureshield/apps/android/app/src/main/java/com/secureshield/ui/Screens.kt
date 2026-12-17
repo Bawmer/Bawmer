@@ -98,6 +98,7 @@ fun HomeScreen(act: MainActivity, modifier: Modifier) {
             docResult = r?.let { if (it.optBoolean("threat")) "Threat: ${it.optString("detection")}" else "No threat found" } ?: "Could not read the file"
         }
     }
+    var updating by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { status = withContext(Dispatchers.IO) { Core.status().obj() } }
     val threats = ScanState.reports.count { it.threat }
     Screen(modifier) {
@@ -119,6 +120,24 @@ fun HomeScreen(act: MainActivity, modifier: Modifier) {
                     "Signatures v${it.opt("signatures") ?: "–"} · ${it.optInt("rules")} rules · plan ${it.optString("tier")}",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                val u = it.optJSONObject("updates")
+                val failed = u != null && !u.isNull("last_error") && u.optString("last_error").isNotEmpty()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        definitionsLine(u, updating),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (failed) Bad else Color.Unspecified,
+                    )
+                    TextButton(enabled = !updating, onClick = {
+                        updating = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) { Core.updateDefinitions() }
+                            status = withContext(Dispatchers.IO) { Core.status().obj() }
+                            updating = false
+                        }
+                    }) { Text("Update now") }
+                }
             } ?: Text(if (Core.openError != null) "Core error: ${Core.openError}" else "Starting…", style = MaterialTheme.typography.bodySmall)
         }
         Section("Scan") {
@@ -141,6 +160,7 @@ fun HomeScreen(act: MainActivity, modifier: Modifier) {
             OutlinedButton(onClick = { pickDoc.launch(arrayOf("*/*")) }) { Text("Scan a file…") }
             docResult?.let { Text(it) }
         }
+        CleanSection(act)
     }
 }
 
@@ -466,5 +486,27 @@ fun AccountScreen(modifier: Modifier) {
             runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(policyServer.trimEnd('/') + "/privacy"))) }
         }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Privacy policy") }
         Text("SecureShield ${runCatching { com.secureshield.core.NativeCore.version() }.getOrDefault("")}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
+    }
+}
+
+/** "Virus definitions: updated 12 min ago · checked automatically every hour". */
+private fun definitionsLine(u: org.json.JSONObject?, updating: Boolean): String {
+    if (updating) return "Checking for new virus definitions…"
+    val ok = u?.optLong("last_success", 0L) ?: 0L
+    val err = u?.takeUnless { it.isNull("last_error") }?.optString("last_error")
+    val ago = if (ok > 0) {
+        val m = ((System.currentTimeMillis() / 1000 - ok) / 60).coerceAtLeast(0)
+        when {
+            m < 1 -> "just now"
+            m < 60 -> "$m min ago"
+            m < 48 * 60 -> "${m / 60} h ago"
+            else -> "${m / 1440} days ago"
+        }
+    } else null
+    return when {
+        !err.isNullOrEmpty() && ago != null -> "Definitions checked $ago · last try failed, retrying automatically"
+        !err.isNullOrEmpty() -> "Definition update failed, retrying automatically"
+        ago != null -> "Definitions up to date (checked $ago) · updated automatically every hour"
+        else -> "Definitions update automatically every hour"
     }
 }

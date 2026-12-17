@@ -2,6 +2,7 @@ package com.secureshield
 
 import com.secureshield.antitheft.Command
 import com.secureshield.call.CallRules
+import com.secureshield.clean.Cleaner
 import com.secureshield.net.WifiCheck
 import com.secureshield.net.WifiCheck.Security
 import com.secureshield.scan.PermissionRisk
@@ -89,5 +90,21 @@ class CommandTest {
         assertEquals(Command(7, Command.Kind.LOCK, "Call me"), c)
         assertNull(Command.parse(JSONObject("""{"id":7,"kind":"format"}""")))
         assertNull(Command.parse(JSONObject("""{"kind":"wipe"}""")))
+    }
+}
+
+class CleanerRulesTest {
+    private val now = 1_800_000_000_000L
+    private val old = now - 3 * 86_400_000L
+    private val fresh = now - 3_600_000L
+
+    @Test fun onlyOldJunkIsMatched() {
+        assertEquals(Cleaner.Kind.INSTALLER, Cleaner.classify("Game.APK", old, now))
+        assertEquals(Cleaner.Kind.PARTIAL, Cleaner.classify("film.mp4.crdownload", old, now))
+        assertEquals(Cleaner.Kind.TEMP, Cleaner.classify("Thumbs.db", old, now))
+        assertNull("still installing", Cleaner.classify("Game.apk", fresh, now))
+        for (keep in listOf("photo.jpg", "invoice.pdf", "song.mp3", "notes.txt", "backup.zip", "server.log")) {
+            assertNull(keep, Cleaner.classify(keep, old, now))
+        }
     }
 }

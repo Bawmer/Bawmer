@@ -1692,3 +1692,54 @@ fn vpn_directory_absent() {
         "no_directory"
     );
 }
+
+#[test]
+fn definitions_mirror_serves_a_verified_update() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let key = ss_sigdb::generate_key().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let body = ss_sigdb::BundleBody {
+        yara_rules: "rule r { strings: $a = \"marker-xyz\" condition: $a }".into(),
+        hashes: Vec::new(),
+        web: ss_sigdb::WebLists::default(),
+        breaches: ss_sigdb::BreachData::default(),
+    };
+    let b = ss_sigdb::encode(&body, 7, now, &key).unwrap();
+    ss_update::publish(&repo, &b, &key, now, 14 * 86_400, 2).unwrap();
+    std::fs::write(repo.join("secret.txt"), b"not served").unwrap();
+    let dir = repo.to_string_lossy().into_owned();
+    let Some(s) = start("defs", move |c| c.definitions_dir = Some(dir.clone())) else {
+        return;
+    };
+    // A device with no account updates through the mirror.
+    let client =
+        ss_sigdb::SigStore::open(tmp.path().join("client"), vec![key.verifying_key()]).unwrap();
+    let src = ss_update::HttpSource::new(&format!("{}/v1/definitions", s.base));
+    let (out, _) = ss_update::update(&src, &client, None, now, |_| Ok(())).unwrap();
+    assert!(matches!(out, ss_update::Outcome::Installed { to: 7, .. }));
+    let (out, _) = ss_update::update(&src, &client, None, now, |_| Ok(())).unwrap();
+    assert_eq!(out, ss_update::Outcome::UpToDate { version: 7 });
+    for bad in [
+        "/v1/definitions/secret.txt",
+        "/v1/definitions/../repo/secret.txt",
+        "/v1/definitions/bundles/8.ssdb",
+    ] {
+        assert_eq!(s.call("GET", bad, None, None).0, 404, "{bad}");
+    }
+}
+
+#[test]
+fn definitions_mirror_absent() {
+    let Some(s) = start("nodefs", |_| {}) else {
+        return;
+    };
+    assert_eq!(
+        s.call("GET", "/v1/definitions/manifest.ssm", None, None).0,
+        404
+    );
+}
