@@ -1,4 +1,4 @@
-# Automatic virus-definition updates and system cleaning (0.12.0)
+# Automatic virus-definition updates and system cleaning (0.12.0, updated in 0.12.1)
 
 ## Virus definitions are always kept up to date
 
@@ -32,7 +32,8 @@ installs update with no setup at all.
 | Delivery Optimization | its cache, older than 3 days | – |
 
 Automatic cleaning runs **weekly** by default (Off / Daily / Weekly / Monthly
-on the Performance page, `ssctl clean system --auto-days N`).
+on the Performance page, `ssctl clean system --auto-days N`; changing it needs
+administrator rights).
 
 Because the service runs with full rights, the cleaner is hardened against a
 local user trying to redirect it: only fixed system folders, never a path from
@@ -45,9 +46,9 @@ re-checked just before it is deleted.
 
 ### Android (Home → *Clean phone*)
 
-SecureShield's own cache always; with the optional *All files access*
-(Android 11+) or storage permission (8–10): leftover APK installers, unfinished
-downloads and temp files in Download and Bluetooth (older than a day), empty
-folders there, and thumbnail caches. Photos, videos, documents and music are
-never matched. *Free up more space* opens Android's own cleaner for other apps'
-caches, which no normal app may clear.
+SecureShield's own cache always. On Android 8–10, with the optional storage
+permission: leftover APK installers, unfinished downloads and temp files in
+Download and Bluetooth (older than a day), empty folders there, and thumbnail
+caches; photos, videos, documents and music are never matched. Android 11+
+allows that only with *All files access*, which SecureShield does not request.
+*Free up more space* opens Android's own cleaner for other apps' caches, which no normal app may clear.

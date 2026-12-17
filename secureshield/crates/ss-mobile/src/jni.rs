@@ -346,7 +346,10 @@ mod tests {
         drop(a);
         assert!(call("tick", &Value::Null).is_ok());
         assert!(call("setServer", &json!({"url": "http://evil.example"})).is_err());
-        assert!(call("setServer", &json!({"url": "http://127.0.0.1:9"})).is_err());
+        if !cfg!(feature = "dev-trust-store") {
+            // The test-only trust store also allows plain http to localhost.
+            assert!(call("setServer", &json!({"url": "http://127.0.0.1:9"})).is_err());
+        }
         assert!(call("setServer", &json!({"url": "https://account.example"})).is_ok());
     }
 }

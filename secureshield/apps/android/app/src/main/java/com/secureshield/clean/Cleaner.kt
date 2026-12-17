@@ -12,8 +12,8 @@ import java.nio.file.Files
 /**
  * Phone cleaning:
  *  - SecureShield's own cache (always);
- *  - with storage access (opt-in "All files access" on Android 11+, the
- *    storage permission before): leftover app installers, unfinished
+ *  - on Android 8-10 with the storage permission (opt-in): leftover app
+ *    installers, unfinished
  *    downloads and temp files in Download and Bluetooth, empty folders there,
  *    and the thumbnail caches Android rebuilds on its own. Photos, videos,
  *    documents and music are never matched;
@@ -24,7 +24,7 @@ import java.nio.file.Files
 class Cleaner(private val ctx: Context) {
 
     /** A file or folder found by a scan. */
-    data class Item(val file: File, val size: Long, val kind: Kind)
+    data class Item(val file: File, val size: Long, val kind: Kind, val modified: Long = 0L)
 
     enum class Kind(val label: String) {
         INSTALLER("Old app installers (APK)"),
@@ -39,11 +39,13 @@ class Cleaner(private val ctx: Context) {
         fun of(k: Kind) = items.filter { it.kind == k }
     }
 
+    /** Shared-storage cleaning is possible on this Android version (8-10). */
+    val canAskAccess: Boolean get() = Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+
     /** Whether the app may read and delete files in shared storage. */
-    fun hasAccess(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
-        else ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
-            PackageManager.PERMISSION_GRANTED
+    fun hasAccess(): Boolean = canAskAccess &&
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+        PackageManager.PERMISSION_GRANTED
 
     private fun caches() = listOfNotNull(ctx.cacheDir, ctx.codeCacheDir, ctx.externalCacheDir)
 
@@ -67,7 +69,9 @@ class Cleaner(private val ctx: Context) {
         for (d in listOf("DCIM/.thumbnails", "Pictures/.thumbnails", "Movies/.thumbnails")) {
             val dir = File(root, d)
             if (isDir(dir)) {
-                dir.listFiles()?.filter { isFile(it) }?.forEach { out += Item(it, it.length(), Kind.THUMBNAILS) }
+                dir.listFiles()?.filter { isFile(it) }?.forEach {
+                    out += Item(it, it.length(), Kind.THUMBNAILS, it.lastModified())
+                }
             }
         }
         return Scan(out)
@@ -85,7 +89,8 @@ class Cleaner(private val ctx: Context) {
                     removable++
                 }
             } else if (isFile(f)) {
-                classify(f.name, f.lastModified(), now)?.let { out += Item(f, f.length(), it); removable++ }
+                val m = f.lastModified()
+                classify(f.name, m, now)?.let { out += Item(f, f.length(), it, m); removable++ }
             }
         }
         return depth > 0 && removable == children.size
@@ -97,7 +102,10 @@ class Cleaner(private val ctx: Context) {
         // Files first, then folders deepest first (the scan lists them so).
         for (i in items.sortedBy { it.kind == Kind.EMPTY }) {
             val ok = if (i.kind == Kind.EMPTY) isDir(i.file) && (i.file.listFiles()?.isEmpty() == true) && i.file.delete()
-            else isFile(i.file) && i.file.delete()
+            // Re-checked right before deleting: a file replaced since the scan
+            // (a new download with the same name) is kept.
+            else isFile(i.file) && i.file.length() == i.size && i.file.lastModified() == i.modified &&
+                i.file.delete()
             if (ok) { n++; bytes += i.size }
         }
         return n to bytes

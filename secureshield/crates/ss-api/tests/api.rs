@@ -1730,7 +1730,15 @@ fn definitions_mirror_serves_a_verified_update() {
         "/v1/definitions/bundles/8.ssdb",
     ] {
         assert_eq!(s.call("GET", bad, None, None).0, 404, "{bad}");
-    }
+    } // One address cannot pull bundles without limit (memory / bandwidth).
+    let codes: Vec<u16> = (0..70)
+        .map(|_| {
+            s.call("GET", "/v1/definitions/bundles/7.ssdb", None, None)
+                .0
+        })
+        .collect();
+    assert!(codes.iter().take(55).all(|c| *c == 200), "{codes:?}");
+    assert_eq!(*codes.last().unwrap(), 429);
 }
 
 #[test]

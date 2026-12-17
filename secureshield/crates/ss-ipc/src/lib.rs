@@ -366,7 +366,6 @@ impl Request {
                 | Self::Account { .. }
                 | Self::SystemCleanStatus
                 | Self::SystemClean { .. }
-                | Self::SystemCleanAuto { .. }
         )
     }
 }
@@ -1039,6 +1038,8 @@ mod tests {
     #[test]
     fn user_allow_list() {
         assert!(Request::Status.allowed_for_user());
+        assert!(Request::SystemClean { categories: vec![] }.allowed_for_user());
+        assert!(!Request::SystemCleanAuto { days: 0 }.allowed_for_user());
         assert!(Request::ScanNow { full: false }.allowed_for_user());
         assert!(Request::Threats { limit: 10 }.allowed_for_user());
         assert!(Request::VpnConnect { gateway: None }.allowed_for_user());

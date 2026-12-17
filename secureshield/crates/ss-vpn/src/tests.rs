@@ -298,6 +298,9 @@ fn stealth_transport_survives_sustained_load() {
     let sink = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     sink.set_read_timeout(Some(Duration::from_millis(500)))
         .unwrap();
+    // A real gateway reads with a large buffer too; the default one drops
+    // a burst of 20 000 datagrams on loopback before this thread reads them.
+    let _ = socket2::SockRef::from(&sink).set_recv_buffer_size(crate::stealth::SOCK_BUF);
     let key = [3u8; 32];
     let cert = rcgen::generate_simple_self_signed(vec!["cdn.example".into()]).unwrap();
     let der = cert.cert.der().clone();
@@ -344,5 +347,6 @@ fn stealth_transport_survives_sustained_load() {
     {
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(counter.load(std::sync::atomic::Ordering::Relaxed) >= 19_000);
+    let got = counter.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(got >= 19_000, "only {got} of 20000 packets arrived");
 }

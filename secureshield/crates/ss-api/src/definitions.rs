@@ -7,14 +7,22 @@
 //! every bundle against the pinned release key, so a tampered file is
 //! rejected on the device.
 
+use crate::auth::ClientIp;
 use crate::App;
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use std::sync::Arc;
 
-/// Largest file served (a full bundle is far smaller).
-const MAX_FILE: u64 = 512 * 1024 * 1024;
+/// Largest file served: what a client accepts (`ss_update::MAX_ARTIFACT`).
+const MAX_FILE: u64 = 64 * 1024 * 1024 + 1024;
+/// Manifest checks per address and hour (clients check hourly; many devices
+/// can share one address behind NAT).
+const MANIFEST_PER_HOUR: u32 = 600;
+/// Bundle / delta downloads per address and hour.
+const FILES_PER_HOUR: u32 = 60;
+/// Files read into memory at the same time (bounds memory under load).
+static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
 
 fn digits(s: &str) -> bool {
     !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit())
@@ -44,13 +52,32 @@ pub fn allowed(path: &str) -> bool {
 }
 
 /// `GET /v1/definitions/{*path}`.
-pub async fn file(State(app): State<Arc<App>>, Path(path): Path<String>) -> Response {
+pub async fn file(
+    State(app): State<Arc<App>>,
+    ClientIp(ip): ClientIp,
+    Path(path): Path<String>,
+) -> Response {
     let Some(dir) = app.cfg.definitions_dir.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if !allowed(&path) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let manifest = path == "manifest.ssm";
+    let (bucket, limit) = if manifest {
+        ("defs-m", MANIFEST_PER_HOUR)
+    } else {
+        ("defs-f", FILES_PER_HOUR)
+    };
+    if !app
+        .limiter
+        .hit(&format!("{bucket}:{ip}"), limit, 3600, app.now())
+    {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
+    let Ok(_permit) = READS.acquire().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let full = std::path::Path::new(&dir).join(&path);
     let body = tokio::task::spawn_blocking(move || {
         let m = std::fs::metadata(&full).ok()?;
@@ -66,7 +93,7 @@ pub async fn file(State(app): State<Arc<App>>, Path(path): Path<String>) -> Resp
         return StatusCode::NOT_FOUND.into_response();
     };
     // The manifest changes with every release; bundles and deltas never do.
-    let cache = if path == "manifest.ssm" {
+    let cache = if manifest {
         "no-cache"
     } else {
         "public, max-age=31536000, immutable"

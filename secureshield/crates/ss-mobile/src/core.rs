@@ -58,6 +58,9 @@ pub struct Core {
     agent: Mutex<Agent>,
     cloud: Cloud,
     db: PathBuf,
+    /// One definition update at a time (hourly worker and "Update now"
+    /// share the signature store's files).
+    update_lock: Mutex<()>,
 }
 
 fn trusted(extra: &[String]) -> Result<Vec<VerifyingKey>> {
@@ -118,6 +121,7 @@ impl Core {
             agent: Mutex::new(Agent::new(store, kdf, Duration::from_secs(5))),
             cloud: Cloud::default(),
             db,
+            update_lock: Mutex::new(()),
         };
         if let Ok(b) = core.sigs.load_current() {
             core.activate(&b)?;
@@ -182,6 +186,7 @@ impl Core {
     /// # Errors
     /// Bad signature, older version, rules that do not compile.
     pub fn install_bundle(&self, bytes: &[u8]) -> Result<u64> {
+        let _one_at_a_time = lock(&self.update_lock);
         let b = self.sigs.install(bytes, Engine::validate)?;
         self.activate(&b)?;
         Ok(b.version)
@@ -209,6 +214,7 @@ impl Core {
     /// No source, network, verification or installation errors (also saved
     /// as `update.last_error`).
     pub fn update_definitions(&self) -> Result<Value> {
+        let _one_at_a_time = lock(&self.update_lock);
         let (source, last_seen) = {
             let a = lock(&self.agent);
             let last = a

@@ -2,8 +2,6 @@ package com.secureshield.ui
 
 import android.Manifest
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
 import android.os.storage.StorageManager
 import android.provider.Settings
 import android.text.format.Formatter
@@ -52,7 +50,7 @@ fun CleanSection(act: MainActivity) {
         }
     }
     val askLegacy = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { rescan() }
-    // Rescan when the user comes back from the "All files access" screen.
+    // Rescan when the user comes back to the app (permission dialog, other apps).
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val o = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) rescan() }
@@ -62,22 +60,20 @@ fun CleanSection(act: MainActivity) {
 
     Section("Clean phone") {
         Text(
-            "Removes leftover app installers, unfinished downloads and temp files from Download and Bluetooth, " +
-                "empty folders there, thumbnail caches and SecureShield's own cache. Photos, videos, documents " +
-                "and music are never touched.",
+            if (cleaner.canAskAccess) {
+                "Removes leftover app installers, unfinished downloads and temp files from Download and " +
+                    "Bluetooth, empty folders there, thumbnail caches and SecureShield's own cache. Photos, " +
+                    "videos, documents and music are never touched."
+            } else {
+                "Clears SecureShield's cache. For other apps' caches, old downloads and unused apps, use " +
+                    "Android's own cleaner below."
+            },
             style = MaterialTheme.typography.bodySmall,
         )
-        if (!access) {
-            OutlinedButton(onClick = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val i = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${act.packageName}"))
-                    runCatching { act.startActivity(i) }.onFailure {
-                        act.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                    }
-                } else {
-                    askLegacy.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                }
-            }) { Text("Allow file access to find junk") }
+        if (cleaner.canAskAccess && !access) {
+            OutlinedButton(onClick = { askLegacy.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) }) {
+                Text("Allow storage access to find junk")
+            }
         }
         val s = scan
         if (busy) {

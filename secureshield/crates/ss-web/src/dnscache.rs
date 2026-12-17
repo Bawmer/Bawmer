@@ -326,6 +326,15 @@ impl Resolver {
         }
         let start = self.preferred.load(Ordering::Relaxed) % ups.len();
         let order: Vec<SocketAddr> = ups[start..].iter().chain(&ups[..start]).copied().collect();
+        // Our own random query ID upstream (with the random source port of a
+        // fresh socket): an off-path attacker cannot reuse the client's ID to
+        // spoof an answer, which the cache would otherwise keep for its TTL.
+        let client_id = [query[0], query[1]];
+        let mut id = [0u8; 2];
+        getrandom::getrandom(&mut id).ok()?;
+        let mut upstream_query = query.to_vec();
+        upstream_query[..2].copy_from_slice(&id);
+        let query = &upstream_query[..];
         let sock = Sockets::new(&order).ok()?;
         let t0 = Instant::now();
         let deadline = t0 + timeout;
@@ -367,7 +376,7 @@ impl Resolver {
                     let rcode = resp[3] & 0x0f;
                     if rcode == 2 || rcode == 5 {
                         // SERVFAIL / REFUSED: try the next one right away.
-                        fallback.get_or_insert_with(|| resp.to_vec());
+                        fallback.get_or_insert_with(|| with_id(resp, client_id));
                         failed += 1;
                         next_send = Instant::now();
                         continue;
@@ -383,7 +392,7 @@ impl Resolver {
                         let rtt = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
                         self.srtt_us.store(rtt, Ordering::Relaxed);
                     }
-                    return Some(resp.to_vec());
+                    return Some(with_id(resp, client_id));
                 }
                 Ok(None) => {}
                 Err(_) => {
@@ -395,6 +404,13 @@ impl Resolver {
             }
         }
     }
+}
+
+/// The upstream answer with the client's query ID put back.
+fn with_id(resp: &[u8], id: [u8; 2]) -> Vec<u8> {
+    let mut r = resp.to_vec();
+    r[..2].copy_from_slice(&id);
+    r
 }
 
 fn canonical(a: SocketAddr) -> (IpAddr, u16) {
@@ -606,6 +622,35 @@ mod tests {
             }
         });
         a
+    }
+
+    #[test]
+    fn upstream_sees_a_random_id_and_the_client_gets_its_own_back() {
+        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let up = s.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 1500];
+            while let Ok((n, from)) = s.recv_from(&mut b) {
+                seen2.lock().unwrap().push([b[0], b[1]]);
+                let _ = s.send_to(&response(&b[..n], 60, false), from);
+            }
+        });
+        let r = Resolver::new(vec![up]);
+        let q = build_query(0x1234, "example.com", 1);
+        let p = parse_query(&q).unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            let a = r
+                .exchange_udp(&q, &p, Duration::from_secs(2), None)
+                .unwrap();
+            assert_eq!(&a[..2], &[0x12, 0x34], "client's id restored");
+            ids.push(seen.lock().unwrap().last().copied().unwrap());
+        }
+        assert!(ids.iter().any(|i| *i != [0x12, 0x34]), "{ids:?}");
+        ids.dedup();
+        assert!(ids.len() > 1, "fresh id per query: {ids:?}");
     }
 
     #[test]

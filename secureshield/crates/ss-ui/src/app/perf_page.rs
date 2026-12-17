@@ -874,7 +874,8 @@ impl App {
                     ui.radio_value(&mut days, d, tr(&format!("sc.auto.{d}")));
                 }
                 if days != info.auto_days {
-                    self.system_request(ss_ipc::Request::SystemCleanAuto { days });
+                    // Changing the schedule is an administrator setting (UAC).
+                    self.admin(&["clean", "system", "--auto-days", &days.to_string()]);
                     if let Some(Ok(i)) = &mut lock(&self.pf.shared).system {
                         i.auto_days = days;
                     }
