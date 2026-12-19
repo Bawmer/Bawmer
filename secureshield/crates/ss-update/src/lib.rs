@@ -310,6 +310,8 @@ impl HttpSource {
             .timeout(Duration::from_secs(120))
             .user_agent(concat!("SecureShield-Updater/", env!("CARGO_PKG_VERSION")))
             .redirects(3)
+            // An https source never follows a redirect to plain http.
+            .https_only(base.starts_with("https://"))
             .build();
         Self {
             base: base.trim_end_matches('/').to_owned(),

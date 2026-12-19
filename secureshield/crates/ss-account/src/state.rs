@@ -509,7 +509,8 @@ pub fn install_id(store: &Store, month: &str) -> Result<String> {
 /// `bawmer/bawmer` repository, served by GitHub (see
 /// `tools/publish-definitions.sh`). Every file is verified against the pinned
 /// release key, so the host is not trusted.
-pub const PUBLIC_UPDATE_SOURCE: &str = "https://raw.githubusercontent.com/bawmer/bawmer/definitions";
+pub const PUBLIC_UPDATE_SOURCE: &str =
+    "https://raw.githubusercontent.com/bawmer/bawmer/definitions";
 
 /// Update location: `SS_UPDATE_SOURCE` at build time, else the public server.
 pub const DEFAULT_UPDATE_SOURCE: Option<&str> = match option_env!("SS_UPDATE_SOURCE") {

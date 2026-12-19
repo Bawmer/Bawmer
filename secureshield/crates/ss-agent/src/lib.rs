@@ -970,11 +970,22 @@ impl Agent {
             .map(|b| (b.version, b.published_at))
     }
 
-    /// Whether the active signatures are older than [`STALE_SIGNATURES_SECS`].
+    /// Whether the active signatures are out of date: none are installed, or
+    /// they are older than [`STALE_SIGNATURES_SECS`] and no update check in
+    /// that time confirmed them as the latest signed release. (Definitions are
+    /// published when they change, with a manifest valid for up to a year, so
+    /// the bundle's own age alone does not mean that something newer exists.)
     pub fn signatures_stale(&self) -> bool {
         let now_s = u64::try_from(now()).unwrap_or(0);
+        let fresh = |t: u64| now_s.saturating_sub(t) <= STALE_SIGNATURES_SECS;
+        let confirmed = self
+            .update_status()
+            .ok()
+            .and_then(|s| s.last_success)
+            .and_then(|t| u64::try_from(t).ok())
+            .is_some_and(fresh);
         self.signature_info()
-            .is_none_or(|(_, published)| now_s.saturating_sub(published) > STALE_SIGNATURES_SECS)
+            .is_none_or(|(_, published)| !fresh(published) && !confirmed)
     }
 
     // ---- schedules -----------------------------------------------------------

@@ -496,7 +496,7 @@ fn service(data_dir: &Path, cmd: ServiceCmd) -> CmdResult {
                         .and_then(|p| i64::try_from(p).ok())
                 ),
                 if st.signatures_stale {
-                    "  — STALE (older than 7 days)"
+                    "  — STALE (not confirmed current in the last 7 days)"
                 } else {
                     ""
                 }

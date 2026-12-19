@@ -400,6 +400,16 @@ fn update_from_repository_and_realtime_scan() {
         .unwrap()
     };
     assert!(a.signatures_stale(), "fixture bundle is published at t=0");
+    // An old bundle that a recent check confirmed as the latest is current;
+    // a confirmation older than the stale limit is not.
+    a.store()
+        .set_setting("update.last_success", &(now_s - 3_600).to_string())
+        .unwrap();
+    assert!(!a.signatures_stale(), "confirmed by a check an hour ago");
+    a.store()
+        .set_setting("update.last_success", &(now_s - 8 * 86_400).to_string())
+        .unwrap();
+    assert!(a.signatures_stale(), "last confirmed 8 days ago");
     ss_update::publish(&repo, &fresh(1, BASELINE), &f.key, now_s, 86_400, 1).unwrap();
     ss_update::publish(&repo, &fresh(2, &rules), &f.key, now_s, 86_400, 1).unwrap();
     a.set_update_source(&repo.to_string_lossy()).unwrap();
