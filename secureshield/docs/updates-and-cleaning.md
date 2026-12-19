@@ -1,22 +1,23 @@
-# Automatic virus-definition updates and system cleaning (0.12.0, updated in 0.12.2)
+# Automatic virus-definition updates and system cleaning (0.12.0, updated in 0.12.3)
 
 ## Virus definitions are always kept up to date
 
 | | Windows / Linux | Android |
 |---|---|---|
-| Source | `update.source` if set, else the build's `SS_UPDATE_SOURCE`, else the free public server **https://bawmer.github.io/secureshield-definitions** | same |
+| Source | `update.source` if set, else the build's `SS_UPDATE_SOURCE`, else the free public server **https://raw.githubusercontent.com/bawmer/bawmer/definitions** | same |
 | How often | every hour (`ssctl update --set-interval 1-24`), first check 30 s after start | every hour (WorkManager, needs a network) and at app start |
 | After a failure | retried after 5, 10, 20, 40 min, then hourly | retried from 5 min with exponential backoff |
 | Manual | Dashboard → *Check for updates*, `ssctl update` | Home → *Update now* |
 | Safety | manifest, bundles and deltas are verified against the pinned release key; nothing changes on any error | same (native core) |
 
-**Free update server (default since 0.12.2).** The public GitHub repository
-`Bawmer/secureshield-definitions` holds the definitions source (`signatures/`).
-Its workflow runs every day and on every change: it builds a new bundle, signs
-it with the release key (Actions secret `SS_SIGNING_KEY`), publishes it with a
-14-day manifest and serves it on GitHub Pages for free. To add definitions, edit
-`signatures/` there. If the job stops, clients keep their definitions and show
-them as out of date after 14 days.
+**Free update server (default since 0.12.3).** The `definitions` branch of the
+public repository bawmer/bawmer holds the signed repository, and GitHub serves it
+for free. To publish new definitions, edit `signatures/` and run
+`SS_SIGNING_KEY=<release key> tools/publish-definitions.sh`: it builds and signs a
+new bundle, makes deltas, checks the result like a fresh install would and pushes
+the branch. A publish is valid for 365 days; publish again before then, or apps
+show their definitions as out of date. The host is not trusted: every file is
+verified against the pinned release key.
 
 **Own server (optional).** Publish with `ssctl sigdb publish` into `SS_SIG_DIR`. Caddy
 serves the same signed repository at `/sig/` and `/v1/definitions/` (manifest

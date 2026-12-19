@@ -95,8 +95,8 @@ URLs or account data are stored. *Legal basis:* consent (Art. 6(1)(a)), which yo
 time in Settings. *Kept:* 90 days.
 
 ### 4.10 Updates
-The apps download signed signature and web-filter updates once an hour from GitHub Pages
-(`bawmer.github.io`, operated by GitHub, Inc.). Only your IP address and standard request data reach
+The apps download signed signature and web-filter updates once an hour from GitHub
+(`raw.githubusercontent.com`, operated by GitHub, Inc.). Only your IP address and standard request data reach
 GitHub; no account data, file or scan result is sent. GitHub may log these requests under its own
 privacy statement. If you set your own update server, the apps download from it instead.
 
