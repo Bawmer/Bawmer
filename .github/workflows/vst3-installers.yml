@@ -1,0 +1,111 @@
+name: VST3 installers (Windows)
+
+on:
+  push:
+    paths: ["stem-studio/**", "mastering-compressor/**", ".github/workflows/vst3-installers.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PLUGINVAL: https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  stem-studio:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the plugin
+        run: |
+          cmake -S stem-studio/plugin -B build
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build --config Release --parallel 4
+          exit $LASTEXITCODE
+      - name: Plugin tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Build the setup program
+        run: |
+          pip wheel --no-deps -w wheel ./stem-studio
+          if ($LASTEXITCODE) { exit 1 }
+          choco install innosetup -y --no-progress
+          $wheel = (Get-ChildItem wheel/stemstudio-*.whl).FullName
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DPluginDir=$pwd\build\StemStudio_artefacts\Release\VST3" "/DEngineWheel=$wheel" stem-studio/plugin/installer/StemStudio.iss
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StemStudio-VST3-Setup
+          path: stem-studio/plugin/installer/output/*.exe
+          if-no-files-found: error
+      - name: Run the setup program
+        run: |
+          $setup = (Get-ChildItem stem-studio/plugin/installer/output/*.exe).FullName
+          $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TYPE=full /LOG=setup.log' -PassThru -Wait
+          Get-Content setup.log -Tail 25
+          if ($p.ExitCode) { throw "setup returned $($p.ExitCode)" }
+          foreach ($f in "$env:CommonProgramFiles\VST3\Stem Studio.vst3\Contents\x86_64-win\Stem Studio.vst3", "$env:LOCALAPPDATA\StemStudio\env\Scripts\pythonw.exe") {
+            if (-not (Test-Path $f)) { throw "missing: $f" }
+          }
+      - name: pluginval on the installed plugin
+        run: |
+          Invoke-WebRequest $env:PLUGINVAL -OutFile pv.zip; Expand-Archive pv.zip pv
+          $p = Start-Process pv/pluginval.exe '--strictness-level 10 --validate-in-process --timeout-ms 600000 --validate "C:\Program Files\Common Files\VST3\Stem Studio.vst3"' -PassThru -Wait -NoNewWindow
+          exit $p.ExitCode
+      - name: Real split, plugin to installed engine
+        run: |
+          & "$env:LOCALAPPDATA\StemStudio\env\Scripts\python.exe" stem-studio/tools/smoke_audio.py smoke.wav
+          $env:STEMSTUDIO_E2E = "$pwd\smoke.wav"
+          & build/plugin_tests_artefacts/Release/plugin_tests.exe
+          $code = $LASTEXITCODE
+          Get-Content "$env:LOCALAPPDATA\StemStudio\engine.log" -Tail 30
+          exit $code
+      - name: Install over a running engine, then uninstall
+        run: |
+          $setup = (Get-ChildItem stem-studio/plugin/installer/output/*.exe).FullName
+          $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TYPE=full' -PassThru -Wait
+          if ($p.ExitCode) { throw "setup returned $($p.ExitCode)" }
+          & "$env:LOCALAPPDATA\StemStudio\env\Scripts\python.exe" -I -c "import stemstudio; print(stemstudio.__version__)"
+          if ($LASTEXITCODE) { throw 'engine broken after reinstall' }
+          Start-Process "$env:ProgramFiles\Stem Studio\unins000.exe" '/VERYSILENT' -Wait
+          if (Test-Path "$env:CommonProgramFiles\VST3\Stem Studio.vst3") { throw 'plugin left behind' }
+
+  lumen:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the plugin
+        run: |
+          # static runtime: no Visual C++ redistributable needed on the user's machine
+          cmake -S mastering-compressor -B build -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build --config Release --parallel 4
+          exit $LASTEXITCODE
+      - name: Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Build the setup program
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DArtefacts=$pwd\build\LumenMC64_artefacts\Release" mastering-compressor/installer/LumenMC64.iss
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumenMC64-VST3-Setup
+          path: mastering-compressor/installer/output/*.exe
+          if-no-files-found: error
+      - name: Install, validate, uninstall
+        run: |
+          $setup = (Get-ChildItem mastering-compressor/installer/output/*.exe).FullName
+          $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TYPE=full' -PassThru -Wait
+          if ($p.ExitCode) { throw "setup returned $($p.ExitCode)" }
+          if (-not (Test-Path "$env:ProgramFiles\Lumen MC-64\Lumen MC-64.exe")) { throw 'standalone missing' }
+          Invoke-WebRequest $env:PLUGINVAL -OutFile pv.zip; Expand-Archive pv.zip pv
+          $p = Start-Process pv/pluginval.exe '--strictness-level 10 --validate-in-process --timeout-ms 600000 --validate "C:\Program Files\Common Files\VST3\Lumen MC-64.vst3"' -PassThru -Wait -NoNewWindow
+          if ($p.ExitCode) { throw 'pluginval failed' }
+          Start-Process "$env:ProgramFiles\Lumen MC-64\unins000.exe" '/VERYSILENT' -Wait
+          if (Test-Path "$env:CommonProgramFiles\VST3\Lumen MC-64.vst3") { throw 'plugin left behind' }

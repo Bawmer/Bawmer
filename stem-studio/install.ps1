@@ -7,6 +7,14 @@ $venv = Join-Path $app 'env'
 $python = Join-Path $venv 'Scripts\python.exe'
 New-Item -ItemType Directory -Force $app | Out-Null
 
+# The plugin's background engine may still be loaded and would lock the files we replace.
+Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object { $_.CommandLine -like '*-m stemstudio*' } | ForEach-Object {
+    if ($_.CommandLine -notlike '*--engine*') { throw 'Stem Studio is open. Close it, then run this installer again.' }
+    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+}
+Remove-Item (Join-Path $app 'engine.json') -ErrorAction SilentlyContinue
+Start-Sleep 1
+
 function Run([string]$what, [scriptblock]$block) {
     Write-Host "`n$what" -ForegroundColor Cyan
     & $block
@@ -32,7 +40,10 @@ if (-not (Test-Path $uv)) {
 Run 'Creating the Python environment' { & $uv venv --clear --python 3.12 $venv }
 # "auto" selects the CUDA build that matches the installed driver.
 Run 'Installing PyTorch (about 3 GB with CUDA)' { & $uv pip install --python $python --torch-backend auto torch }
-Run 'Installing Stem Studio' { & $uv pip install --python $python --torch-backend auto $PSScriptRoot }
+# The setup program ships a ready-made package; a source checkout is built here.
+$package = Get-ChildItem (Join-Path $PSScriptRoot '*.whl') -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+if (-not $package) { $package = $PSScriptRoot }
+Run 'Installing Stem Studio' { & $uv pip install --python $python --torch-backend auto $package }
 Run 'Installing the piano model' { & $uv pip install --python $python --no-deps transkun==2.0.1 }
 
 Run 'Checking the GPU' {

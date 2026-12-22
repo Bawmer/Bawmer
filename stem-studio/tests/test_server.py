@@ -1,6 +1,9 @@
 import json
+import threading
 import time
+from pathlib import Path
 
+import httpx
 import numpy as np
 import pytest
 import soundfile as sf
@@ -78,3 +81,36 @@ def test_page_and_info(client):
     assert "Stem Studio" in client.get("/").text
     info = client.get("/api/info").json()
     assert info["max_stems"] == 18 and len(info["stems"]) == 54
+
+
+def test_plugin_job_reads_the_file_in_place(client, tmp_path, song):
+    source = tmp_path / "Recorded.wav"
+    sf.write(source, song.T, 44100, subtype="FLOAT")
+    body = {"path": str(source), "title": "Verse", "settings": {**SETTINGS, "bpm": 128}}
+    assert client.post("/api/jobs/local", json=body).status_code == 403  # header missing
+    r = client.post("/api/jobs/local", json=body, headers=H)
+    assert r.status_code == 201
+    job = wait(client, r.json()["id"])
+    assert job["state"] == "done" and job["title"] == "Verse"
+    assert json.loads((Path(job["folder"]) / "session.json").read_text("utf-8"))["bpm"] == 128
+    assert source.exists()  # the user's recording is not ours to delete
+
+    assert client.post("/api/jobs/local", json={**body, "path": "Recorded.wav"}, headers=H).status_code == 404
+    assert client.post("/api/jobs/local", json={**body, "settings": {"x": 1}}, headers=H).status_code == 422
+
+
+def test_engine_announces_itself_and_leaves_when_unused(tmp_path, fake_models, monkeypatch):
+    from stemstudio import app, models
+
+    monkeypatch.setattr(models, "data_dir", lambda: tmp_path / "home")
+    monkeypatch.setattr(app, "IDLE_SECONDS", 3)
+    runner = threading.Thread(target=app.launch, kwargs={"out": tmp_path / "out", "engine": True})
+    runner.start()
+    file = tmp_path / "home" / "engine.json"
+    deadline = time.monotonic() + 20
+    while not file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    port = json.loads(file.read_text("utf-8"))["port"]
+    assert httpx.get(f"http://127.0.0.1:{port}/api/info", trust_env=False).json()["plugin_api"] == 1
+    runner.join(30)
+    assert not runner.is_alive() and not file.exists()

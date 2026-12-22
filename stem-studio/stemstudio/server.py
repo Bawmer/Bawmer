@@ -8,7 +8,9 @@ import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,12 +20,14 @@ import soundfile as sf
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from . import __version__, gpu, models, pipeline, stems
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
 HEADER = "x-stem-studio"
+PLUGIN_API = 1  # raised when the VST3 plugin and this server stop understanding each other
 
 
 @dataclass
@@ -32,6 +36,7 @@ class Job:
     title: str
     settings: pipeline.Settings
     source: Path
+    owned: bool = True  # source is our temporary copy and is deleted afterwards
     state: str = "queued"  # queued, running, done, failed, cancelled
     progress: float = 0.0
     message: str = "Waiting"
@@ -40,7 +45,19 @@ class Job:
 
     def public(self) -> dict:
         return {"id": self.id, "title": self.title, "state": self.state, "progress": round(self.progress, 4),
-                "message": self.message, "stems": len(self.settings.stems) if self.settings else None}
+                "message": self.message, "stems": len(self.settings.stems) if self.settings else None,
+                "folder": str(self.folder) if self.folder else None}
+
+    def discard_source(self) -> None:
+        if self.owned:
+            self.source.unlink(missing_ok=True)
+
+
+class LocalFile(BaseModel):
+    """A job from the VST3 plugin, which runs on this computer and can name the file directly."""
+    path: str
+    title: str
+    settings: dict = {}
 
 
 class Studio:
@@ -52,9 +69,8 @@ class Studio:
         self.jobs: dict[str, Job] = {}
         self.lock = threading.Lock()
         self.queue: queue.Queue[Job] = queue.Queue()
-        self.uploads = models.data_dir() / "uploads"
-        shutil.rmtree(self.uploads, ignore_errors=True)  # leftovers of a crashed run
-        self.uploads.mkdir(parents=True, exist_ok=True)
+        # One folder per process: the app and the plugin's engine may run at the same time.
+        self.uploads = Path(tempfile.mkdtemp(prefix="stemstudio-"))
         self.restore()
         threading.Thread(target=self._work, daemon=True, name="separator").start()
 
@@ -70,7 +86,7 @@ class Studio:
         known = {j.folder for j in self.jobs.values()}
         for _, folder, title in sorted(found, key=lambda f: f[0]):
             if folder not in known:
-                job = Job(uuid.uuid4().hex, title, None, None, "done", 1.0, "Done", folder)
+                job = Job(uuid.uuid4().hex, title, None, None, False, "done", 1.0, "Done", folder)
                 self.jobs[job.id] = job
 
     def set_output(self, folder: Path) -> None:
@@ -85,6 +101,9 @@ class Studio:
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
         self.config_path.write_text(json.dumps({"output": str(folder)}), encoding="utf-8")
 
+    def busy(self) -> bool:
+        return any(j.state in ("queued", "running") for j in list(self.jobs.values()))
+
     def add(self, job: Job) -> None:
         with self.lock:
             self.jobs[job.id] = job
@@ -95,7 +114,7 @@ class Studio:
         while True:
             job = self.queue.get()
             if job.stop.is_set():
-                job.source.unlink(missing_ok=True)
+                job.discard_source()
                 continue
             job.state = "running"
 
@@ -115,7 +134,7 @@ class Studio:
                 log.exception("Job failed")
                 job.message, job.state = f"Unexpected error: {e}", "failed"
             finally:
-                job.source.unlink(missing_ok=True)
+                job.discard_source()
 
 
 def load_output(default: Path) -> Path:
@@ -129,6 +148,7 @@ def create_app(out: Path, pick_folder=None) -> FastAPI:
     app = FastAPI(title="Stem Studio", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     studio = Studio(out)
     app.state.studio = studio
+    app.state.last_request = time.monotonic()
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -138,6 +158,7 @@ def create_app(out: Path, pick_folder=None) -> FastAPI:
             return JSONResponse({"detail": "Forbidden"}, 403)
         if request.method not in ("GET", "HEAD") and HEADER not in request.headers:
             return JSONResponse({"detail": "Forbidden"}, 403)
+        app.state.last_request = time.monotonic()
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -160,7 +181,7 @@ def create_app(out: Path, pick_folder=None) -> FastAPI:
     @app.get("/api/info")
     def info() -> dict:
         return {
-            "version": __version__, "gpu": gpu.info(), "max_stems": stems.MAX_STEMS, "presets": stems.PRESETS,
+            "version": __version__, "plugin_api": PLUGIN_API, "gpu": gpu.info(), "max_stems": stems.MAX_STEMS, "presets": stems.PRESETS,
             "members": stems.MEMBERS, "output": str(studio.out), "can_pick_folder": pick_folder is not None,
             "stems": [{"id": s.id, "label": s.label, "group": s.group, "midi": s.midi is not None,
                        "color": pipeline.COLORS[s.group],
@@ -187,6 +208,19 @@ def create_app(out: Path, pick_folder=None) -> FastAPI:
             source.unlink(missing_ok=True)
             raise HTTPException(507, f"The file could not be stored: {e}") from None
         job = Job(job_id, Path(name).stem or "Untitled", parsed, source)
+        studio.add(job)
+        return job.public()
+
+    @app.post("/api/jobs/local", status_code=201)
+    def create_local(body: LocalFile) -> dict:
+        try:
+            parsed = pipeline.Settings(**body.settings)
+        except (ValueError, TypeError) as e:
+            raise HTTPException(422, str(e)) from None
+        source = Path(body.path)
+        if not source.is_absolute() or not source.is_file():
+            raise HTTPException(404, "The audio file no longer exists.")
+        job = Job(uuid.uuid4().hex, body.title or source.stem, parsed, source, owned=False)
         studio.add(job)
         return job.public()
 

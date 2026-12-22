@@ -18,6 +18,24 @@ stem is used (about 78 MB per instrument, 25 MB kept). Everything lives in
 
 Linux: install [uv](https://docs.astral.sh/uv/), then run `./install.sh`.
 
+## VST3 plugin (Windows)
+
+Run `StemStudio-VST3-Setup`. It installs the plugin into `C:\Program Files\Common Files\VST3` and the separation
+engine with the desktop app into your user account, so the steps above are not needed.
+
+![Plugin](docs/plugin.png)
+
+1. Put *Stem Studio* on the master or an audio track as an audio effect. It does not change the sound passing through.
+2. Press **Record** and play the song; recording starts and stops with your DAW. Or drop an audio file into the window.
+3. Press **Split**. The work runs outside the DAW on your GPU, so you can keep working.
+4. Listen with Solo and Mute, then drag single stems, single MIDI parts or everything into your project.
+
+A recording takes over the project tempo, so its MIDI lines up with your bars. The window shows the bar at which the
+recording began; place the stems there. Recordings are kept in `Music\Stem Studio\Recordings`.
+The engine starts by itself and closes after ten minutes without use. Its log is `%LOCALAPPDATA%\StemStudio\engine.log`.
+
+The plugin uses JUCE 8 (AGPLv3 or commercial licence). Distributing it closed-source needs a JUCE licence.
+
 ## What you get
 
 ```

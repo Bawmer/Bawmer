@@ -60,6 +60,7 @@ ctest --test-dir build -C Release --output-on-failure
   libxext-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev`
 
 Plugins are written to `build/LumenMC64_artefacts/Release/{VST3,AU,Standalone}`.
+`installer/LumenMC64.iss` packs the Windows build into a setup program (`.github/workflows/vst3-installers.yml` builds and tests it).
 `.github/workflows/mastering-compressor.yml` builds, runs the DSP tests and validates the
 plugins with pluginval (and auval on macOS) on Windows, macOS and Linux.
 

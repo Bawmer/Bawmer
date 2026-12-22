@@ -9,19 +9,20 @@ from pathlib import Path
 from . import __version__, stems
 
 
-def _log_to_file() -> None:
+def _log_to_file(name: str) -> None:
     """The desktop shortcut runs pythonw.exe, which has no stdout or stderr at all."""
     if sys.stderr is None or sys.stdout is None:
         from .models import data_dir
 
         data_dir().mkdir(parents=True, exist_ok=True)
-        log = open(data_dir() / "stemstudio.log", "w", encoding="utf-8", buffering=1)
+        log = open(data_dir() / name, "w", encoding="utf-8", buffering=1)
         sys.stdout = sys.stdout or log
         sys.stderr = sys.stderr or log
 
 
 def main() -> int:
-    _log_to_file()
+    # the app and the plugin's engine can run side by side, so each has its own log
+    _log_to_file("engine.log" if "--engine" in sys.argv else "stemstudio.log")
     ap = argparse.ArgumentParser(prog="stemstudio", description="Split a mix into up to 18 stems plus MIDI.")
     ap.add_argument("files", nargs="*", type=Path, help="audio files; without files the app window opens")
     ap.add_argument("-o", "--out", type=Path, default=None, help="output folder")
@@ -36,6 +37,7 @@ def main() -> int:
     ap.add_argument("--device", default="auto", help="auto, cuda, cuda:1, cpu")
     ap.add_argument("--list", action="store_true", help="list stem ids")
     ap.add_argument("--browser", action="store_true", help="use the browser instead of an app window")
+    ap.add_argument("--engine", action="store_true", help="no window: serve the VST3 plugin, exit when unused")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--version", action="version", version=__version__)
     a = ap.parse_args()
@@ -48,7 +50,7 @@ def main() -> int:
     if not a.files:
         from .app import launch
 
-        return launch(port=a.port, browser=a.browser, out=a.out)
+        return launch(port=a.port, browser=a.browser, out=a.out, engine=a.engine)
 
     from . import pipeline
 

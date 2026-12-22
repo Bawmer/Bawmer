@@ -5,3 +5,4 @@ cmake-build-*/
 .idea/
 *.png
 !docs/screenshot.png
+installer/output/

@@ -1,7 +1,10 @@
 """Desktop shell: a native window (WebView2 on Windows) around the local server."""
 from __future__ import annotations
 
+import json
 import logging
+import os
+import shutil
 import socket
 import threading
 import time
@@ -10,12 +13,42 @@ from pathlib import Path
 
 import uvicorn
 
+from . import __version__, models
 from .server import create_app, load_output
 
 log = logging.getLogger(__name__)
+IDLE_SECONDS = 600  # the plugin's engine leaves, and frees its memory, after this long unused
 
 
-def launch(port: int = 0, browser: bool = False, out: Path | None = None) -> int:
+def _announce(port: int) -> Path:
+    """Tell the VST3 plugin where this server listens."""
+    file = models.data_dir() / "engine.json"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    draft = file.with_name(f"engine-{os.getpid()}.tmp")
+    draft.write_text(json.dumps({"port": port, "pid": os.getpid(), "version": __version__}), encoding="utf-8")
+    draft.replace(file)
+    return file
+
+
+def _withdraw(file: Path) -> None:
+    try:
+        if json.loads(file.read_text("utf-8"))["pid"] == os.getpid():
+            file.unlink()
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # already replaced by another instance
+
+
+def _wait_until_idle(app, thread: threading.Thread) -> None:
+    while thread.is_alive():
+        thread.join(1)
+        if app.state.studio.busy():
+            app.state.last_request = time.monotonic()
+        elif time.monotonic() - app.state.last_request > IDLE_SECONDS:
+            return
+
+
+def launch(port: int = 0, browser: bool = False, out: Path | None = None, engine: bool = False) -> int:
+    """`engine`: no window at all, only the server for the VST3 plugin."""
     from .__main__ import default_output
 
     sock = socket.socket()
@@ -24,7 +57,7 @@ def launch(port: int = 0, browser: bool = False, out: Path | None = None) -> int
     holder: dict = {}
 
     webview = None
-    if not browser:
+    if not browser and not engine:
         try:
             import webview
         except ImportError:
@@ -41,6 +74,7 @@ def launch(port: int = 0, browser: bool = False, out: Path | None = None) -> int
     thread.start()
     while not server.started and thread.is_alive():
         time.sleep(0.05)
+    announced = _announce(sock.getsockname()[1]) if thread.is_alive() else None
     print(f"Stem Studio is running at {url}", flush=True)
 
     if webview:
@@ -51,7 +85,9 @@ def launch(port: int = 0, browser: bool = False, out: Path | None = None) -> int
         except Exception:
             log.exception("No app window available, using the browser")
             webview = None
-    if not webview:
+    if engine:
+        _wait_until_idle(app, thread)
+    elif not webview:
         webbrowser.open(url)
         try:
             while thread.is_alive():
@@ -65,5 +101,8 @@ def launch(port: int = 0, browser: bool = False, out: Path | None = None) -> int
     deadline = time.monotonic() + 20
     while any(j.state == "running" for j in studio.jobs.values()) and time.monotonic() < deadline:
         time.sleep(0.1)
+    if announced:
+        _withdraw(announced)
     server.should_exit = True
+    shutil.rmtree(studio.uploads, ignore_errors=True)
     return 0
