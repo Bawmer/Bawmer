@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -21,6 +22,7 @@ ASSETS = Path(__file__).parent / "assets"
 MANIFEST = json.loads((ASSETS / "mega53.json").read_text())
 _PREFIX = "mask_estimators.0."
 _lock = threading.Lock()
+RETRIES = 6
 
 
 def data_dir() -> Path:
@@ -69,6 +71,32 @@ def _download(url: str, dest: Path, sha256: str, tick: Callable[[int, int], None
         raise
 
 
+def _wait_time(error: requests.RequestException, attempt: int) -> float | None:
+    """Seconds until a retry makes sense, or None when the error is permanent."""
+    reply = getattr(error, "response", None)
+    if reply is not None and reply.status_code != 429 and reply.status_code < 500:
+        return None
+    asked = reply.headers.get("retry-after", "") if reply is not None else ""
+    return min(float(asked), 300) if asked.isdigit() else 5 * 2**attempt
+
+
+def _download_patiently(url, dest, sha256, tick, cancelled, waiting: Callable[[], None]) -> None:
+    """Ride out rate limits and dropped connections: a first run fetches up to 20 files."""
+    for attempt in range(RETRIES + 1):
+        try:
+            return _download(url, dest, sha256, tick, cancelled)
+        except requests.RequestException as e:
+            wait = _wait_time(e, attempt)
+            if wait is None or attempt == RETRIES:
+                raise RuntimeError("The models could not be downloaded from huggingface.co. Check the internet "
+                                   f"connection and try again; finished downloads are kept. ({e})") from e
+        waiting()
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            cancelled()
+            time.sleep(min(0.25, max(0.0, end - time.monotonic())))
+
+
 def _save(obj, path: Path) -> None:
     tmp = path.with_suffix(".tmp")
     torch.save(obj, tmp)
@@ -92,8 +120,10 @@ def ensure(stems, progress: Callable[[float, str], None] = lambda f, m: None, ca
                    f"/v1/bs_mega_53stem_{stem}_mvsep.ckpt")
             tmp = model_dir() / f"{stem}.download"
             message = f"Downloading model {i + 1} of {len(todo)}"
-            _download(url, tmp, MANIFEST["sha256"][stem],
-                      lambda d, t: progress((i + (d / t if t else 0)) / len(todo), message), cancelled)
+            _download_patiently(
+                url, tmp, MANIFEST["sha256"][stem],
+                lambda d, t: progress((i + (d / t if t else 0)) / len(todo), message), cancelled,
+                lambda: progress(i / len(todo), "Model server is busy, retrying shortly"))
             try:
                 install(stem, tmp)
             finally:

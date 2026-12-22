@@ -119,3 +119,33 @@ def test_catalogue():
 def test_bad_selections(bad):
     with pytest.raises(ValueError):
         stems.validate(bad)
+
+
+def _failing_server(monkeypatch, status, headers):
+    calls = []
+
+    def get(url, **kw):
+        calls.append(url)
+        reply = models.requests.Response()
+        reply.status_code, reply.url = status, url
+        reply.headers.update(headers)
+        reply.close = lambda: None
+        return reply
+
+    monkeypatch.setattr(models.requests, "get", get)
+    return calls
+
+
+def test_rate_limit_is_retried(monkeypatch):
+    calls = _failing_server(monkeypatch, 429, {"retry-after": "0"})
+    messages = []
+    with pytest.raises(RuntimeError, match="could not be downloaded"):
+        models.ensure(["kick"], lambda f, m: messages.append(m))
+    assert len(calls) == models.RETRIES + 1 and any("busy" in m for m in messages)
+
+
+def test_permanent_download_error_is_not_retried(monkeypatch):
+    calls = _failing_server(monkeypatch, 404, {})
+    with pytest.raises(RuntimeError, match="could not be downloaded"):
+        models.ensure(["kick"])
+    assert len(calls) == 1
