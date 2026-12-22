@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fork } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { prepareFolder } from '../engine/audio.js';
 import { ensureModel } from '../engine/models.js';
 import { ensurePack, nvidiaStatus } from '../engine/nvidia.js';
 
@@ -87,18 +88,21 @@ ipcMain.handle('pick-folder', async (e, current) => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: current || app.getPath('music') }); return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.on('reveal', (e, file) => { if (own(e) && typeof file === 'string' && fs.existsSync(file)) shell.showItemInFolder(path.resolve(file)); });
+const folder = (dir) => typeof dir === 'string' && path.isAbsolute(dir) ? path.resolve(dir) : HOME();
+const attempt = (e, work) => { try { work(); } catch (x) { e.sender.send('notice', x.message); } };
+ipcMain.on('open-folder', (e, dir) => { if (own(e)) attempt(e, () => shell.openPath(prepareFolder(folder(dir)))); });
 /** A DAW project keeps pointing at the dragged file, so it gets a permanent copy: the cache is cleaned up. */
-function keep(wav) {
-  const dir = path.join(HOME(), 'Stems'); fs.mkdirSync(dir, { recursive: true }); const { name } = path.parse(wav);
+function keep(wav, root) {
+  const dir = prepareFolder(path.join(folder(root), 'Stems')); const { name } = path.parse(wav);
   for (let i = 1; ; i++) { const f = path.join(dir, name + (i > 1 ? ` (${i})` : '') + '.wav'); if (!fs.existsSync(f)) { fs.copyFileSync(wav, f); return f; } if (sameFile(f, wav)) return f; }
 }
 function sameFile(a, b) {
   if (fs.statSync(a).size !== fs.statSync(b).size) return false; const x = fs.openSync(a, 'r'), y = fs.openSync(b, 'r'), p = Buffer.alloc(1 << 22), q = Buffer.alloc(1 << 22);
   try { for (;;) { const n = fs.readSync(x, p), m = fs.readSync(y, q); if (n !== m || !p.subarray(0, n).equals(q.subarray(0, m))) return false; if (!n) return true; } } finally { fs.closeSync(x); fs.closeSync(y); }
 }
-ipcMain.on('drag', (e, wav) => { if (own(e) && inside(CACHE, wav) && fs.existsSync(wav)) e.sender.startDrag({ file: keep(wav), icon: nativeImage.createFromPath(path.join(ROOT, 'ui', 'drag.png')) }); });
+ipcMain.on('drag', (e, wav, dir) => { if (own(e) && inside(CACHE, wav) && fs.existsSync(wav)) attempt(e, () => e.sender.startDrag({ file: keep(wav, dir), icon: nativeImage.createFromPath(path.join(ROOT, 'ui', 'drag.png')) })); });
 ipcMain.on('copy', (e, text) => { if (own(e) && typeof text === 'string') clipboard.writeText(text.slice(0, 20000)); });
-ipcMain.handle('info', () => ({ version: app.getVersion(), music: HOME() }));
+ipcMain.handle('info', () => ({ version: app.getVersion(), music: HOME(), oldMusic: path.join(path.dirname(HOME()), 'Lumen Master') }));
 
 /** Decoded audio is large: remove the least recently used entries, never the models. */
 function trimCache() {

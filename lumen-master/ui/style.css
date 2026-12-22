@@ -60,3 +60,5 @@ dialog { background: var(--panel); color: var(--text); border: 1px solid var(--l
 @media (max-height: 800px), (max-width: 1240px) { .wave { height: 90px; } .knob svg { width: 54px; height: 54px; } #work { padding-top: 12px; gap: 9px; } .meters .screen { min-height: 80px; } }
 .gpu.bad { color: #f3cf9c; }
 #report { max-width: 560px; max-height: 260px; overflow: auto; padding: 12px; border-radius: 6px; background: #111316; font-size: 12px; white-space: pre-wrap; user-select: text; }
+.render { border-top: 1px solid var(--line); padding: 12px 6px 0; } .render h3 { font-size: 12px; font-weight: 600; color: var(--dim); } .render > div { display: flex; gap: 6px; }
+#render-open { all: unset; box-sizing: border-box; width: 100%; cursor: pointer; font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; max-height: 4.2em; overflow: hidden; margin: 3px 0 7px; border-radius: 4px; } #render-open:hover { color: var(--amber); } #render-open:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }

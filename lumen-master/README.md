@@ -26,6 +26,9 @@ Needs about 8 GB RAM for stem splitting. Mastering alone is light.
 5. **Match a reference…** moves the tone (and, if you want, the loudness) to a finished song.
 6. **Export master**, or **Export all masters** for the whole list: WAV 16/24/32-bit, FLAC, AIFF, MP3 320.
 
+**Render folder** (bottom left) is where everything goes: masters and stems directly, dragged stems in `Stems`, stem
+mixes in `Mixes`. Click the path to open it. The default is `Music\Bub Leon Mastering`.
+
 *Keep the loop point seamless* is for loops and samples: same length to the sample, no click when repeating.
 
 The mastering decisions come from measurements (BS.1770 loudness, spectrum, crest factor, stereo image), not

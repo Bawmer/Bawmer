@@ -17,6 +17,12 @@ async function run(engine, method, args, onProgress, onJob) {
 const cur = () => state.current;
 const fail = (e) => { if (!e.cancelled) { console.error(e); toast(e.message, { bad: true }); } };
 
+// ---- render folder ----------------------------------------------------------------------------
+/** Masters and stems are written here, dragged stems to its Stems folder and stem mixes to its Mixes folder. */
+function showFolder() { const b = $('#render-open'); b.textContent = prefs.dir; b.title = `Open ${prefs.dir}`; $('#render-default').hidden = prefs.dir === state.info.music; }
+function setFolder(dir) { prefs.dir = dir; savePrefs(); showFolder(); }
+async function changeFolder() { const p = await api.pickFolder(prefs.dir); if (p) setFolder(p); return !!p; }
+
 // ---- tracks ---------------------------------------------------------------------------------
 const freshSettings = () => Object.fromEntries(Object.keys(VERSIONS).map((v) => [v, versionSettings(v)]));
 function persist() { localStorage.session = JSON.stringify(state.tracks.filter((t) => t.file).map((t) => ({ file: t.file, version: t.version, settings: t.settings, ref: t.ref && { name: t.ref.name, octaves: t.ref.octaves, lufs: t.ref.lufs } }))); }
@@ -248,7 +254,7 @@ async function renderStems() {
       const toggle = (k, label, title) => el('button', { className: (k === 'solo' ? 'solo ' : '') + (x[k] ? 'on' : ''), title, 'aria-label': `${title} ${x.name}`, 'aria-pressed': !!x[k], onclick: () => { x[k] = !x[k]; sendMix(); renderStems(); } }, label);
       const slider = (k, min, max, step, text) => { const l = el('label', {}, text(x[k] ?? 0)); return el('div', {}, l, el('input', { type: 'range', min, max, step, value: x[k] ?? 0, 'aria-label': `${k === 'vol' ? 'Volume' : 'Pan'} ${x.name}`, oninput: (e) => { x[k] = +e.target.value; l.textContent = text(x[k]); sendMix(); }, ondblclick: (e) => { x[k] = 0; e.target.value = 0; l.textContent = text(0); sendMix(); } })); };
       row.append(el('strong', {}, x.name), el('div', { className: 'ms' }, toggle('mute', 'M', 'Mute'), toggle('solo', 'S', 'Solo')), el('div', { className: 'screen' }, c), slider('vol', -30, 12, 0.5, (v) => `${v > 0 ? '+' : ''}${num(v)} dB`), slider('pan', -100, 100, 1, (v) => v ? `${Math.abs(v)} ${v < 0 ? 'left' : 'right'}` : 'Centre'),
-        el('button', { className: 'btn small grip', draggable: true, title: 'Drag this stem into your DAW or a folder', ondragstart: (e) => { e.preventDefault(); api.drag(x.wav); } }, 'Drag to DAW')); return row;
+        el('button', { className: 'btn small grip', draggable: true, title: 'Drag this stem into your DAW or a folder', ondragstart: (e) => { e.preventDefault(); api.drag(x.wav, prefs.dir); } }, 'Drag to DAW')); return row;
     }),
     el('p', { className: 'hint' }, `All stems together equal the original. ${s.rate / 1000} kHz, computed on ${s.card || 'the processor'}.`)); frame.sig = '';
 }
@@ -270,7 +276,7 @@ async function split() {
   } catch (e) { state.busy = null; fail(e); }
   renderStems(); renderTransport();
 }
-async function bounce() { const t = cur(); try { const { file } = await run('audio', 'bounce', { parts: parts(t.stems), name: `${t.name} mix`, dir: state.info.music + '/Mixes' }); await addFiles([file]); const n = state.tracks.find((x) => x.file === file); state.tab = 'master'; await select(n); renderTransport(); } catch (e) { fail(e); } }
+async function bounce() { const t = cur(); try { const { file } = await run('audio', 'bounce', { parts: parts(t.stems), name: `${t.name} mix`, dir: prefs.dir + '/Mixes' }); await addFiles([file]); const n = state.tracks.find((x) => x.file === file); state.tab = 'master'; await select(n); renderTransport(); } catch (e) { fail(e); } }
 
 // ---- export ---------------------------------------------------------------------------------
 const choice = (value, options, onchange) => el('select', { onchange: (e) => onchange(e.target.value) }, ...options.map(([v, l]) => el('option', { value: v, selected: String(v) === String(value) }, l)));
@@ -278,7 +284,7 @@ const field = (label, ...c) => el('div', { className: 'field' }, el('span', {}, 
 const FORMATS = [['wav24', 'WAV 24-bit'], ['wav16', 'WAV 16-bit'], ['wav32', 'WAV 32-bit float'], ['flac24', 'FLAC 24-bit'], ['aiff24', 'AIFF 24-bit'], ['mp3', 'MP3 320 kbit/s']];
 function dialog(title, fields, action, go) {
   const d = $('#export-dialog'), path = el('span', { title: prefs.dir }, prefs.dir);
-  const folder = field('Folder', el('div', { className: 'folder' }, path, el('button', { type: 'button', className: 'btn small', onclick: async () => { const p = await api.pickFolder(prefs.dir); if (p) { prefs.dir = p; path.textContent = path.title = p; savePrefs(); } } }, 'Change')));
+  const folder = field('Folder', el('div', { className: 'folder' }, path, el('button', { type: 'button', className: 'btn small', onclick: async () => { if (await changeFolder()) path.textContent = path.title = prefs.dir; } }, 'Change')));
   $('form', d).replaceChildren(el('h2', {}, title), ...fields, folder, el('div', { className: 'actions' }, el('button', { className: 'btn', value: 'cancel' }, 'Cancel'), el('button', { className: 'btn primary', value: 'ok', autofocus: true, onclick: (e) => { e.preventDefault(); savePrefs(); d.close(); go(); } }, action))); d.showModal();
 }
 function exportMasters(tracks) {
@@ -315,7 +321,8 @@ const choose = async () => addFiles(await api.openFiles(true)); $('#add').onclic
 let depth = 0; const isFiles = (e) => e.dataTransfer?.types.includes('Files');
 addEventListener('dragenter', (e) => { if (isFiles(e)) { depth++; document.body.classList.add('dragging'); } }); addEventListener('dragleave', (e) => { if (isFiles(e) && --depth <= 0) { depth = 0; document.body.classList.remove('dragging'); } });
 addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => { e.preventDefault(); depth = 0; document.body.classList.remove('dragging'); addFiles([...e.dataTransfer.files].map(api.pathOf).filter(Boolean)); });
-state.info = await api.info(); prefs.dir ||= state.info.music;
+state.info = await api.info(); if (!prefs.dir || prefs.dir === state.info.oldMusic) prefs.dir = state.info.music; showFolder(); api.onNotice((text) => toast(text, { bad: true }));
+$('#render-change').onclick = changeFolder; $('#render-open').onclick = () => api.openFolder(prefs.dir); $('#render-default').onclick = () => setFolder(state.info.music);
 window.__lumen = { state, player, addFiles, loadRef, prefs }; // used by the UI test
 frame(); renderTracks();
 const saved = stored('session', []); if (saved.length) addFiles(saved.map((s) => s.file), saved.map(({ file, ...s }) => s));

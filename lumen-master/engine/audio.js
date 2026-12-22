@@ -79,6 +79,11 @@ export const FORMATS = {
 };
 
 /** Never overwrites: "Song.wav" becomes "Song (2).wav". */
+/** Creates the folder if needed and makes sure it can be written: drives get unplugged, folders get protected. */
+export function prepareFolder(dir) {
+  try { fs.mkdirSync(dir, { recursive: true }); const t = path.join(dir, `.write-test-${process.pid}-${Date.now()}`); fs.writeFileSync(t, ''); fs.rmSync(t); return dir; }
+  catch { throw new Error(`The render folder ${dir} cannot be used. Connect the drive or choose another folder.`); }
+}
 export function freeName(dir, name, ext) {
   const safe = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '') || 'Untitled';
   for (let i = 1; ; i++) { const f = path.join(dir, safe + (i > 1 ? ` (${i})` : '') + '.' + ext); if (!fs.existsSync(f)) return f; }

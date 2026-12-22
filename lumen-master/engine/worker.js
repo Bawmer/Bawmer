@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { decodeTo, readWav, writeWav, writeAudio, overview, freeName } from './audio.js';
+import { decodeTo, readWav, writeWav, writeAudio, overview, freeName, prepareFolder } from './audio.js';
 import { analyze } from '../dsp/analysis.js';
 import { measure } from '../dsp/loudness.js';
 import { solve, renderMaster } from '../dsp/master.js';
@@ -40,7 +40,7 @@ const methods = {
   },
   solve({ wav, analysis, settings, reference }) { const { L, R } = load(wav); return solve(L, R, fix(analysis), settings, reference); },
   async exportMaster({ track, settings, reference, dir, format, rate, name, loop }, { progress }) {
-    let { wav, analysis } = track, a, tmp = null; analysis = fix(analysis);
+    prepareFolder(dir); let { wav, analysis } = track, a, tmp = null; analysis = fix(analysis);
     try {
       if (rate && rate !== analysis.fs) {
         // Converting first keeps the true-peak ceiling exact at the delivery rate.
@@ -94,7 +94,7 @@ const methods = {
   },
   /** items: [{ name, parts: [{ wav, gain, pan }] }] – single stems, or several mixed together. */
   async exportMix({ items, dir, format }, { progress, signal }) {
-    const done = items.map((it) => ({ name: it.name, audio: mix(it.parts) }));
+    prepareFolder(dir); const done = items.map((it) => ({ name: it.name, audio: mix(it.parts) }));
     // One common trim keeps the balance between stems when a peak would clip in a fixed-point file.
     let peak = 0; for (const d of done) for (const c of [d.audio.L, d.audio.R]) for (let i = 0; i < c.length; i++) { const v = Math.abs(c[i]); if (v > peak) peak = v; }
     const g = peak > 0.999 && format !== 'wav32' ? 0.999 / peak : 1, files = [];
@@ -107,7 +107,7 @@ const methods = {
   },
   /** Stem balance → a new track that can be mastered. */
   bounce({ parts, name, dir }) {
-    fs.mkdirSync(dir, { recursive: true });
+    prepareFolder(dir);
     const { L, R, fs: rate } = mix(parts), file = freeName(dir, name, 'wav'); writeWav(file, L, R, rate, 32); return { file };
   },
 };

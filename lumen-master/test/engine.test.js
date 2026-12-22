@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { fork } from 'node:child_process';
-import { decodeTo, readWav, writeWav, writeAudio, ffmpeg, FORMATS } from '../engine/audio.js';
+import { decodeTo, readWav, writeWav, writeAudio, ffmpeg, FORMATS, prepareFolder } from '../engine/audio.js';
 import { separate, SEGMENT, mismatch } from '../engine/separate.js';
 import { testCard } from '../engine/gputest.js';
 import zlib from 'node:zlib';
@@ -93,6 +93,9 @@ test('a card that hangs falls back, and Cancel works while it is busy', async ()
 test('card test: passes, reports wrong stems and reports a failing card', async () => {
   const good = async () => ({ async infer(x, y) { four.forEach((_, s) => { for (let i = 0; i < 2 * SEGMENT; i++) y[s * 2 * SEGMENT + i] = x[i] * 0.1 * (s + 1); }); return y; }, async release() {} }), wrong = async () => ({ async infer(x, y) { y.fill(0.1); return y; }, async release() {} }), dead = async () => { throw Object.assign(new Error('no'), { detail: 'CUDA failure 100' }); }, o = { openProcessor: fake(four) };
   const a = await testCard(model, good, o); assert.ok(a.ok && a.speed > 0 && a.difference < 1e-5); assert.equal((await testCard(model, wrong, o)).ok, false); assert.equal((await testCard(model, dead, o)).detail, 'CUDA failure 100');
+});
+test('render folder: created when missing, clear message when unusable', () => {
+  const d = path.join(tmp, 'Neuer Ordner', 'Käse'); prepareFolder(d); assert.deepEqual(fs.readdirSync(d), []); const f = path.join(tmp, 'file'); fs.writeFileSync(f, ''); assert.throws(() => prepareFolder(path.join(f, 'x')), /cannot be used/);
 });
 test('splitting can be cancelled', async () => {
   const [L, R] = song(20, 44100), c = new AbortController(); await assert.rejects(separate(L, R, model, { signal: c.signal, open: fake(four), onProgress: () => c.abort() }), { name: 'Cancelled' });

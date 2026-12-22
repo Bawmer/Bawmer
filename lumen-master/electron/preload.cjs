@@ -14,7 +14,9 @@ contextBridge.exposeInMainWorld('lumen', {
   openFiles: (multi) => ipcRenderer.invoke('open-files', multi),
   pickFolder: (current) => ipcRenderer.invoke('pick-folder', current),
   reveal: (file) => ipcRenderer.send('reveal', file),
-  drag: (wav) => ipcRenderer.send('drag', wav),
+  drag: (wav, dir) => ipcRenderer.send('drag', wav, dir),
+  openFolder: (dir) => ipcRenderer.send('open-folder', dir),
+  onNotice: (show) => ipcRenderer.on('notice', (_e, text) => show(text)),
   copy: (text) => ipcRenderer.send('copy', text),
   info: () => ipcRenderer.invoke('info'),
 });
