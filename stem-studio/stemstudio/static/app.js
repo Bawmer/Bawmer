@@ -87,7 +87,7 @@ function renderPicker() {
 const HINTS = {
   fast: 'One pass. Good for a quick check.',
   studio: 'Two overlapping passes. The recommended balance.',
-  max: 'Eight passes, about four times as long as Studio.',
+  max: 'Eight passes in full precision. At least four times as long as Studio.',
 };
 
 function renderReady() {

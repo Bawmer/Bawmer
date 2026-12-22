@@ -48,7 +48,7 @@ acoustic and electric guitar, piano, electric piano, organ, synth, strings, bras
 | --- | --- | --- |
 | Fast | 1 | checking a song |
 | Studio | 2 | default |
-| Max | 8 | final version, about 4x the time of Studio |
+| Max | 8 | final version, full 32-bit precision, at least 4x the time of Studio |
 
 The number of stems hardly changes the processing time, because the expensive part of the network runs once.
 

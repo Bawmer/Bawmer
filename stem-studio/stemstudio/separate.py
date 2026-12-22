@@ -19,9 +19,10 @@ MIN_CHUNK = 5 * SAMPLE_RATE
 class Quality:
     overlap: int
     tta: bool = False  # average with the channel-swapped pass
+    full_precision: bool = False
 
 
-QUALITY = {"fast": Quality(1), "studio": Quality(2), "max": Quality(4, tta=True)}
+QUALITY = {"fast": Quality(1), "studio": Quality(2), "max": Quality(4, tta=True, full_precision=True)}
 
 
 def pick_device(name: str = "auto") -> torch.device:
@@ -40,7 +41,7 @@ def _batch_size(device: torch.device) -> int:
 
 
 def _window(chunk: int, step: int) -> torch.Tensor:
-    """Flat top with raised-cosine flanks as long as the overlap; tiny floor avoids 0/0."""
+    """Flat top with raised-cosine flanks as long as the overlap."""
     fade = min(chunk - step, chunk // 2)
     w = torch.ones(chunk)
     ramp = torch.sin(torch.linspace(0, torch.pi / 2, fade + 2)[1:-1]) ** 2
@@ -49,11 +50,10 @@ def _window(chunk: int, step: int) -> torch.Tensor:
     return w
 
 
-def _overlap_add(audio, n, chunk, step, trunk, heads, sink, device, tta, progress, cancelled) -> None:
+def _overlap_add(audio, n, chunk, step, trunk, heads, sink, device, quality, progress, cancelled) -> None:
     names = list(heads)
-    amp = None
-    if device.type == "cuda":
-        amp = torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
+    # float16, not bfloat16: its rounding error in the stems is about 20 dB lower.
+    amp = torch.float16 if device.type == "cuda" and not quality.full_precision else None
 
     lead = chunk - step  # every real sample is covered by full-overlap windows
     padded = np.pad(audio, ((0, 0), (lead, lead + chunk)), mode="reflect" if n > lead + chunk else "constant")
@@ -70,7 +70,10 @@ def _overlap_add(audio, n, chunk, step, trunk, heads, sink, device, tta, progres
         group = starts[i: i + batch]
         x = torch.from_numpy(np.stack([padded[:, s: s + chunk] for s in group]).astype(np.float32))
         try:
-            out = _infer(x.to(device), trunk, heads, amp, tta)
+            out = _infer(x.to(device), trunk, heads, amp, quality.tta)
+            if amp is not None and not torch.isfinite(out).all():
+                log.warning("Half precision overflowed, repeating this chunk in full precision")
+                out = _infer(x.to(device), trunk, heads, None, quality.tta)
         except torch.cuda.OutOfMemoryError:
             torch.cuda.empty_cache()
             if batch == 1:
@@ -125,7 +128,7 @@ def run(audio, trunk, heads, make_sink, device, quality=QUALITY["studio"], progr
     while True:
         step = chunk // quality.overlap if quality.overlap > 1 else chunk - chunk // 10
         try:
-            _overlap_add(audio, audio.shape[1], chunk, step, trunk, heads, make_sink(), device, quality.tta,
+            _overlap_add(audio, audio.shape[1], chunk, step, trunk, heads, make_sink(), device, quality,
                          progress, cancelled)
             return chunk
         except torch.cuda.OutOfMemoryError:
