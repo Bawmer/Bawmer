@@ -5,9 +5,10 @@ import { Player, fetchWav } from './player.js';
 import { $, el, clock, num, toast, surface, knob } from './widgets.js';
 
 const api = window.lumen, player = new Player();
+function stored(key, empty) { try { return JSON.parse(localStorage[key]) ?? empty; } catch { return empty; } }
 const css = (n) => getComputedStyle(document.documentElement).getPropertyValue('--' + n).trim();
 const state = { tracks: [], current: null, tab: 'master', master: true, match: true, loop: null, info: null, models: {}, model: 'fast', shifts: 1, gpu: localStorage.gpu !== 'off', nvidia: null, busy: null };
-const prefs = Object.assign({ format: 'wav24', rate: 0, dir: '', stemFormat: 'wav24', loop: false }, JSON.parse(localStorage.prefs || '{}'));
+const prefs = Object.assign({ format: 'wav24', rate: 0, dir: '', stemFormat: 'wav24', loop: false }, stored('prefs', {}));
 const savePrefs = () => { localStorage.prefs = JSON.stringify(prefs); };
 async function run(engine, method, args, onProgress, onJob) {
   const { job, promise } = api.run(engine, method, args, onProgress); onJob?.(job); const r = await promise;
@@ -22,7 +23,7 @@ function persist() { localStorage.session = JSON.stringify(state.tracks.filter((
 
 async function addFiles(files, saved = null) {
   for (const [i, file] of files.entries()) {
-    if (state.tracks.some((t) => t.file === file)) { select(state.tracks.find((t) => t.file === file)); continue; }
+    const known = state.tracks.find((t) => t.file === file); if (known) { if (!known.loading) await refresh(known); continue; }
     const t = { file, name: file.split(/[\\/]/).pop().replace(/\.[^.]+$/, ''), version: 'modern', settings: freshSettings(), solved: {}, ref: null, stems: null, loading: true, ...saved?.[i] };
     state.tracks.push(t); renderTracks();
     try {
@@ -32,6 +33,14 @@ async function addFiles(files, saved = null) {
     } catch (e) { state.tracks = state.tracks.filter((x) => x !== t); renderTracks(); toast(`${t.name}: ${e.message}`, { bad: true }); }
   }
   persist();
+}
+/** The same file again: a mix exported anew from the DAW replaces the old audio and keeps the settings. */
+async function refresh(t) {
+  try {
+    const r = await run('audio', 'import', { file: t.file }); if (r.analysis.lufs === null) r.analysis.lufs = -Infinity; if (!state.tracks.includes(t)) return;
+    if (r.key !== t.key) { Object.assign(t, r, { solved: {}, stems: null }); toast(`${t.name} was reloaded. Your settings are kept.`); if (t === cur()) state.current = null; }
+    await select(t);
+  } catch (e) { fail(e); }
 }
 function removeTrack(t) {
   const i = state.tracks.indexOf(t); state.tracks.splice(i, 1); persist();
@@ -117,8 +126,8 @@ function renderRef() {
   $('#ref-box').replaceChildren(...(t.ref ? [el('em', { title: t.ref.name }, t.ref.name), el('button', { className: 'btn small', title: 'Use the loudness of the reference', onclick: () => { const v = Math.max(-20, Math.min(-5, Math.round(t.ref.lufs * 2) / 2)); knobs.loudness.set(v); changed('loudness', v); } }, `Match ${num(t.ref.lufs)} LUFS`), el('button', { className: 'btn small', onclick: () => setRef(null) }, 'Clear')]
     : [el('button', { className: 'btn small', id: 'ref', onclick: async () => { const [f] = await api.openFiles(false); if (f) loadRef(f); } }, 'Match a reference…')]));
 }
-async function loadRef(file) { const t = cur(); try { toast('Analysing the reference…'); const r = await run('audio', 'import', { file }); setRef({ name: r.name, octaves: r.analysis.octaves, lufs: r.analysis.lufs, curve: r.analysis.curve }, t); } catch (e) { fail(e); } }
-function setRef(ref, t = cur()) { t.ref = ref; if (ref) { t.settings[t.version].balance = 100; } else t.settings[t.version].balance = versionSettings(t.version).balance; if (t === cur()) { renderRef(); syncKnobs(); sendConfig(); solveAll(t); } persist(); }
+async function loadRef(file) { const t = cur(); try { toast('Analysing the reference…'); const r = await run('audio', 'import', { file }); if (!Number.isFinite(r.analysis.lufs) || r.analysis.lufs === null) throw new Error('The reference is silent. Choose another file.'); setRef({ name: r.name, octaves: r.analysis.octaves, lufs: r.analysis.lufs, curve: r.analysis.curve }, t); } catch (e) { fail(e); } }
+function setRef(ref, t = cur()) { t.ref = ref; for (const v of Object.keys(VERSIONS)) t.settings[v].balance = ref ? 100 : versionSettings(v).balance; if (t === cur()) { renderRef(); syncKnobs(); sendConfig(); solveAll(t); } persist(); }
 
 // ---- transport ------------------------------------------------------------------------------
 function renderTransport() {
@@ -252,7 +261,7 @@ async function split() {
   } catch (e) { state.busy = null; fail(e); }
   renderStems(); renderTransport();
 }
-async function bounce() { const t = cur(); try { const { file } = await run('audio', 'bounce', { parts: parts(t.stems), name: `${t.name} mix` }); await addFiles([file]); const n = state.tracks.find((x) => x.file === file); state.tab = 'master'; await select(n); renderTransport(); } catch (e) { fail(e); } }
+async function bounce() { const t = cur(); try { const { file } = await run('audio', 'bounce', { parts: parts(t.stems), name: `${t.name} mix`, dir: state.info.music + '/Mixes' }); await addFiles([file]); const n = state.tracks.find((x) => x.file === file); state.tab = 'master'; await select(n); renderTransport(); } catch (e) { fail(e); } }
 
 // ---- export ---------------------------------------------------------------------------------
 const choice = (value, options, onchange) => el('select', { onchange: (e) => onchange(e.target.value) }, ...options.map(([v, l]) => el('option', { value: v, selected: String(v) === String(value) }, l)));
@@ -273,7 +282,7 @@ function exportMasters(tracks) {
     const jobs = tracks.flatMap((t) => (which === 'all' ? Object.keys(VERSIONS) : [t.version]).map((v) => ({ t, v }))); state.exporting = true; renderTransport(); const b = $('#export'); let last = null, bad = 0, info = '';
     for (const [i, { t, v }] of jobs.entries()) {
       const label = (p) => { b.textContent = `Exporting ${jobs.length > 1 ? `${i + 1} of ${jobs.length}, ` : ''}${Math.round(p * 100)}%`; }; label(0);
-      try { const r = await run('audio', 'exportMaster', { track: { file: t.file, wav: t.wav, analysis: t.analysis }, settings: settings(t, v), reference: t.ref, dir: prefs.dir, format: prefs.format, rate: prefs.rate, name: `${t.name} (${VERSIONS[v].name} master)`, loop: prefs.loop }, (p) => label(p.value)); last = r.file; info = `${num(r.lufs)} LUFS, ${num(r.truePeak)} dBTP`; }
+      try { const r = await run('audio', 'exportMaster', { track: { key: t.key, file: t.file, wav: t.wav, analysis: t.analysis }, settings: settings(t, v), reference: t.ref, dir: prefs.dir, format: prefs.format, rate: prefs.rate, name: `${t.name} (${VERSIONS[v].name} master)`, loop: prefs.loop }, (p) => label(p.value)); last = r.file; info = `${num(r.lufs)} LUFS, ${num(r.truePeak)} dBTP`; }
       catch (e) { bad++; toast(`${t.name}: ${e.message}`, { bad: true }); }
     }
     state.exporting = false; renderTransport(); if (last) toast(jobs.length === 1 ? `Exported at ${info}.` : `${jobs.length - bad} masters exported.`, { action: ['Show in folder', () => api.reveal(last)] });
@@ -300,4 +309,4 @@ addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop'
 state.info = await api.info(); prefs.dir ||= state.info.music;
 window.__lumen = { state, player, addFiles, loadRef, prefs }; // used by the UI test
 frame(); renderTracks();
-const saved = JSON.parse(localStorage.session || '[]'); if (saved.length) addFiles(saved.map((s) => s.file), saved.map(({ file, ...s }) => s));
+const saved = stored('session', []); if (saved.length) addFiles(saved.map((s) => s.file), saved.map(({ file, ...s }) => s));

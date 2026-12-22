@@ -23,15 +23,21 @@ export class Player extends EventTarget {
 /** Loads a cached 32-bit float stereo WAV as two channels. */
 export async function fetchWav(file) {
   const res = await fetch('/media?f=' + encodeURIComponent(file)); if (!res.ok) throw new Error('The cached audio is missing. Add the file again.');
-  const b = await res.arrayBuffer(), v = new DataView(b); let p = 12, rate = 44100;
-  while (p + 8 <= b.byteLength) {
-    const id = String.fromCharCode(...new Uint8Array(b, p, 4)), size = v.getUint32(p + 4, true), d = p + 8;
-    if (id === 'fmt ') rate = v.getUint32(d + 4, true);
-    if (id === 'data') {
-      const n = Math.floor(Math.min(size, b.byteLength - d) / 8), src = d % 4 ? new Float32Array(b.slice(d, d + n * 8)) : new Float32Array(b, d, n * 2), L = new Float32Array(n), R = new Float32Array(n);
-      for (let i = 0; i < n; i++) { L[i] = src[2 * i]; R[i] = src[2 * i + 1]; } return { rate, L, R };
+  // Read as a stream: long files would not fit into one buffer next to their two channels.
+  const reader = res.body.getReader(); let rest = new Uint8Array(0), rate = 44100, L = null, R = null, at = 0, end = false; const length = +res.headers.get('content-length') || 0; let seen = 0;
+  const more = async () => { const { done, value } = await reader.read(); if (done) { end = true; return; } seen += value.length; if (!rest.length) rest = value; else { const j = new Uint8Array(rest.length + value.length); j.set(rest); j.set(value, rest.length); rest = j; } };
+  const need = async (n) => { while (rest.length < n && !end) await more(); return rest.length >= n; }, skip = (n) => { rest = rest.subarray(n); }, u32 = (o) => new DataView(rest.buffer, rest.byteOffset).getUint32(o, true);
+  await need(12); skip(12);
+  while (await need(8)) {
+    const id = String.fromCharCode(...rest.subarray(0, 4)); let size = u32(4);
+    if (id !== 'data') { await need(8 + size + (size & 1)); if (id === 'fmt ') rate = u32(12); skip(8 + size + (size & 1)); continue; }
+    skip(8); const left = length ? length - (seen - rest.length) : size; if (size >= 0xffffff00 || size > left) size = left;
+    const n = Math.floor(size / 8); L = new Float32Array(n); R = new Float32Array(n);
+    while (at < n && await need(8)) {
+      const m = Math.min(n - at, rest.length >> 3), f = rest.byteOffset % 4 ? new Float32Array(rest.slice(0, m * 8).buffer) : new Float32Array(rest.buffer, rest.byteOffset, m * 2);
+      for (let i = 0; i < m; i++) { L[at + i] = f[2 * i]; R[at + i] = f[2 * i + 1]; } at += m; skip(m * 8);
     }
-    p = d + size + (size & 1);
+    if (at === n) { reader.cancel(); return { rate, L, R }; } break;
   }
   throw new Error('The cached audio is damaged. Add the file again.');
 }

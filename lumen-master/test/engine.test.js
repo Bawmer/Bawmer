@@ -56,7 +56,18 @@ test('GPU: verified once, wrong or failing cards fall back to the processor', as
   const oom = await separate(L, R, model, { gpu: card(0.1, 1), open }); assert.equal(oom.device, 'cpu'); assert.match(oom.reason, /memory/); same(oom);
   assert.equal(mismatch([NaN], [1]), Infinity);
 });
+test('a silent passage does not disqualify a good card', async () => {
+  const n = SEGMENT * 3, L = new Float32Array(n); for (let i = 0; i < n; i++) L[i] = i < SEGMENT * 0.9 || i > SEGMENT * 2.1 ? Math.sin(i * 0.05) * 0.5 : 0;
+  const net = async () => ({ async infer(x, y) { for (let i = 0; i < y.length; i++) y[i] = x[i % (2 * SEGMENT)] * 0.25 + (Math.random() - 0.5) * 1e-6; return y; }, async release() {} });
+  assert.equal((await separate(L, L, model, { gpu: { open: net, trust: { has: () => false, add() {} } }, open: net })).device, 'gpu');
+});
+test('files beyond 2 GB can be read', () => {
+  const f = path.join(tmp, 'big.wav'), h = Buffer.alloc(44), size = 2.2e9; h.write('RIFF'); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(3, 20); h.writeUInt16LE(2, 22); h.writeUInt32LE(44100, 24); h.writeUInt16LE(32, 34); h.write('data', 36); h.writeUInt32LE(size, 40);
+  const fd = fs.openSync(f, 'w'), v = Buffer.alloc(8); v.writeFloatLE(0.25, 0); v.writeFloatLE(-0.5, 4); fs.writeSync(fd, h); fs.writeSync(fd, v, 0, 8, 44 + size - 8); fs.closeSync(fd);
+  const a = readWav(f); fs.rmSync(f); assert.equal(a.L.length, size / 8); assert.equal(a.L.at(-1), 0.25); assert.equal(a.R.at(-1), -0.5);
+});
 test('NVIDIA cards are recognised', () => {
+  const two = parseSmi('NVIDIA GeForce GTX 1050, 591.44, 4096, 6.1\nNVIDIA GeForce RTX 4090, 591.44, 24564, 8.9'); assert.equal(two.index, 1); assert.equal(two.problem, null);
   assert.equal(parseSmi('NVIDIA GeForce RTX 4070, 591.44, 12282, 8.9\r\n').problem, null); assert.match(parseSmi('NVIDIA GeForce RTX 3060, 551.23, 12288, 8.6').problem, /driver 551.23 is too old/);
   assert.match(parseSmi('NVIDIA GeForce GTX 1080, 591.44, 8192, 6.1').problem, /too old for/); assert.equal(parseSmi(''), null); assert.equal(parseSmi(null), null);
 });
@@ -93,9 +104,10 @@ test('worker: import → solve → export at another rate → stem bounce', asyn
     const e = await call('exportMaster', { track: t, settings, dir: tmp, format: 'wav24', rate: 48000, name: 'Song (Modern)' });
     await decodeTo(e.file, path.join(tmp, 'y.wav')); const b = readWav(path.join(tmp, 'y.wav')), m = measure(b.L, b.R, b.fs);
     assert.equal(b.fs, 48000); assert.ok(Math.abs(m.lufs + 10) < 0.25, String(m.lufs)); assert.ok(m.truePeak <= -0.98, String(m.truePeak)); assert.ok(prog.length > 0);
-    const parts = [{ wav: t.wav, gain: 0.5, pan: 0 }, { wav: t.wav, gain: 0.5, pan: -1 }], k = readWav((await call('bounce', { parts, name: 'Mix' })).file);
+    const parts = [{ wav: t.wav, gain: 0.5, pan: 0 }, { wav: t.wav, gain: 0.5, pan: -1 }], k = readWav((await call('bounce', { parts, name: 'Mix', dir: tmp })).file);
     assert.ok(rms(k.L, L) < 1e-6); assert.ok(Math.abs(rms(k.R) - rms(R) / 2) < 1e-4);
     const x = await call('exportMix', { items: [{ name: 'Hot', parts: [{ wav: t.wav, gain: 9, pan: 0 }] }], dir: tmp, format: 'wav24' }); assert.ok(x.trimDb < -1);
+    const loud = await call('exportMaster', { track: t, settings: versionSettings('impact'), dir: tmp, format: 'mp3', rate: 0, name: 'Loud' }); await decodeTo(loud.file, path.join(tmp, 'l.wav')); const lw = readWav(path.join(tmp, 'l.wav')); assert.ok(measure(lw.L, lw.R, lw.fs).truePeak <= -0.97, 'the MP3 itself keeps the ceiling');
     await assert.rejects(call('nope', {}), /Unknown job/); await assert.rejects(call('toString', {}), /Unknown job/);
   } finally { w.kill(); }
 });

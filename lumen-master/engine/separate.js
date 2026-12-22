@@ -30,6 +30,12 @@ async function infer(session, input, sources, into = new Float32Array(sources * 
   return into;
 }
 
+/** Start of the loudest segment: comparing near-silence would reject a perfectly good card. */
+function loudest(L, R) {
+  const step = SEGMENT >> 2, e = []; for (let s = 0; s < L.length; s += step) { let v = 0; for (let i = s; i < Math.min(L.length, s + step); i += 8) v += L[i] * L[i] + R[i] * R[i]; e.push(v); }
+  let best = 0, top = -1; for (let i = 0; i < e.length; i++) { const v = e[i] + (e[i + 1] || 0) + (e[i + 2] || 0) + (e[i + 3] || 0); if (v > top) { top = v; best = i; } } return best * step;
+}
+
 /** Relative error between two outputs; used to decide whether a GPU can be trusted. */
 export function mismatch(a, b) {
   let e = 0, p = 0; for (let i = 0; i < a.length; i++) { const d = a[i] - b[i]; e += d * d; p += b[i] * b[i]; }
@@ -66,7 +72,7 @@ export async function separate(L, R, model, { shifts = 1, gpu = null, threads = 
         session = await gpu.open(part.file, S);
         if (!gpu.trust.has(part.file)) {
           // First time with this card, driver and model: the result must match the processor's.
-          fill(Math.max(0, Math.floor(n / 2 - SEGMENT / 2))); const g = await infer(session, input, S), c = await open(part.file, threads), err = mismatch(g, await infer(c, input, S)); await c.release?.();
+          fill(loudest(L, R)); const g = await infer(session, input, S), c = await open(part.file, threads), err = mismatch(g, await infer(c, input, S)); await c.release?.();
           if (!(err < 0.02)) throw new Error('The card computed different stems than the processor.'); gpu.trust.add(part.file);
         }
       } catch (e) { await session?.release?.(); session = null; device = 'cpu'; reason = e.message; }

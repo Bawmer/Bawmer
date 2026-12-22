@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { decodeTo, readWav, writeWav, writeAudio, overview, freeName } from './audio.js';
 import { analyze } from '../dsp/analysis.js';
+import { measure } from '../dsp/loudness.js';
 import { solve, renderMaster } from '../dsp/master.js';
 import { ensureModel, modelStatus, MODELS } from './models.js';
 import { nvidiaStatus, openCuda, trust, ensurePack } from './nvidia.js';
@@ -41,20 +42,29 @@ const methods = {
     try {
       if (rate && rate !== analysis.fs) {
         // Converting first keeps the true-peak ceiling exact at the delivery rate.
-        tmp = path.join(cacheDir, `src-${crypto.randomUUID()}.wav`); await decodeTo(track.file && fs.existsSync(track.file) ? track.file : wav, tmp, rate);
+        tmp = path.join(cacheDir, `src-${crypto.randomUUID()}.wav`); await decodeTo(track.file && fs.existsSync(track.file) && keyOf(track.file) === track.key ? track.file : wav, tmp, rate);
         a = readWav(tmp); analysis = analyze(a.L, a.R, a.fs);
       } else a = load(wav);
       const r = renderMaster(a.L, a.R, analysis, settings, reference, { loop, onProgress: progress });
-      const file = await writeAudio(dir, name, r.L, r.R, analysis.fs, format);
-      return { file, lufs: r.measured.lufs, truePeak: r.measured.truePeak, range: r.measured.range };
+      let file = await writeAudio(dir, name, r.L, r.R, analysis.fs, format), { lufs, truePeak } = r.measured;
+      // MP3 encoding raises peaks. Measure what was really written and lower the level by the overshoot.
+      for (let pass = 0; format === 'mp3' && pass < 3; pass++) {
+        const check = path.join(cacheDir, `mp3-${crypto.randomUUID()}.wav`); let m;
+        try { await decodeTo(file, check); const d = readWav(check); m = measure(d.L, d.R, d.fs); } finally { fs.rmSync(check, { force: true }); }
+        ({ lufs, truePeak } = m); if (!(truePeak > settings.ceiling + 0.02)) break;
+        const g = 10 ** ((settings.ceiling - truePeak - 0.03) / 20); for (const c of [r.L, r.R]) for (let i = 0; i < c.length; i++) c[i] *= g;
+        fs.rmSync(file); file = await writeAudio(dir, name, r.L, r.R, analysis.fs, format);
+      }
+      return { file, lufs, truePeak };
     } finally { if (tmp) fs.rmSync(tmp, { force: true }); }
   },
   modelStatus: async () => ({ models: modelStatus(modelDir), nvidia: await nvidiaStatus(gpuDir) }),
   async split({ track, model, shifts, gpu }, { progress, signal }) {
-    const id = `${model}-${shifts}`, dir = path.join(cacheDir, track.key), meta = path.join(dir, `stems-${id}.json`);
-    if (fs.existsSync(meta)) { const s = JSON.parse(fs.readFileSync(meta)); if (s.stems.every((x) => fs.existsSync(x.wav))) { touch(dir); return s; } }
-    const files = await ensureModel(modelDir, model, { signal, onProgress: (p) => progress(p, 'download') });
     const card = gpu ? await nvidiaStatus(gpuDir) : null, useGpu = card && !card.problem;
+    const id = `${model}-${shifts}`, dir = path.join(cacheDir, track.key), meta = path.join(dir, `stems-${id}.json`);
+    if (fs.existsSync(meta)) { const s = JSON.parse(fs.readFileSync(meta)); // Stems made by the processor are made again once a card is available.
+      if (s.stems.every((x) => fs.existsSync(x.wav)) && !(useGpu && s.device === 'cpu')) { touch(dir); return s; } }
+    const files = await ensureModel(modelDir, model, { signal, onProgress: (p) => progress(p, 'download') });
     if (useGpu) await ensurePack(gpuDir, { signal, onProgress: (p) => progress(p, 'pack') });
     progress(0, 'split');
     let src = track.wav; const tmp = path.join(dir, 'model-rate.wav');
@@ -62,14 +72,14 @@ const methods = {
     const { L, R } = readWav(src); fs.rmSync(tmp, { force: true });
     let device = '', t0 = 0;
     const cores = Math.max(1, Math.ceil(os.availableParallelism() * 0.75)); // leave room for the DAW and playback
-    const r = await separate(L, R, files, { shifts, gpu: useGpu ? { open: (f, n) => openCuda(gpuDir, f, n), trust: trust(gpuDir, card) } : null, threads: cores, signal, onDevice: (d) => { if (d !== device || !t0) t0 = Date.now(); device = d; },
+    const r = await separate(L, R, files, { shifts, gpu: useGpu ? { open: (f, n) => openCuda(gpuDir, f, n, { index: card.index }), trust: trust(gpuDir, card) } : null, threads: cores, signal, onDevice: (d) => { if (d !== device || !t0) t0 = Date.now(); device = d; },
       onProgress: (p) => progress(p, 'split', { device, left: (Date.now() - t0) / p * (1 - p) / 1000 }) });
     const out = path.join(dir, id); fs.mkdirSync(out, { recursive: true });
     const stems = r.stems.map(([l, rr], i) => {
       const name = files.sources[i], wav = path.join(out, `${clean(track.name)} - ${name[0].toUpperCase() + name.slice(1)}.wav`);
       writeWav(wav, l, rr, MODEL_RATE, 32); return { name, wav, peaks: overview(l, rr, 900) };
     });
-    const result = { model, shifts, device: r.device, card: r.device === 'gpu' ? card.name : null, reason: r.reason, rate: MODEL_RATE, seconds: L.length / MODEL_RATE, stems }; fs.writeFileSync(meta, JSON.stringify(result)); return result;
+    const result = { model, shifts, device: r.device, card: r.device === 'gpu' ? card.name : null, rate: MODEL_RATE, seconds: L.length / MODEL_RATE, stems }; fs.writeFileSync(meta, JSON.stringify(result)); return { ...result, reason: r.reason };
   },
   /** items: [{ name, parts: [{ wav, gain, pan }] }] – single stems, or several mixed together. */
   async exportMix({ items, dir, format }, { progress, signal }) {
@@ -85,8 +95,8 @@ const methods = {
     return { files, trimDb: 20 * Math.log10(g) };
   },
   /** Stem balance → a new track that can be mastered. */
-  bounce({ parts, name }) {
-    const dir = path.join(cacheDir, 'mixes'); fs.mkdirSync(dir, { recursive: true });
+  bounce({ parts, name, dir }) {
+    fs.mkdirSync(dir, { recursive: true });
     const { L, R, fs: rate } = mix(parts), file = freeName(dir, name, 'wav'); writeWav(file, L, R, rate, 32); return { file };
   },
 };

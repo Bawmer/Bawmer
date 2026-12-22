@@ -25,18 +25,20 @@ export const packDir = (root) => process.env.LUMEN_PACK || path.join(root, PACK.
 const installed = (root, id = PACK.id) => process.env.LUMEN_PACK || fs.existsSync(path.join(root, id, 'complete.json'));
 
 const output = (cmd, args) => new Promise((ok) => execFile(cmd, args, { windowsHide: true, timeout: 15000 }, (e, out) => ok(e ? null : out)));
-/** Reads `nvidia-smi` lines: name, driver, memory in MiB, compute capability. */
+/** Reads `nvidia-smi` lines (name, driver, memory in MiB, compute capability) and picks the best usable card. */
 export function parseSmi(text) {
-  const cards = (text || '').trim().split(/\r?\n/).map((l) => l.split(',').map((x) => x.trim())).filter((c) => c.length >= 4).map(([name, driver, mb, cc]) => ({ name, driver, memory: parseFloat(mb) || 0, compute: parseFloat(cc) || 0 }));
-  if (!cards.length) return null; const c = cards[0]; let problem = null; // CUDA device 0 is the first one listed
-  if (c.compute && c.compute < MIN_COMPUTE) problem = `${c.name} is too old for the AI libraries. A GTX 16 or RTX card is needed, so the processor is used.`;
-  else if (parseFloat(c.driver) < MIN_DRIVER) problem = `${c.name} found, but its driver ${c.driver} is too old. Install NVIDIA driver ${MIN_DRIVER} or newer to use it.`;
-  return { ...c, problem };
+  const cards = (text || '').trim().split(/\r?\n/).map((l) => l.split(',').map((x) => x.trim())).filter((c) => c.length >= 4).map(([name, driver, mb, cc], index) => {
+    const c = { index, name, driver, memory: parseFloat(mb) || 0, compute: parseFloat(cc) || 0, problem: null };
+    if (c.compute && c.compute < MIN_COMPUTE) c.problem = `${name} is too old for the AI libraries. A GTX 16 or RTX card is needed, so the processor is used.`;
+    else if (parseFloat(driver) < MIN_DRIVER) c.problem = `${name} found, but its driver ${driver} is too old. Install NVIDIA driver ${MIN_DRIVER} or newer to use it.`;
+    return c;
+  });
+  return cards.sort((a, b) => !!a.problem - !!b.problem || b.compute - a.compute || b.memory - a.memory)[0] || null;
 }
 let card; // undefined = not looked yet
 export async function nvidiaStatus(root) {
   if (!card) {
-    const q = ['--query-gpu=name,driver_version,memory.total,compute_cap', '--format=csv,noheader,nounits', '--id=0'], sys = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe');
+    const q = ['--query-gpu=name,driver_version,memory.total,compute_cap', '--format=csv,noheader,nounits'], sys = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe');
     card = process.env.LUMEN_SMI ? parseSmi(process.env.LUMEN_SMI) : process.platform === 'win32' ? parseSmi(await output(fs.existsSync(sys) ? sys : 'nvidia-smi', q)) : null;
   }
   return card && { ...card, installed: !!installed(root), bytes: PACK_BYTES };
@@ -71,8 +73,9 @@ export function explain(text) {
 class GpuError extends Error { constructor(text) { super(explain(text)); this.detail = text; } }
 
 /** Starts the helper with one model. Resolves once the model sits on the card. */
-export async function openCuda(root, file, sources, mode = process.env.LUMEN_GPU_MODE || 'cuda') {
-  const dir = packDir(root), p = spawn(HELPER, [dir, file, String(sources), String(SEGMENT), mode], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, PATH: dir + path.delimiter + (process.env.PATH || process.env.Path || '') } });
+export async function openCuda(root, file, sources, { index = 0, mode = process.env.LUMEN_GPU_MODE || 'cuda' } = {}) {
+  // The device order below is the one nvidia-smi uses.
+  const dir = packDir(root), p = spawn(HELPER, [dir, file, String(sources), String(SEGMENT), mode], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID', CUDA_VISIBLE_DEVICES: String(index), PATH: dir + path.delimiter + (process.env.PATH || process.env.Path || '') } });
   let err = '', dead = null, wake = null, chunks = [], have = 0; const notify = () => { wake?.(); wake = null; };
   p.stderr.on('data', (d) => { err = (err + d).slice(-4000); }); p.stdin.on('error', () => {});
   p.stdout.on('data', (d) => { chunks.push(d); have += d.length; notify(); });

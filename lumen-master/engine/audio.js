@@ -30,36 +30,45 @@ export async function decodeTo(file, out, rate = 0) {
   return info;
 }
 
-/** Reads the float WAV files written by this app. */
+/** Reads the float WAV files written by this app, in pieces: long sets are larger than Node reads at once. */
 export function readWav(file) {
-  const b = fs.readFileSync(file); let p = 12, fmt = null;
-  while (p + 8 <= b.length) {
-    const id = b.toString('latin1', p, p + 4), size = b.readUInt32LE(p + 4), d = p + 8;
-    if (id === 'fmt ') fmt = { rate: b.readUInt32LE(d + 4), bits: b.readUInt16LE(d + 14), ch: b.readUInt16LE(d + 2) };
-    if (id === 'data') {
-      if (fmt?.bits !== 32 || fmt.ch !== 2) throw new Error('Unexpected cache file');
-      const n = Math.floor(Math.min(size, b.length - d) / 8), L = new Float32Array(n), R = new Float32Array(n);
-      for (let i = 0, o = d; i < n; i++, o += 8) { L[i] = b.readFloatLE(o); R[i] = b.readFloatLE(o + 4); }
-      return { fs: fmt.rate, L, R };
+  const fd = fs.openSync(file, 'r');
+  try {
+    const length = fs.fstatSync(fd).size, h = Buffer.alloc(24); let p = 12, fmt = null;
+    while (p + 8 <= length) {
+      fs.readSync(fd, h, 0, 24, p); const id = h.toString('latin1', 0, 4), size = h.readUInt32LE(4), d = p + 8;
+      if (id === 'fmt ') fmt = { rate: h.readUInt32LE(12), bits: h.readUInt16LE(22), ch: h.readUInt16LE(10) };
+      if (id === 'data') {
+        if (fmt?.bits !== 32 || fmt.ch !== 2) throw new Error('Unexpected cache file');
+        // Beyond 4 GB the header cannot hold the size; the file length can.
+        const n = Math.floor((size >= 0xffffff00 ? length - d : Math.min(size, length - d)) / 8), L = new Float32Array(n), R = new Float32Array(n), B = 1 << 20, buf = Buffer.from(new ArrayBuffer(B * 8)), f = new Float32Array(buf.buffer);
+        for (let i = 0; i < n;) { const m = fs.readSync(fd, buf, 0, Math.min(B, n - i) * 8, d + i * 8) >> 3; if (!m) throw new Error('Damaged cache file'); for (let j = 0; j < m; j++) { L[i + j] = f[2 * j]; R[i + j] = f[2 * j + 1]; } i += m; }
+        return { fs: fmt.rate, L, R };
+      }
+      p = d + size + (size & 1);
     }
-    p = d + size + (size & 1);
-  }
+  } finally { fs.closeSync(fd); }
   throw new Error('Damaged cache file');
 }
 
 /** bits: 16, 24 (TPDF dither) or 32 (float). */
 export function writeWav(file, L, R, rate, bits) {
   const n = L.length, B = bits / 8, data = n * 2 * B; if (data > 0xfffffff0 - 64) throw new Error('This file would be larger than 4 GB.');
-  const b = Buffer.allocUnsafe(44 + data); b.write('RIFF', 0, 'latin1'); b.writeUInt32LE(36 + data, 4); b.write('WAVEfmt ', 8, 'latin1'); b.writeUInt32LE(16, 16);
-  b.writeUInt16LE(bits === 32 ? 3 : 1, 20); b.writeUInt16LE(2, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2 * B, 28); b.writeUInt16LE(2 * B, 32); b.writeUInt16LE(bits, 34);
-  b.write('data', 36, 'latin1'); b.writeUInt32LE(data, 40);
-  let o = 44;
-  if (bits === 32) for (let i = 0; i < n; i++) { b.writeFloatLE(L[i], o); b.writeFloatLE(R[i], o + 4); o += 8; }
-  else {
-    const max = 2 ** (bits - 1) - 1, q = (x) => x === 0 ? 0 : Math.max(-max - 1, Math.min(max, Math.round(x * max + Math.random() - Math.random())));
-    for (let i = 0; i < n; i++) { b.writeIntLE(q(L[i]), o, B); b.writeIntLE(q(R[i]), o + B, B); o += 2 * B; }
-  }
-  fs.writeFileSync(file, b);
+  const h = Buffer.alloc(44); h.write('RIFF', 0, 'latin1'); h.writeUInt32LE(36 + data, 4); h.write('WAVEfmt ', 8, 'latin1'); h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(bits === 32 ? 3 : 1, 20); h.writeUInt16LE(2, 22); h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2 * B, 28); h.writeUInt16LE(2 * B, 32); h.writeUInt16LE(bits, 34);
+  h.write('data', 36, 'latin1'); h.writeUInt32LE(data, 40);
+  const max = 2 ** (bits - 1) - 1, q = (x) => x === 0 ? 0 : Math.max(-max - 1, Math.min(max, Math.round(x * max + Math.random() - Math.random())));
+  const fd = fs.openSync(file, 'w'), N = 1 << 20, b = Buffer.allocUnsafe(Math.min(N, Math.max(1, n)) * 2 * B);
+  const put = (buf, len) => { for (let o = 0; o < len;) o += fs.writeSync(fd, buf, o, len - o); };
+  try {
+    put(h, 44);
+    for (let s = 0; s < n; s += N) {
+      const e = Math.min(n, s + N); let o = 0;
+      if (bits === 32) for (let i = s; i < e; i++) { b.writeFloatLE(L[i], o); b.writeFloatLE(R[i], o + 4); o += 8; }
+      else for (let i = s; i < e; i++) { b.writeIntLE(q(L[i]), o, B); b.writeIntLE(q(R[i]), o + B, B); o += 2 * B; }
+      put(b, o);
+    }
+  } finally { fs.closeSync(fd); }
 }
 
 export const FORMATS = {

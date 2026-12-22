@@ -10,6 +10,7 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (process.env.LUMEN_DATA) app.setPath('userData', process.env.LUMEN_DATA); // tests use their own profile
 const CACHE = path.join(app.getPath('userData'), 'audio-cache'), MODEL_DIR = path.join(app.getPath('userData'), 'models');
 const CACHE_LIMIT = 15e9;
+const HOME = () => path.join(process.env.LUMEN_DATA || app.getPath('music'), 'Lumen Master'); // things the user keeps
 const AUDIO = ['wav', 'aif', 'aiff', 'flac', 'mp3', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'mp4', 'mov'];
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
@@ -75,8 +76,17 @@ ipcMain.handle('pick-folder', async (e, current) => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: current || app.getPath('music') }); return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.on('reveal', (e, file) => { if (own(e) && typeof file === 'string' && fs.existsSync(file)) shell.showItemInFolder(path.resolve(file)); });
-ipcMain.on('drag', (e, wav) => { if (own(e) && inside(CACHE, wav) && fs.existsSync(wav)) e.sender.startDrag({ file: wav, icon: nativeImage.createFromPath(path.join(ROOT, 'ui', 'drag.png')) }); });
-ipcMain.handle('info', () => ({ version: app.getVersion(), music: path.join(app.getPath('music'), 'Lumen Master') }));
+/** A DAW project keeps pointing at the dragged file, so it gets a permanent copy: the cache is cleaned up. */
+function keep(wav) {
+  const dir = path.join(HOME(), 'Stems'); fs.mkdirSync(dir, { recursive: true }); const { name } = path.parse(wav);
+  for (let i = 1; ; i++) { const f = path.join(dir, name + (i > 1 ? ` (${i})` : '') + '.wav'); if (!fs.existsSync(f)) { fs.copyFileSync(wav, f); return f; } if (sameFile(f, wav)) return f; }
+}
+function sameFile(a, b) {
+  if (fs.statSync(a).size !== fs.statSync(b).size) return false; const x = fs.openSync(a, 'r'), y = fs.openSync(b, 'r'), p = Buffer.alloc(1 << 22), q = Buffer.alloc(1 << 22);
+  try { for (;;) { const n = fs.readSync(x, p), m = fs.readSync(y, q); if (n !== m || !p.subarray(0, n).equals(q.subarray(0, m))) return false; if (!n) return true; } } finally { fs.closeSync(x); fs.closeSync(y); }
+}
+ipcMain.on('drag', (e, wav) => { if (own(e) && inside(CACHE, wav) && fs.existsSync(wav)) e.sender.startDrag({ file: keep(wav), icon: nativeImage.createFromPath(path.join(ROOT, 'ui', 'drag.png')) }); });
+ipcMain.handle('info', () => ({ version: app.getVersion(), music: HOME() }));
 
 /** Decoded audio is large: remove the least recently used entries, never the models. */
 function trimCache() {
@@ -102,7 +112,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.whenReady().then(() => {
-    trimCache(); Menu.setApplicationMenu(null);
+    trimCache(); try { const log = path.join(app.getPath('userData'), 'engine.log'); if (fs.statSync(log).size > 2e6) fs.rmSync(log); } catch { /* no log yet */ } Menu.setApplicationMenu(null);
     session.defaultSession.setSpellCheckerEnabled(false); session.defaultSession.setSpellCheckerLanguages([]);
     session.defaultSession.setPermissionRequestHandler((_w, _p, cb) => cb(false));
     protocol.handle('app', (req) => {

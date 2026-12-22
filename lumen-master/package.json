@@ -1,7 +1,7 @@
 {
   "name": "lumen-master",
   "productName": "Lumen Master",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Mastering workstation and AI stem splitter for Windows x64. Everything runs on your own computer.",
   "author": "Bawmer",
   "license": "MIT",
@@ -61,6 +61,9 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false
-    }
+    },
+    "extraFiles": [
+      "THIRD-PARTY.md"
+    ]
   }
 }
