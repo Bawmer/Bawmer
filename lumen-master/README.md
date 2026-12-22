@@ -1,4 +1,4 @@
-# Lumen Master
+# Bub Leon Mastering
 
 Mastering workstation and AI stem splitter for Windows 10/11 x64. Everything runs on your computer: no
 account, no upload, no per-song price. The only network access is the one-time download of AI models and, with an NVIDIA card, its libraries.
@@ -9,8 +9,10 @@ account, no upload, no per-song price. The only network access is the one-time d
 
 ## Install
 
-Every push builds the installer on Windows: **GitHub → Actions → Lumen Master → latest run → Artifacts →
-`Lumen-Master-Windows-x64`**. The installer is not signed, so SmartScreen asks once (*More info → Run anyway*).
+Every push builds the installer on Windows: **GitHub → Actions → Bub Leon Mastering → latest run → Artifacts →
+`Bub-Leon-Mastering-Windows-x64`**. The installer is not signed, so SmartScreen asks once (*More info → Run anyway*).
+
+Installing over Lumen Master, the earlier name, replaces it and keeps settings, models and the NVIDIA pack.
 
 Needs about 8 GB RAM for stem splitting. Mastering alone is light.
 
@@ -44,6 +46,7 @@ width → warmth and soft clip (2× oversampled) → look-ahead true-peak limite
 - Mute, solo, level and pan each stem, then export files or press **Master this mix**.
 - **Drag to DAW** drops a stem straight into Ableton Live or a folder.
 - Together the stems equal the original: what the network cannot assign goes to *other*.
+
 ### NVIDIA graphics cards
 
 A supported card is found automatically and used for splitting; the model line shows its name.

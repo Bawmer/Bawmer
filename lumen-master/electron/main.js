@@ -8,9 +8,10 @@ import { ensurePack, nvidiaStatus } from '../engine/nvidia.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (process.env.LUMEN_DATA) app.setPath('userData', process.env.LUMEN_DATA); // tests use their own profile
+else adoptOldProfile();
 const CACHE = path.join(app.getPath('userData'), 'audio-cache'), MODEL_DIR = path.join(app.getPath('userData'), 'models');
 const CACHE_LIMIT = 15e9;
-const HOME = () => path.join(process.env.LUMEN_DATA || app.getPath('music'), 'Lumen Master'); // things the user keeps
+const HOME = () => path.join(process.env.LUMEN_DATA || app.getPath('music'), 'Bub Leon Mastering'); // things the user keeps
 const AUDIO = ['wav', 'aif', 'aiff', 'flac', 'mp3', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'mp4', 'mov'];
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
@@ -18,6 +19,16 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-component-update'); // no background calls to Google
 
+
+/** Up to 1.1.3 the app was called Lumen Master: its settings, models and NVIDIA pack move to the new folder. */
+function adoptOldProfile() {
+  const now = app.getPath('userData'), old = path.join(path.dirname(now), 'Lumen Master');
+  if (!fs.existsSync(old) || fs.existsSync(path.join(now, 'Local Storage')) || fs.existsSync(path.join(now, 'models'))) return;
+  try {
+    if (!fs.existsSync(now)) fs.renameSync(old, now);
+    else { for (const f of fs.readdirSync(now)) fs.rmSync(path.join(now, f), { recursive: true, force: true }); fs.rmdirSync(now); fs.renameSync(old, now); }
+  } catch { app.setPath('userData', old); } // the old app is still open: use its folder now, move it next time
+}
 
 let win = null;
 const inside = (dir, file) => { const r = path.relative(dir, path.resolve(file)); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
@@ -100,7 +111,7 @@ function trimCache() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1320, height: 860, minWidth: 1080, minHeight: 700, backgroundColor: '#17191c', show: false, title: 'Lumen Master',
+    width: 1320, height: 860, minWidth: 1080, minHeight: 700, backgroundColor: '#17191c', show: false, title: 'Bub Leon Mastering',
     icon: path.join(ROOT, 'build', 'icon.png'), autoHideMenuBar: true,
     webPreferences: { preload: path.join(ROOT, 'electron', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });

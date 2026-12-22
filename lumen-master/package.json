@@ -1,7 +1,7 @@
 {
-  "name": "lumen-master",
-  "productName": "Lumen Master",
-  "version": "1.1.3",
+  "name": "bub-leon-mastering",
+  "productName": "Bub Leon Mastering",
+  "version": "1.2.0",
   "description": "Mastering workstation and AI stem splitter for Windows x64. Everything runs on your own computer.",
   "author": "Bawmer",
   "license": "MIT",
@@ -24,7 +24,7 @@
   },
   "build": {
     "appId": "com.bawmer.lumenmaster",
-    "productName": "Lumen Master",
+    "productName": "Bub Leon Mastering",
     "files": [
       "electron/**",
       "engine/**",
@@ -55,7 +55,7 @@
         }
       ],
       "icon": "build/icon.png",
-      "artifactName": "Lumen-Master-Setup-${version}-x64.exe"
+      "artifactName": "Bub-Leon-Mastering-Setup-${version}-x64.exe"
     },
     "nsis": {
       "oneClick": false,

@@ -1,4 +1,4 @@
-name: Lumen Master
+name: Bub Leon Mastering
 
 on:
   push:
@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   windows:
@@ -29,7 +30,7 @@ jobs:
         run: npm run dist
       - uses: actions/upload-artifact@v4
         with:
-          name: Lumen-Master-Windows-x64
+          name: Bub-Leon-Mastering-Windows-x64
           path: lumen-master/dist/*.exe
           if-no-files-found: error
       - name: Fetch the Fast model (checksum verified)
@@ -44,12 +45,17 @@ jobs:
         run: |
           npm install --no-save playwright@1.56
           mkdir -p shots
-          LUMEN_EXE="$PWD/dist/win-unpacked/Lumen Master.exe" LUMEN_MODELS="$PWD/models-ci" LUMEN_SHOTS="$PWD/shots" node test/ui.e2e.mjs
+          LUMEN_EXE="$PWD/dist/win-unpacked/Bub Leon Mastering.exe" LUMEN_MODELS="$PWD/models-ci" LUMEN_SHOTS="$PWD/shots" node test/ui.e2e.mjs
       - name: Test the packaged app through the GPU helper
         run: |
           mkdir -p shots/gpu
           export LUMEN_SMI="NVIDIA GeForce RTX 4070, 591.44, 12282, 8.9" LUMEN_GPU_MODE=cpu LUMEN_PACK="$PWD/Jürgen Müller/nvidia/cuda13-ort1.31.1"
-          LUMEN_EXE="$PWD/dist/win-unpacked/Lumen Master.exe" LUMEN_MODELS="$PWD/models-ci" LUMEN_SHOTS="$PWD/shots/gpu" node test/ui.e2e.mjs
+          LUMEN_EXE="$PWD/dist/win-unpacked/Bub Leon Mastering.exe" LUMEN_MODELS="$PWD/models-ci" LUMEN_SHOTS="$PWD/shots/gpu" node test/ui.e2e.mjs
+      # The last version under the old name, then this one over it. Skipped once GitHub has deleted that old build.
+      - name: Upgrade a real installation of Lumen Master 1.1.3
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh run download 51116735162 -R "$GITHUB_REPOSITORY" -n Lumen-Master-Windows-x64 -D old-setup; then node test/upgrade.mjs old-setup dist; else echo "::warning::old build is gone, upgrade not tested"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: screenshots, path: lumen-master/shots }

@@ -140,5 +140,5 @@ npm run test:e2e       # full flow in real browsers with simulated devices (need
 
 ## Also in this repository
 
-- [Lumen Master](lumen-master/README.md): mastering workstation and AI stem splitter for Windows x64
+- [Bub Leon Mastering](lumen-master/README.md): mastering workstation and AI stem splitter for Windows x64
 - [Lumen MC-64](mastering-compressor/README.md): mastering compressor plugin

@@ -28,7 +28,7 @@ const touch = (dir) => { const t = new Date(); try { fs.utimesSync(dir, t, t); }
 const methods = {
   async import({ file }) {
     const key = keyOf(file), dir = path.join(cacheDir, key), wav = path.join(dir, 'source.wav'), meta = path.join(dir, 'track.json');
-    if (fs.existsSync(meta) && fs.existsSync(wav)) { touch(dir); return JSON.parse(fs.readFileSync(meta)); }
+    if (fs.existsSync(meta) && fs.existsSync(wav)) { touch(dir); return { ...JSON.parse(fs.readFileSync(meta)), wav }; } // the cache may have moved
     fs.mkdirSync(dir, { recursive: true });
     try {
       const info = await decodeTo(file, wav + '.tmp'), a = readWav(wav + '.tmp');
@@ -66,7 +66,7 @@ const methods = {
     const model = await ensureModel(modelDir, 'fast', { signal, onProgress: (p) => progress(p, 'download') }); await ensurePack(gpuDir, { signal, onProgress: (p) => progress(p, 'pack') }); progress(0, 'test');
     const r = await testCard(model, (f, n) => openCuda(gpuDir, f, n, { index: card.index, signal }), { threads: cores(), signal, onProgress: (p) => progress(p, 'test') });
     if (r.ok) trust(gpuDir, card).add(model.parts[0].file);
-    const s = (v) => `${v.toFixed(2)} s`, report = [`Lumen Master card test: ${r.ok ? 'PASSED' : 'FAILED'}`, `Card: ${card.name}, ${card.memory} MB, driver ${card.driver}`, `Windows: ${os.release()}, processor: ${os.cpus()[0]?.model.trim()}`, `Processor: ${s(r.processor)} for 6 s of music`,
+    const s = (v) => `${v.toFixed(2)} s`, report = [`Bub Leon Mastering card test: ${r.ok ? 'PASSED' : 'FAILED'}`, `Card: ${card.name}, ${card.memory} MB, driver ${card.driver}`, `Windows: ${os.release()}, processor: ${os.cpus()[0]?.model.trim()}`, `Processor: ${s(r.processor)} for 6 s of music`,
       ...(r.segment ? [`Card: ${s(r.segment)} per 7.8 s of music (${r.speed.toFixed(0)}x real time), ${s(r.first)} including start`, `Difference from the processor: ${r.difference.toExponential(1)}`] : []), ...(r.reason ? [`Problem: ${r.reason}`] : []), ...(r.detail ? [`Detail: ${r.detail.slice(0, 1500)}`] : [])].join('\n');
     return { ...r, card: card.name, report };
   },
@@ -74,7 +74,7 @@ const methods = {
   async split({ track, model, shifts, gpu }, { progress, signal }) {
     const card = gpu ? await nvidiaStatus(gpuDir) : null, useGpu = card && !card.problem;
     const id = `${model}-${shifts}`, dir = path.join(cacheDir, track.key), meta = path.join(dir, `stems-${id}.json`);
-    if (fs.existsSync(meta)) { const s = JSON.parse(fs.readFileSync(meta)); // Stems made by the processor are made again once a card is available.
+    if (fs.existsSync(meta)) { const s = JSON.parse(fs.readFileSync(meta)); for (const x of s.stems) x.wav = path.join(dir, id, x.wav.split(/[\\/]/).pop()); // Stems made by the processor are made again once a card is available.
       if (s.stems.every((x) => fs.existsSync(x.wav)) && !(useGpu && s.device === 'cpu')) { touch(dir); return s; } }
     const files = await ensureModel(modelDir, model, { signal, onProgress: (p) => progress(p, 'download') });
     if (useGpu) await ensurePack(gpuDir, { signal, onProgress: (p) => progress(p, 'pack') });
