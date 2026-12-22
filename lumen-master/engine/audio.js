@@ -23,8 +23,8 @@ async function probe(file) {
 /** Decodes anything ffmpeg reads into a stereo 32-bit float WAV. Keeps the sample rate unless told otherwise. */
 export async function decodeTo(file, out, rate = 0) {
   const info = await probe(file), target = rate || (info.rate < 32000 ? 44100 : Math.min(info.rate, 192000));
-  // Explicit panning keeps a mono file at its original level in both channels.
-  const filters = [info.layout.startsWith('mono') ? 'pan=stereo|c0=c0|c1=c0' : 'aformat=channel_layouts=stereo'];
+  // FFmpeg builds call it "mono" or "1 channels". Explicit panning keeps a mono file at its original level in both channels.
+  const filters = [/^(mono|1 channel)/.test(info.layout) ? 'pan=stereo|c0=c0|c1=c0' : 'aformat=channel_layouts=stereo'];
   if (target !== info.rate) filters.push(`aresample=${target}:filter_size=128:phase_shift=10:cutoff=0.97`);
   await ffmpeg(['-y', '-i', file, '-map', '0:a:0', '-vn', '-af', filters.join(','), '-ar', String(target), '-c:a', 'pcm_f32le', '-f', 'wav', out]);
   return info;

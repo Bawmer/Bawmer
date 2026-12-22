@@ -64,7 +64,7 @@ test('model download resumes, verifies and refuses damaged files', async () => {
 });
 test('worker: import → solve → export at another rate → stem bounce', async () => {
   const src = path.join(tmp, 'Song.wav'), [L, R] = song(12, 44100); writeWav(src, L, R, 44100, 24);
-  const w = fork(new URL('../engine/worker.js', import.meta.url).pathname, [path.join(tmp, 'cache'), path.join(tmp, 'm2')], { silent: true }); let n = 0; const wait = new Map(), prog = [];
+  const w = fork(path.join(import.meta.dirname, '../engine/worker.js'), [path.join(tmp, 'cache'), path.join(tmp, 'm2')], { silent: true }); let n = 0; const wait = new Map(), prog = [];
   w.on('message', (m) => { if (m.progress) prog.push(m.progress.value); else if (m.id) { const p = wait.get(m.id); m.error ? p[1](new Error(m.error)) : p[0](m.result); } });
   const call = (method, args) => new Promise((a, b) => { wait.set(++n, [a, b]); w.send({ id: n, method, args }); });
   try {
