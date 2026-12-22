@@ -10,6 +10,7 @@ import { measure } from '../dsp/loudness.js';
 import { solve, renderMaster } from '../dsp/master.js';
 import { ensureModel, modelStatus, MODELS } from './models.js';
 import { nvidiaStatus, openCuda, trust, ensurePack } from './nvidia.js';
+import { testCard } from './gputest.js';
 import { separate, MODEL_RATE, Cancelled } from './separate.js';
 
 const [cacheDir, modelDir] = process.argv.slice(-2), gpuDir = path.join(modelDir, 'nvidia');
@@ -20,6 +21,7 @@ let last = null; // most recently read audio
 
 function load(file) { if (last?.file !== file) last = { file, ...readWav(file) }; return last; }
 function keyOf(file) { const s = fs.statSync(file); return crypto.createHash('sha1').update(`${path.resolve(file)}|${s.size}|${s.mtimeMs}`).digest('hex').slice(0, 20); }
+const cores = () => Math.max(1, Math.ceil(os.availableParallelism() * 0.75)); // leave room for the DAW and playback
 const clean = (name) => name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120);
 const touch = (dir) => { const t = new Date(); try { fs.utimesSync(dir, t, t); } catch { /* cache age only */ } };
 
@@ -58,6 +60,16 @@ const methods = {
       return { file, lufs, truePeak };
     } finally { if (tmp) fs.rmSync(tmp, { force: true }); }
   },
+  /** Result and a plain-text report the user can pass on. */
+  async gpuTest(_args, { progress, signal }) {
+    const card = await nvidiaStatus(gpuDir); if (!card || card.problem) throw new Error(card?.problem || 'No NVIDIA card was found.');
+    const model = await ensureModel(modelDir, 'fast', { signal, onProgress: (p) => progress(p, 'download') }); await ensurePack(gpuDir, { signal, onProgress: (p) => progress(p, 'pack') }); progress(0, 'test');
+    const r = await testCard(model, (f, n) => openCuda(gpuDir, f, n, { index: card.index, signal }), { threads: cores(), signal, onProgress: (p) => progress(p, 'test') });
+    if (r.ok) trust(gpuDir, card).add(model.parts[0].file);
+    const s = (v) => `${v.toFixed(2)} s`, report = [`Lumen Master card test: ${r.ok ? 'PASSED' : 'FAILED'}`, `Card: ${card.name}, ${card.memory} MB, driver ${card.driver}`, `Windows: ${os.release()}, processor: ${os.cpus()[0]?.model.trim()}`, `Processor: ${s(r.processor)} for 6 s of music`,
+      ...(r.segment ? [`Card: ${s(r.segment)} per 7.8 s of music (${r.speed.toFixed(0)}x real time), ${s(r.first)} including start`, `Difference from the processor: ${r.difference.toExponential(1)}`] : []), ...(r.reason ? [`Problem: ${r.reason}`] : []), ...(r.detail ? [`Detail: ${r.detail.slice(0, 1500)}`] : [])].join('\n');
+    return { ...r, card: card.name, report };
+  },
   modelStatus: async () => ({ models: modelStatus(modelDir), nvidia: await nvidiaStatus(gpuDir) }),
   async split({ track, model, shifts, gpu }, { progress, signal }) {
     const card = gpu ? await nvidiaStatus(gpuDir) : null, useGpu = card && !card.problem;
@@ -71,8 +83,7 @@ const methods = {
     if (track.analysis.fs !== MODEL_RATE) { await decodeTo(track.wav, tmp, MODEL_RATE); src = tmp; }
     const { L, R } = readWav(src); fs.rmSync(tmp, { force: true });
     let device = '', t0 = 0;
-    const cores = Math.max(1, Math.ceil(os.availableParallelism() * 0.75)); // leave room for the DAW and playback
-    const r = await separate(L, R, files, { shifts, gpu: useGpu ? { open: (f, n) => openCuda(gpuDir, f, n, { index: card.index, signal }), trust: trust(gpuDir, card) } : null, threads: cores, signal, onDevice: (d) => { if (d !== device || !t0) t0 = Date.now(); device = d; },
+    const r = await separate(L, R, files, { shifts, gpu: useGpu ? { open: (f, n) => openCuda(gpuDir, f, n, { index: card.index, signal }), trust: trust(gpuDir, card) } : null, threads: cores(), signal, onDevice: (d) => { if (d !== device || !t0) t0 = Date.now(); device = d; },
       onProgress: (p) => progress(p, 'split', { device, left: (Date.now() - t0) / p * (1 - p) / 1000 }) });
     const out = path.join(dir, id); fs.mkdirSync(out, { recursive: true });
     const stems = r.stems.map(([l, rr], i) => {

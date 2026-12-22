@@ -56,6 +56,8 @@ A supported card is found automatically and used for splitting; the model line s
   different, fails or runs out of memory, the processor finishes the job and the app says why.
 
 GTX 10 and older, AMD and Intel cards: the processor is used.
+**Test the card** in the Stems tab checks and times it with one click and gives a report to copy.
+
 On a PC with a card, `node test/nvidia.check.mjs models packs` measures and verifies CUDA.
 
 ## Keys

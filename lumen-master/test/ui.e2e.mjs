@@ -55,6 +55,7 @@ try {
 
   await p.click('#tracks li:nth-child(1) button'); await p.click('[data-tab=stems]'); await p.waitForSelector('#split'); await p.waitForTimeout(300); await shot('3-models');
   if (process.env.LUMEN_MODELS) {
+    if (process.env.LUMEN_SMI) { await p.click('#gputest'); await p.waitForSelector('#report', { timeout: 200000 }); const text = await p.textContent('#report'); assert.match(text, /PASSED/); assert.match(text, /RTX 4070/); await shot('3b-card-test'); await p.click('dialog .btn.primary'); step('card test: ' + text.split('\n').slice(-2).join('; ')); }
     await p.click('#split'); await p.waitForTimeout(4000); await shot('4-splitting'); await p.waitForSelector('.stem', { timeout: 240000 }); await p.waitForTimeout(500); assert.equal(await p.locator('.stem').count(), 4); step('AI split'); if (process.env.LUMEN_SMI) { assert.match(await p.textContent('#tab-stems .hint'), /computed on NVIDIA/); step('split ran through the GPU helper'); }
     await p.click('text=Instrumental'); if (!(await st()).playing) await p.click('#play'); await p.waitForTimeout(1500); assert.ok((await st()).playing); await shot('5-stems');
     // The drag itself is a system gesture; what matters is that the DAW gets a file that stays.

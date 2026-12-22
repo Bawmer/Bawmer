@@ -59,3 +59,4 @@ dialog { background: var(--panel); color: var(--text); border: 1px solid var(--l
 #drop { position: fixed; inset: 10px; border: 2px dashed var(--amber); border-radius: 12px; background: #17191ce0; display: none; place-items: center; font-size: 24px; font-weight: 600; pointer-events: none; z-index: 10; } body.dragging #drop { display: grid; }
 @media (max-height: 800px), (max-width: 1240px) { .wave { height: 90px; } .knob svg { width: 54px; height: 54px; } #work { padding-top: 12px; gap: 9px; } .meters .screen { min-height: 80px; } }
 .gpu.bad { color: #f3cf9c; }
+#report { max-width: 560px; max-height: 260px; overflow: auto; padding: 12px; border-radius: 6px; background: #111316; font-size: 12px; white-space: pre-wrap; user-select: text; }

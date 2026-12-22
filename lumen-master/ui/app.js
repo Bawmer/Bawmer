@@ -226,7 +226,7 @@ async function renderStems() {
   if (state.busy) {
     const mine = state.busy.track === t, bar = el('i'), text = el('span', {}, 'Starting…'); state.busy.paint = (p) => {
       bar.style.transform = `scaleX(${p.value})`; const left = p.left > 0 && p.value > 0 ? `, about ${p.left < 90 ? Math.ceil(p.left / 5) * 5 + ' s' : Math.ceil(p.left / 60) + ' min'} left` : '';
-      text.textContent = p.stage === 'pack' ? `Installing the NVIDIA pack (once only): ${Math.round(p.value * 100)}%` : p.stage === 'download' ? `Downloading the AI model (once only): ${Math.round(p.value * 100)}%` : `${mine ? 'Splitting' : 'Splitting ' + state.busy.track.name}: ${Math.round(p.value * 100)}%${left}${p.device === 'gpu' ? `, on ${state.nvidia?.name || 'the graphics card'}` : ''}`;
+      text.textContent = p.stage === 'pack' ? `Installing the NVIDIA pack (once only): ${Math.round(p.value * 100)}%` : p.stage === 'download' ? `Downloading the AI model (once only): ${Math.round(p.value * 100)}%` : p.stage === 'test' ? 'Testing the NVIDIA card…' : `${mine ? 'Splitting' : 'Splitting ' + state.busy.track?.name}: ${Math.round(p.value * 100)}%${left}${p.device === 'gpu' ? `, on ${state.nvidia?.name || 'the graphics card'}` : ''}`;
     }; if (state.busy.progress) state.busy.paint(state.busy.progress);
     root.replaceChildren(el('div', { className: 'panel row' }, text, el('div', { className: 'progress' }, bar), el('button', { className: 'btn', onclick: () => api.cancel(state.busy?.job) }, 'Cancel'))); return;
   }
@@ -237,7 +237,7 @@ async function renderStems() {
     const passes = el('select', { onchange: (e) => { state.shifts = +e.target.value; } }, ...[[1, 'Standard'], [2, 'Cleaner, 2× time'], [4, 'Cleanest, 4× time']].map(([v, l]) => el('option', { value: v, selected: v === state.shifts }, l)));
     const gb = (b) => `${num(b / 1e9)} GB`, gpu = !nv ? null : nv.problem ? el('p', { className: 'gpu bad' }, nv.problem)
       : el('label', { className: 'check gpu', title: 'The first result is compared with the processor to make sure it is right.' }, el('input', { type: 'checkbox', id: 'gpu', checked: state.gpu, onchange: (e) => { state.gpu = e.target.checked; localStorage.gpu = state.gpu ? 'on' : 'off'; } }), `Use ${nv.name}${nv.installed ? '' : ` (downloads the NVIDIA pack once, ${gb(nv.bytes)})`}`);
-    root.replaceChildren(cards, el('div', { className: 'row' }, el('button', { className: 'btn primary', id: 'split', onclick: split }, 'Split into stems'), el('label', { className: 'check' }, 'Quality', passes), gpu)); return;
+    root.replaceChildren(cards, el('div', { className: 'row' }, el('button', { className: 'btn primary', id: 'split', onclick: split }, 'Split into stems'), el('label', { className: 'check' }, 'Quality', passes), gpu, nv && !nv.problem ? el('button', { className: 'btn small', id: 'gputest', title: 'Splits a few seconds of music on the card and on the processor and compares them', onclick: testCard }, 'Test the card') : null)); return;
   }
   const s = t.stems, only = (names) => { for (const x of s.stems) { x.solo = false; x.mute = names ? !names(x.name) : false; } sendMix(); renderStems(); };
   root.replaceChildren(
@@ -251,6 +251,15 @@ async function renderStems() {
         el('button', { className: 'btn small grip', draggable: true, title: 'Drag this stem into your DAW or a folder', ondragstart: (e) => { e.preventDefault(); api.drag(x.wav); } }, 'Drag to DAW')); return row;
     }),
     el('p', { className: 'hint' }, `All stems together equal the original. ${s.rate / 1000} kHz, computed on ${s.card || 'the processor'}.`)); frame.sig = '';
+}
+async function testCard() {
+  state.busy = { track: null }; renderStems();
+  try {
+    const r = await run('ai', 'gpuTest', {}, (p) => { if (state.busy) { state.busy.progress = p; state.busy.paint?.(p); } }, (job) => { state.busy.job = job; }), d = $('#export-dialog'); state.busy = null;
+    $('form', d).replaceChildren(el('h2', {}, r.ok ? `${r.card} works` : `${r.card} could not be used`), el('p', {}, r.ok ? `Same stems as the processor, ${num(r.speed)}× faster than real time.` : r.reason), el('pre', { id: 'report' }, r.report),
+      el('div', { className: 'actions' }, el('button', { className: 'btn', type: 'button', onclick: () => { api.copy(r.report); toast('The report is copied.'); } }, 'Copy report'), el('button', { className: 'btn primary', value: 'ok' }, 'Close'))); d.showModal();
+  } catch (e) { state.busy = null; fail(e); }
+  renderStems();
 }
 async function split() {
   const t = cur(); state.busy = { track: t }; renderStems();

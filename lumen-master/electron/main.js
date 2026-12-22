@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, shell, Menu, session } from 'electron';
+import { app, clipboard, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, shell, Menu, session } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fork } from 'node:child_process';
@@ -23,7 +23,7 @@ let win = null;
 const inside = (dir, file) => { const r = path.relative(dir, path.resolve(file)); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 
 // ---- engines -------------------------------------------------------------------------------
-const METHODS = { audio: ['import', 'solve', 'exportMaster', 'exportMix', 'bounce'], ai: ['split', 'modelStatus'] };
+const METHODS = { audio: ['import', 'solve', 'exportMaster', 'exportMix', 'bounce'], ai: ['split', 'modelStatus', 'gpuTest'] };
 class Engine {
   constructor(name) { this.name = name; this.pending = new Map(); this.proc = null; }
   start() {
@@ -53,7 +53,7 @@ ipcMain.handle('job', async (e, { job, engine, method, args }) => {
   if (!own(e) || !METHODS[engine]?.includes(method)) return { error: 'Unknown job' };
   const progress = (p) => { if (win && !win.isDestroyed()) { win.webContents.send('progress', job, p); if (method === 'split' || method === 'exportMaster') win.setProgressBar(p.value); } };
   try {
-    if (method === 'split') { const r = await download(job, args, progress); if (r) return r; }
+    if (method === 'split' || method === 'gpuTest') { const r = await download(job, method === 'split' ? args : { model: 'fast', gpu: true }, progress); if (r) return r; }
     return await engines[engine].run(job, method, args, progress);
   } finally { if (win && !win.isDestroyed()) win.setProgressBar(-1); }
 });
@@ -86,6 +86,7 @@ function sameFile(a, b) {
   try { for (;;) { const n = fs.readSync(x, p), m = fs.readSync(y, q); if (n !== m || !p.subarray(0, n).equals(q.subarray(0, m))) return false; if (!n) return true; } } finally { fs.closeSync(x); fs.closeSync(y); }
 }
 ipcMain.on('drag', (e, wav) => { if (own(e) && inside(CACHE, wav) && fs.existsSync(wav)) e.sender.startDrag({ file: keep(wav), icon: nativeImage.createFromPath(path.join(ROOT, 'ui', 'drag.png')) }); });
+ipcMain.on('copy', (e, text) => { if (own(e) && typeof text === 'string') clipboard.writeText(text.slice(0, 20000)); });
 ipcMain.handle('info', () => ({ version: app.getVersion(), music: HOME() }));
 
 /** Decoded audio is large: remove the least recently used entries, never the models. */
