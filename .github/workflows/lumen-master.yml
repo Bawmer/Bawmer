@@ -1,0 +1,44 @@
+name: Lumen Master
+
+on:
+  push:
+    paths: [ "lumen-master/**", ".github/workflows/lumen-master.yml" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: lumen-master
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: lumen-master/package-lock.json }
+      - run: npm ci
+      - name: DSP and engine tests
+        run: npm test
+      - name: Build installer
+        run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lumen-Master-Windows-x64
+          path: lumen-master/dist/*.exe
+          if-no-files-found: error
+      - name: Fetch the Fast model (checksum verified)
+        run: |
+          node --input-type=module -e "import { ensureModel } from './engine/models.js'; await ensureModel('models-ci', 'fast')"
+      # The packaged program, with a real AI split, exactly as installed.
+      - name: Test the packaged app
+        run: |
+          npm install --no-save playwright@1.56
+          mkdir -p shots
+          LUMEN_EXE="$PWD/dist/win-unpacked/Lumen Master.exe" LUMEN_MODELS="$PWD/models-ci" LUMEN_SHOTS="$PWD/shots" node test/ui.e2e.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshots, path: lumen-master/shots }

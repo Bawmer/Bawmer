@@ -1,0 +1,63 @@
+{
+  "name": "lumen-master",
+  "productName": "Lumen Master",
+  "version": "1.0.0",
+  "description": "Mastering workstation and AI stem splitter for Windows x64. Everything runs on your own computer.",
+  "author": "Bawmer",
+  "license": "MIT",
+  "type": "module",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "test:ui": "node test/ui.e2e.mjs",
+    "dist": "electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0",
+    "onnxruntime-node": "^1.20.0"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.bawmer.lumenmaster",
+    "productName": "Lumen Master",
+    "files": [
+      "electron/**",
+      "engine/**",
+      "dsp/**",
+      "ui/**",
+      "build/icon.png",
+      "THIRD-PARTY.md",
+      "!node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux}/**",
+      "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**",
+      "node_modules/onnxruntime-node/**"
+    ],
+    "electronLanguages": [
+      "en-US",
+      "de"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Lumen-Master-Setup-${version}-x64.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    }
+  }
+}

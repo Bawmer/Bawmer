@@ -137,3 +137,8 @@ npm run test:e2e       # full flow in real browsers with simulated devices (need
 - Rotating the phone mid-take changes the frame size; lock orientation first.
 - If the phone is offline when recording stops, the desktop waits 20 s for the
   remaining footage before saving.
+
+## Also in this repository
+
+- [Lumen Master](lumen-master/README.md): mastering workstation and AI stem splitter for Windows x64
+- [Lumen MC-64](mastering-compressor/README.md): mastering compressor plugin
