@@ -44,6 +44,20 @@ int main(int argc, char** argv) {
   SetDllDirectoryW(pack.c_str());
   HMODULE lib = LoadLibraryExW((pack + L"\\onnxruntime.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
   if (!lib) fail("onnxruntime.dll could not be loaded, Windows error " + std::to_string(GetLastError()));
+  if (cuda) {
+    // The NVIDIA libraries look for each other by name, some only in the middle of a run. Loading them all now
+    // turns a missing or blocked file into a clear message.
+    for (const wchar_t* pattern : {L"\\cu*.dll", L"\\nv*.dll"}) {
+      WIN32_FIND_DATAW f; HANDLE h = FindFirstFileW((pack + pattern).c_str(), &f);
+      if (h == INVALID_HANDLE_VALUE) fail("Failed to load library: the NVIDIA pack is incomplete");
+      do {
+        if (LoadLibraryExW((pack + L"\\" + f.cFileName).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)) continue;
+        const DWORD code = GetLastError(); std::string name; for (const wchar_t* c = f.cFileName; *c; c++) name += static_cast<char>(*c);
+        fail("Failed to load library " + name + ", error " + std::to_string(code));
+      } while (FindNextFileW(h, &f));
+      FindClose(h);
+    }
+  }
   auto base = reinterpret_cast<const OrtApiBase*(ORT_API_CALL*)()>(GetProcAddress(lib, "OrtGetApiBase"));
 #else
   const std::string pack = argv[1]; const int sources = atoi(argv[3]); const int64_t segment = atoll(argv[4]);

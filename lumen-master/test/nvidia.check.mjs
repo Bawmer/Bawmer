@@ -20,5 +20,5 @@ if (card && !card.problem) {
 } else {
   const err = await openCuda(packs, file, 4, { mode: 'cuda' }).then(() => null, (x) => x); assert.ok(err, 'must fail without a card'); console.log('without a card:', err.detail);
   // 126/127 would mean a DLL of the pack is missing. A CUDA error means everything loaded and only the card is absent.
-  assert.doesNotMatch(err.detail, /error 12[67]\b/); lap('all NVIDIA libraries load; only the card is missing');
+  assert.doesNotMatch(err.detail, /Failed to load library|error 12[67]\b/); assert.match(err.detail, /CUDA failure (100|801)\b/); lap('all NVIDIA libraries load; only the card is missing');
 }

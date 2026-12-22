@@ -9,7 +9,7 @@ import { fork } from 'node:child_process';
 import { decodeTo, readWav, writeWav, writeAudio, ffmpeg, FORMATS } from '../engine/audio.js';
 import { separate, SEGMENT, mismatch } from '../engine/separate.js';
 import zlib from 'node:zlib';
-import { parseSmi, ensurePack } from '../engine/nvidia.js';
+import { parseSmi, ensurePack, openCuda } from '../engine/nvidia.js';
 import { ensureModel, MODELS } from '../engine/models.js';
 import { measure } from '../dsp/loudness.js';
 import { versionSettings } from '../dsp/master.js';
@@ -77,7 +77,17 @@ test('NVIDIA pack: only the needed DLLs are unpacked, once', async () => {
   const body = zip({ 'runtimes/win-x64/native/onnxruntime.dll': Buffer.from('ort'.repeat(500)), 'runtimes/win-x64/native/onnxruntime_providers_tensorrt.dll': Buffer.from('no'), 'nvidia/bin/cublas64_13.dll': Buffer.from('blas'), 'readme.txt': Buffer.from('no') });
   const pack = { id: 'p', parts: [{ file: 'a.zip', url: 'x', size: body.length, sha256: crypto.createHash('sha256').update(body).digest('hex') }] }, root = path.join(tmp, 'nv'); let hits = 0; const fetchFn = async () => { hits++; return new Response(body); };
   await ensurePack(root, { pack, fetchFn }); await ensurePack(root, { pack, fetchFn }); assert.equal(hits, 1);
-  assert.deepEqual(fs.readdirSync(path.join(root, 'p')).sort(), ['a.zip.done', 'complete.json', 'cublas64_13.dll', 'onnxruntime.dll']); assert.equal(fs.readFileSync(path.join(root, 'p', 'onnxruntime.dll'), 'utf8'), 'ort'.repeat(500));
+  assert.deepEqual(fs.readdirSync(path.join(root, 'p')).sort(), ['a.zip.done', 'cublas64_13.dll', 'onnxruntime.dll']); assert.equal(fs.readFileSync(path.join(root, 'p', 'onnxruntime.dll'), 'utf8'), 'ort'.repeat(500));
+});
+test('NVIDIA pack: an older pack only fetches the part it lacks', async () => {
+  const root = path.join(tmp, 'nv2'), empty = Buffer.alloc(22); empty.writeUInt32LE(0x06054b50); const part = (file) => ({ file, url: file, size: 22, sha256: crypto.createHash('sha256').update(empty).digest('hex') }), urls = [], fetchFn = async (u) => { urls.push(u); return new Response(empty); };
+  await ensurePack(root, { pack: { id: 'p', parts: [part('a')] }, fetchFn }); await ensurePack(root, { pack: { id: 'p', parts: [part('a'), part('b')] }, fetchFn }); assert.deepEqual(urls, ['a', 'b']);
+});
+test('a card that hangs falls back, and Cancel works while it is busy', async () => {
+  const script = path.join(tmp, 'hang.cjs'); fs.writeFileSync(script, "process.stdout.write(Buffer.from([0])); process.stdin.resume(); setInterval(() => {}, 1000);");
+  const [L, R] = song(5, 44100), trust = { has: () => true, add() {} }, gpu = (o) => ({ trust, open: (f, n) => openCuda(tmp, f, n, { helper: [process.execPath, script], ...o }) });
+  const r = await separate(L, R, model, { gpu: gpu({ timeout: 1500 }), open: fake(four) }); assert.equal(r.device, 'cpu'); assert.match(r.reason, /did not answer/);
+  const ctl = new AbortController(), t = Date.now(); setTimeout(() => ctl.abort(), 700); await assert.rejects(separate(L, R, model, { signal: ctl.signal, gpu: gpu({ signal: ctl.signal }), open: fake(four) }), { name: 'Cancelled' }); assert.ok(Date.now() - t < 6000);
 });
 test('splitting can be cancelled', async () => {
   const [L, R] = song(20, 44100), c = new AbortController(); await assert.rejects(separate(L, R, model, { signal: c.signal, open: fake(four), onProgress: () => c.abort() }), { name: 'Cancelled' });

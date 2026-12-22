@@ -7,5 +7,5 @@
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime), Microsoft | MIT | Runs the models |
 | [FFmpeg](https://ffmpeg.org) through [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) | GPL-3.0-or-later | Separate program for reading and writing audio files; licence text ships next to it; [source code](https://ffmpeg.org/download.html) |
 | [Electron](https://www.electronjs.org) | MIT | App shell |
-| NVIDIA CUDA runtime, cuBLAS, cuFFT, cuDNN | NVIDIA proprietary | Only with an NVIDIA card. Downloaded from NVIDIA's packages on first use, not included in the installer |
+| NVIDIA CUDA runtime, cuBLAS, cuFFT, cuDNN, nvrtc, nvJitLink | NVIDIA proprietary | Only with an NVIDIA card. Downloaded from NVIDIA's packages on first use, not included in the installer |
 | Microsoft Visual C++ runtime | Microsoft redistributable | Included |

@@ -72,7 +72,7 @@ const methods = {
     const { L, R } = readWav(src); fs.rmSync(tmp, { force: true });
     let device = '', t0 = 0;
     const cores = Math.max(1, Math.ceil(os.availableParallelism() * 0.75)); // leave room for the DAW and playback
-    const r = await separate(L, R, files, { shifts, gpu: useGpu ? { open: (f, n) => openCuda(gpuDir, f, n, { index: card.index }), trust: trust(gpuDir, card) } : null, threads: cores, signal, onDevice: (d) => { if (d !== device || !t0) t0 = Date.now(); device = d; },
+    const r = await separate(L, R, files, { shifts, gpu: useGpu ? { open: (f, n) => openCuda(gpuDir, f, n, { index: card.index, signal }), trust: trust(gpuDir, card) } : null, threads: cores, signal, onDevice: (d) => { if (d !== device || !t0) t0 = Date.now(); device = d; },
       onProgress: (p) => progress(p, 'split', { device, left: (Date.now() - t0) / p * (1 - p) / 1000 }) });
     const out = path.join(dir, id); fs.mkdirSync(out, { recursive: true });
     const stems = r.stems.map(([l, rr], i) => {

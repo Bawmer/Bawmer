@@ -38,7 +38,7 @@ jobs:
       # No card on this machine: proves that the real pack downloads, unpacks and loads completely on Windows,
       # and that the helper computes the same stems as the processor engine.
       - name: Check the real NVIDIA pack
-        run: node test/nvidia.check.mjs models-ci nvidia-ci
+        run: node test/nvidia.check.mjs models-ci "Jürgen Müller/nvidia"  # like a real Windows user folder
       # The packaged program, with a real AI split, exactly as installed.
       - name: Test the packaged app
         run: |
@@ -48,7 +48,7 @@ jobs:
       - name: Test the packaged app through the GPU helper
         run: |
           mkdir -p shots/gpu
-          export LUMEN_SMI="NVIDIA GeForce RTX 4070, 591.44, 12282, 8.9" LUMEN_GPU_MODE=cpu LUMEN_PACK="$PWD/nvidia-ci/cuda13-ort1.31.1"
+          export LUMEN_SMI="NVIDIA GeForce RTX 4070, 591.44, 12282, 8.9" LUMEN_GPU_MODE=cpu LUMEN_PACK="$PWD/Jürgen Müller/nvidia/cuda13-ort1.31.1"
           LUMEN_EXE="$PWD/dist/win-unpacked/Lumen Master.exe" LUMEN_MODELS="$PWD/models-ci" LUMEN_SHOTS="$PWD/shots/gpu" node test/ui.e2e.mjs
       - uses: actions/upload-artifact@v4
         if: always()

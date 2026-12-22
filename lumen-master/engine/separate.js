@@ -75,7 +75,7 @@ export async function separate(L, R, model, { shifts = 1, gpu = null, threads = 
           fill(loudest(L, R)); const g = await infer(session, input, S), c = await open(part.file, threads), err = mismatch(g, await infer(c, input, S)); await c.release?.();
           if (!(err < 0.02)) throw new Error('The card computed different stems than the processor.'); gpu.trust.add(part.file);
         }
-      } catch (e) { await session?.release?.(); session = null; device = 'cpu'; reason = e.message; }
+      } catch (e) { await session?.release?.(); session = null; check(); device = 'cpu'; reason = e.message; }
     }
     session ??= await open(part.file, threads); onDevice(device); check();
     try {
@@ -85,7 +85,7 @@ export async function separate(L, R, model, { shifts = 1, gpu = null, threads = 
         try { y = await infer(session, input, S, buffer); }
         catch (e) {
           if (device !== 'gpu') throw e; // for example out of video memory: finish on the processor
-          await session.release?.(); device = 'cpu'; reason = e.message; onDevice(device); session = await open(part.file, threads); y = await infer(session, input, S, buffer);
+          await session.release?.(); check(); device = 'cpu'; reason = e.message; onDevice(device); session = await open(part.file, threads); y = await infer(session, input, S, buffer);
         }
         for (const name of part.take) {
           const s = model.sources.indexOf(name), o = s * 2 * SEGMENT, [oL, oR] = out[s];

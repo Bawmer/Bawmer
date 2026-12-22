@@ -50,7 +50,7 @@ A supported card is found automatically and used for splitting; the model line s
 
 - **Cards:** GeForce GTX 16 series, RTX 20, 30, 40, 50 and the matching professional cards.
 - **Driver:** 580 or newer.
-- **First split:** downloads the NVIDIA pack once (1.1 GB: CUDA 13 and cuDNN from NVIDIA, ONNX Runtime from Microsoft).
+- **First split:** downloads the NVIDIA pack once (1.2 GB: CUDA 13 and cuDNN from NVIDIA, ONNX Runtime from Microsoft).
   You do not need to install CUDA.
 - **Safety:** the first result per card, driver and model is compared with the processor. If the card computes something
   different, fails or runs out of memory, the processor finishes the job and the app says why.
