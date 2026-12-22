@@ -1,7 +1,7 @@
 # Lumen Master
 
 Mastering workstation and AI stem splitter for Windows 10/11 x64. Everything runs on your computer: no
-account, no upload, no per-song price. The only network access is the one-time download of an AI model.
+account, no upload, no per-song price. The only network access is the one-time download of AI models and, with an NVIDIA card, its libraries.
 
 ![Mastering](docs/master.png)
 
@@ -44,8 +44,19 @@ width → warmth and soft clip (2× oversampled) → look-ahead true-peak limite
 - Mute, solo, level and pan each stem, then export files or press **Master this mix**.
 - **Drag to DAW** drops a stem straight into Ableton Live or a folder.
 - Together the stems equal the original: what the network cannot assign goes to *other*.
-- The processor is the default. *Try the graphics card* uses DirectML, which is known to compute wrong stems with
-  this network on some cards. The app therefore compares a test segment with the processor and falls back if it differs.
+### NVIDIA graphics cards
+
+A supported card is found automatically and used for splitting; the model line shows its name.
+
+- **Cards:** GeForce GTX 16 series, RTX 20, 30, 40, 50 and the matching professional cards.
+- **Driver:** 580 or newer.
+- **First split:** downloads the NVIDIA pack once (1.1 GB: CUDA 13 and cuDNN from NVIDIA, ONNX Runtime from Microsoft).
+  You do not need to install CUDA.
+- **Safety:** the first result per card, driver and model is compared with the processor. If the card computes something
+  different, fails or runs out of memory, the processor finishes the job and the app says why.
+
+GTX 10 and older, AMD and Intel cards: the processor is used.
+On a PC with a card, `node test/nvidia.check.mjs models packs` measures and verifies CUDA.
 
 ## Keys
 
@@ -59,7 +70,8 @@ npm install
 npm start
 npm test                 # DSP and engine
 npm run test:ui          # drives the real app (Playwright)
+npm run build:gpu        # NVIDIA helper, needs Visual Studio Build Tools
 npm run dist             # Windows installer, run on Windows
 ```
 
-`dsp/` mastering engine (no dependencies) · `engine/` files, models, separation · `electron/` shell · `ui/` window
+`dsp/` mastering engine (no dependencies) · `engine/` files, models, separation · `native/` NVIDIA helper · `electron/` shell · `ui/` window

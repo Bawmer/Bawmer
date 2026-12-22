@@ -1,8 +1,7 @@
 // Stem models: MIT-licensed HT-Demucs v4 weights (Meta), ONNX export by StemSplitio, pinned by commit and SHA-256.
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
-import { Cancelled } from './separate.js';
+import { fetchFile } from './download.js';
 
 const HF = 'https://huggingface.co/StemSplitio/', FT = HF + 'htdemucs-ft-onnx/resolve/8616370ed541bc183dbe15fb0d54d5f49918f47e/';
 const four = ['drums', 'bass', 'other', 'vocals'];
@@ -19,24 +18,6 @@ export const MODELS = {
 const present = (dir, p) => { try { return fs.statSync(path.join(dir, p.file)).size === p.size; } catch { return false; } };
 export function modelStatus(dir) {
   return Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [id, { bytes: m.parts.reduce((a, p) => a + p.size, 0), missing: m.parts.filter((p) => !present(dir, p)).reduce((a, p) => a + p.size, 0), sources: m.sources }]));
-}
-
-async function fetchFile(dir, part, fetchFn, signal, onBytes) {
-  const part_ = path.join(dir, part.file + '.part'), hash = crypto.createHash('sha256'); let have = 0;
-  if (fs.existsSync(part_)) { have = fs.statSync(part_).size; if (have >= part.size) { fs.rmSync(part_); have = 0; } }
-  let res;
-  try { res = await fetchFn(part.url, { signal, headers: have ? { Range: `bytes=${have}-` } : {} }); }
-  catch (e) { if (signal?.aborted) throw new Cancelled(); throw new Error('The model could not be downloaded. Check the internet connection and try again.'); }
-  if (!res.ok) throw new Error(`The model server answered ${res.status}. Try again later.`);
-  if (res.status !== 206) have = 0;
-  if (have) for await (const c of fs.createReadStream(part_)) hash.update(c);
-  onBytes(have);
-  const fd = fs.openSync(part_, have ? 'a' : 'w');
-  try { for await (const c of res.body) { if (signal?.aborted) throw new Cancelled(); fs.writeSync(fd, c); hash.update(c); onBytes(c.length); } }
-  catch (e) { if (signal?.aborted) throw new Cancelled(); if (e.code === 'ENOSPC') throw new Error('Not enough disk space for the model.'); throw new Error('The download was interrupted. Start again to continue where it stopped.'); }
-  finally { fs.closeSync(fd); }
-  if (hash.digest('hex') !== part.sha256) { fs.rmSync(part_, { force: true }); throw new Error('The downloaded model is damaged. Try again.'); }
-  fs.renameSync(part_, path.join(dir, part.file));
 }
 
 /** Downloads what is missing and returns the model with absolute file paths. */

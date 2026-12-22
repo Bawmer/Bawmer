@@ -23,6 +23,8 @@ jobs:
       - run: npm ci
       - name: DSP and engine tests
         run: npm test
+      - name: Build the NVIDIA helper
+        run: npm run build:gpu
       - name: Build installer
         run: npm run dist
       - uses: actions/upload-artifact@v4
@@ -33,12 +35,21 @@ jobs:
       - name: Fetch the Fast model (checksum verified)
         run: |
           node --input-type=module -e "import { ensureModel } from './engine/models.js'; await ensureModel('models-ci', 'fast')"
+      # No card on this machine: proves that the real pack downloads, unpacks and loads completely on Windows,
+      # and that the helper computes the same stems as the processor engine.
+      - name: Check the real NVIDIA pack
+        run: node test/nvidia.check.mjs models-ci nvidia-ci
       # The packaged program, with a real AI split, exactly as installed.
       - name: Test the packaged app
         run: |
           npm install --no-save playwright@1.56
           mkdir -p shots
           LUMEN_EXE="$PWD/dist/win-unpacked/Lumen Master.exe" LUMEN_MODELS="$PWD/models-ci" LUMEN_SHOTS="$PWD/shots" node test/ui.e2e.mjs
+      - name: Test the packaged app through the GPU helper
+        run: |
+          mkdir -p shots/gpu
+          export LUMEN_SMI="NVIDIA GeForce RTX 4070, 591.44, 12282, 8.9" LUMEN_GPU_MODE=cpu LUMEN_PACK="$PWD/nvidia-ci/cuda13-ort1.31.1"
+          LUMEN_EXE="$PWD/dist/win-unpacked/Lumen Master.exe" LUMEN_MODELS="$PWD/models-ci" LUMEN_SHOTS="$PWD/shots/gpu" node test/ui.e2e.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: screenshots, path: lumen-master/shots }

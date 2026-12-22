@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fork } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ensureModel } from '../engine/models.js';
+import { ensurePack, nvidiaStatus } from '../engine/nvidia.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (process.env.LUMEN_DATA) app.setPath('userData', process.env.LUMEN_DATA); // tests use their own profile
@@ -14,6 +15,8 @@ const AUDIO = ['wav', 'aif', 'aiff', 'flac', 'mp3', 'm4a', 'aac', 'ogg', 'opus',
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-component-update'); // no background calls to Google
+
 
 let win = null;
 const inside = (dir, file) => { const r = path.relative(dir, path.resolve(file)); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
@@ -49,15 +52,16 @@ ipcMain.handle('job', async (e, { job, engine, method, args }) => {
   if (!own(e) || !METHODS[engine]?.includes(method)) return { error: 'Unknown job' };
   const progress = (p) => { if (win && !win.isDestroyed()) { win.webContents.send('progress', job, p); if (method === 'split' || method === 'exportMaster') win.setProgressBar(p.value); } };
   try {
-    if (method === 'split') { const r = await download(job, args.model, progress); if (r) return r; }
+    if (method === 'split') { const r = await download(job, args, progress); if (r) return r; }
     return await engines[engine].run(job, method, args, progress);
   } finally { if (win && !win.isDestroyed()) win.setProgressBar(-1); }
 });
-/** Fetches a missing model with Chromium's network stack, which honours the Windows proxy settings. */
+/** Fetches what is missing with Chromium's network stack, which honours the Windows proxy settings. */
 const downloads = new Map();
-async function download(job, model, progress) {
-  const ctl = new AbortController(); downloads.set(job, ctl); let sent = 0;
-  try { await ensureModel(MODEL_DIR, model, { fetchFn: (u, o) => net.fetch(u, o), signal: ctl.signal, onProgress: (value) => { if (Date.now() - sent > 100) { sent = Date.now(); progress({ value, stage: 'download' }); } } }); return null; }
+async function download(job, { model, gpu }, progress) {
+  const ctl = new AbortController(), root = path.join(MODEL_DIR, 'nvidia'); downloads.set(job, ctl); let sent = 0;
+  const options = (stage) => ({ fetchFn: (u, o) => net.fetch(u, o), signal: ctl.signal, onProgress: (value) => { if (Date.now() - sent > 100) { sent = Date.now(); progress({ value, stage }); } } });
+  try { await ensureModel(MODEL_DIR, model, options('download')); const card = gpu && await nvidiaStatus(root); if (card && !card.problem) await ensurePack(root, options('pack')); return null; }
   catch (e) { return { error: e.message, cancelled: e.name === 'Cancelled' }; } finally { downloads.delete(job); }
 }
 ipcMain.on('cancel', (e, job) => { if (!own(e)) return; downloads.get(job)?.abort(); for (const x of Object.values(engines)) x.cancel(job); });
@@ -72,7 +76,7 @@ ipcMain.handle('pick-folder', async (e, current) => {
 });
 ipcMain.on('reveal', (e, file) => { if (own(e) && typeof file === 'string' && fs.existsSync(file)) shell.showItemInFolder(path.resolve(file)); });
 ipcMain.on('drag', (e, wav) => { if (own(e) && inside(CACHE, wav) && fs.existsSync(wav)) e.sender.startDrag({ file: wav, icon: nativeImage.createFromPath(path.join(ROOT, 'ui', 'drag.png')) }); });
-ipcMain.handle('info', () => ({ version: app.getVersion(), music: path.join(app.getPath('music'), 'Lumen Master'), gpu: process.platform === 'win32' }));
+ipcMain.handle('info', () => ({ version: app.getVersion(), music: path.join(app.getPath('music'), 'Lumen Master') }));
 
 /** Decoded audio is large: remove the least recently used entries, never the models. */
 function trimCache() {
@@ -99,6 +103,7 @@ else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.whenReady().then(() => {
     trimCache(); Menu.setApplicationMenu(null);
+    session.defaultSession.setSpellCheckerEnabled(false); session.defaultSession.setSpellCheckerLanguages([]);
     session.defaultSession.setPermissionRequestHandler((_w, _p, cb) => cb(false));
     protocol.handle('app', (req) => {
       const u = new URL(req.url), deny = new Response('Not found', { status: 404 });

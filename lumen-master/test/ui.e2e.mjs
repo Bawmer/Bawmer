@@ -1,5 +1,6 @@
 // Drives the real app. Needs Playwright (npm i --no-save playwright) and, on Linux, a display (xvfb-run).
 // LUMEN_MODELS=<folder with downloaded .onnx files> also runs a real AI split. LUMEN_EXE tests a packaged build.
+// LUMEN_SMI='<name>, <driver>, <MiB>, <compute>' with LUMEN_PACK and LUMEN_GPU_MODE=cpu runs the GPU helper without a card.
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -48,7 +49,7 @@ try {
 
   await p.click('#tracks li:nth-child(1) button'); await p.click('[data-tab=stems]'); await p.waitForSelector('#split'); await p.waitForTimeout(300); await shot('3-models');
   if (process.env.LUMEN_MODELS) {
-    await p.click('#split'); await p.waitForTimeout(4000); await shot('4-splitting'); await p.waitForSelector('.stem', { timeout: 240000 }); await p.waitForTimeout(500); assert.equal(await p.locator('.stem').count(), 4); step('AI split');
+    await p.click('#split'); await p.waitForTimeout(4000); await shot('4-splitting'); await p.waitForSelector('.stem', { timeout: 240000 }); await p.waitForTimeout(500); assert.equal(await p.locator('.stem').count(), 4); step('AI split'); if (process.env.LUMEN_SMI) { assert.match(await p.textContent('#tab-stems .hint'), /computed on NVIDIA/); step('split ran through the GPU helper'); }
     await p.click('text=Instrumental'); if (!(await st()).playing) await p.click('#play'); await p.waitForTimeout(1500); assert.ok((await st()).playing); await shot('5-stems');
     await p.click('text=All stems'); await p.click('#export'); await p.click('.actions .primary'); await p.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => /4 files/.test(t.textContent)), null, { timeout: 60000 });
     let sum = null; for (const n of ['Drums', 'Bass', 'Vocals', 'Other']) { await decodeTo(path.join(out, `Night Drive - ${n}.wav`), path.join(tmp, 'y.wav')); const y = readWav(path.join(tmp, 'y.wav')); sum ? sum.forEach((v, i) => { sum[i] = v + y.L[i]; }) : sum = y.L; }

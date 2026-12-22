@@ -8,6 +8,8 @@ import crypto from 'node:crypto';
 import { fork } from 'node:child_process';
 import { decodeTo, readWav, writeWav, writeAudio, ffmpeg, FORMATS } from '../engine/audio.js';
 import { separate, SEGMENT, mismatch } from '../engine/separate.js';
+import zlib from 'node:zlib';
+import { parseSmi, ensurePack } from '../engine/nvidia.js';
 import { ensureModel, MODELS } from '../engine/models.js';
 import { measure } from '../dsp/loudness.js';
 import { versionSettings } from '../dsp/master.js';
@@ -32,8 +34,8 @@ test('mono keeps its level, low rates are converted, junk is refused', async () 
 });
 
 // A fake network that splits by fixed proportions: checks the chunking maths without a 160 MB model.
-const fake = (sources, bad = false) => async (file, gpu) => ({ inputNames: ['mix'], outputNames: ['stems'], release() {}, run: async ({ mix }, { stems }) => {
-  const d = stems.data; sources.forEach((_, s) => { for (let i = 0; i < 2 * SEGMENT; i++) d[s * 2 * SEGMENT + i] = mix.data[i] * (gpu && bad ? 0.5 : 0.1 * (s + 1)); });
+const fake = (sources, bad = false) => async () => ({ inputNames: ['mix'], outputNames: ['stems'], release() {}, run: async ({ mix }, { stems }) => {
+  const d = stems.data; sources.forEach((_, s) => { for (let i = 0; i < 2 * SEGMENT; i++) d[s * 2 * SEGMENT + i] = mix.data[i] * (bad ? 0.5 : 0.1 * (s + 1)); });
 } });
 const four = MODELS.fast.sources, model = { sources: four, parts: [{ file: 'x', take: four }] };
 test('overlap-add is seamless and all stems sum to the original', async () => {
@@ -44,9 +46,27 @@ test('overlap-add is seamless and all stems sum to the original', async () => {
     assert.ok(rms(L.map((_, i) => stems.reduce((a, s) => a + s[0][i], 0)), L) < 1e-6);
   }
 });
-test('a GPU that computes wrong stems is rejected', async () => {
-  const [L, R] = song(5, 44100), a = await separate(L, R, model, { gpu: true, open: fake(four, true) }), b = await separate(L, R, model, { gpu: true, open: fake(four) });
-  assert.equal(a.device, 'cpu'); assert.equal(b.device, 'gpu'); assert.ok(rms(a.stems[0][0], b.stems[0][0]) < 1e-7); assert.equal(mismatch([NaN], [1]), Infinity);
+test('GPU: verified once, wrong or failing cards fall back to the processor', async () => {
+  const [L, R] = song(12, 44100), open = fake(four), seen = new Set(), trust = { has: (f) => seen.has(f), add: (f) => seen.add(f) }; let cpu = 0; const counted = (...a) => { cpu++; return open(...a); };
+  const card = (scale, dieAt = Infinity) => { let n = 0; return { trust, open: async () => ({ async infer(x, y) { if (++n > dieAt) throw new Error('out of memory'); four.forEach((_, s) => { for (let i = 0; i < 2 * SEGMENT; i++) y[s * 2 * SEGMENT + i] = x[i] * scale * (s + 1); }); return y; }, async release() {} }) }; };
+  const ref = await separate(L, R, model, { open }), same = (r) => assert.ok(rms(r.stems[0][0], ref.stems[0][0]) < 1e-6);
+  const wrong = await separate(L, R, model, { gpu: card(0.3), open }); assert.equal(wrong.device, 'cpu'); assert.match(wrong.reason, /different/); same(wrong); assert.equal(seen.size, 0);
+  const good = await separate(L, R, model, { gpu: card(0.1), open: counted }); assert.equal(good.device, 'gpu'); assert.equal(cpu, 1); same(good);
+  const again = await separate(L, R, model, { gpu: card(0.1), open: counted }); assert.equal(again.device, 'gpu'); assert.equal(cpu, 1, 'no second check'); same(again);
+  const oom = await separate(L, R, model, { gpu: card(0.1, 1), open }); assert.equal(oom.device, 'cpu'); assert.match(oom.reason, /memory/); same(oom);
+  assert.equal(mismatch([NaN], [1]), Infinity);
+});
+test('NVIDIA cards are recognised', () => {
+  assert.equal(parseSmi('NVIDIA GeForce RTX 4070, 591.44, 12282, 8.9\r\n').problem, null); assert.match(parseSmi('NVIDIA GeForce RTX 3060, 551.23, 12288, 8.6').problem, /driver 551.23 is too old/);
+  assert.match(parseSmi('NVIDIA GeForce GTX 1080, 591.44, 8192, 6.1').problem, /too old for/); assert.equal(parseSmi(''), null); assert.equal(parseSmi(null), null);
+});
+test('NVIDIA pack: only the needed DLLs are unpacked, once', async () => {
+  // Stored ZIP entries, written by hand.
+  const zip = (files) => { const parts = [], cd = []; let at = 0; for (const [n, d] of Object.entries(files)) { const name = Buffer.from(n), raw = zlib.deflateRawSync(d), h = Buffer.alloc(30), c = Buffer.alloc(46); h.writeUInt32LE(0x04034b50); h.writeUInt16LE(8, 8); h.writeUInt32LE(raw.length, 18); h.writeUInt32LE(d.length, 22); h.writeUInt16LE(name.length, 26); c.writeUInt32LE(0x02014b50); c.writeUInt16LE(8, 10); c.writeUInt32LE(raw.length, 20); c.writeUInt32LE(d.length, 24); c.writeUInt16LE(name.length, 28); c.writeUInt32LE(at, 42); parts.push(h, name, raw); cd.push(c, name); at += 30 + name.length + raw.length; } const dir = Buffer.concat(cd), e = Buffer.alloc(22); e.writeUInt32LE(0x06054b50); e.writeUInt16LE(cd.length / 2, 10); e.writeUInt32LE(dir.length, 12); e.writeUInt32LE(at, 16); return Buffer.concat([...parts, dir, e]); };
+  const body = zip({ 'runtimes/win-x64/native/onnxruntime.dll': Buffer.from('ort'.repeat(500)), 'runtimes/win-x64/native/onnxruntime_providers_tensorrt.dll': Buffer.from('no'), 'nvidia/bin/cublas64_13.dll': Buffer.from('blas'), 'readme.txt': Buffer.from('no') });
+  const pack = { id: 'p', parts: [{ file: 'a.zip', url: 'x', size: body.length, sha256: crypto.createHash('sha256').update(body).digest('hex') }] }, root = path.join(tmp, 'nv'); let hits = 0; const fetchFn = async () => { hits++; return new Response(body); };
+  await ensurePack(root, { pack, fetchFn }); await ensurePack(root, { pack, fetchFn }); assert.equal(hits, 1);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'p')).sort(), ['a.zip.done', 'complete.json', 'cublas64_13.dll', 'onnxruntime.dll']); assert.equal(fs.readFileSync(path.join(root, 'p', 'onnxruntime.dll'), 'utf8'), 'ort'.repeat(500));
 });
 test('splitting can be cancelled', async () => {
   const [L, R] = song(20, 44100), c = new AbortController(); await assert.rejects(separate(L, R, model, { signal: c.signal, open: fake(four), onProgress: () => c.abort() }), { name: 'Cancelled' });

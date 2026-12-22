@@ -14,18 +14,17 @@ const window = (() => {
 
 export class Cancelled extends Error { constructor() { super('Cancelled'); this.name = 'Cancelled'; } }
 
-async function openSession(file, gpu, threads) {
+async function openCpu(file, threads) {
   const ort = require('onnxruntime-node');
   return ort.InferenceSession.create(file, {
-    executionProviders: gpu ? [{ name: 'dml' }, 'cpu'] : ['cpu'], graphOptimizationLevel: 'extended',
     // Memory patterns make the second run ask for one block of over 2 GB, which Electron's allocator aborts on.
-    // DirectML needs them off as well.
-    enableMemPattern: false, executionMode: 'sequential', intraOpNumThreads: threads, logSeverityLevel: 3,
+    executionProviders: ['cpu'], graphOptimizationLevel: 'extended', enableMemPattern: false, executionMode: 'sequential', intraOpNumThreads: threads, logSeverityLevel: 3,
   });
 }
 
 /** Runs one segment (planar stereo) into `into`, which is reused between segments. */
 async function infer(session, input, sources, into = new Float32Array(sources * 2 * SEGMENT)) {
+  if (session.infer) return session.infer(input, into); // NVIDIA helper
   const { Tensor } = require('onnxruntime-node');
   await session.run({ [session.inputNames[0]]: new Tensor('float32', input, [1, 2, SEGMENT]) }, { [session.outputNames[0]]: new Tensor('float32', into, [1, sources, 2, SEGMENT]) });
   return into;
@@ -40,20 +39,21 @@ export function mismatch(a, b) {
 /**
  * @param model { sources: [...], parts: [{ file, take: [source names] }] }
  *   A plain model has one part delivering every source; the fine-tuned set has one specialist per source.
+ *   gpu: null, or { open(file, sources), trust: { has(file), add(file) } }
  */
-export async function separate(L, R, model, { shifts = 1, gpu = false, threads = 0, exact = true, signal, onProgress = () => {}, onDevice = () => {}, open = openSession } = {}) {
+export async function separate(L, R, model, { shifts = 1, gpu = null, threads = 0, exact = true, signal, onProgress = () => {}, onDevice = () => {}, open = openCpu } = {}) {
   const n = L.length, S = model.sources.length, stride = Math.floor(SEGMENT * (1 - OVERLAP));
   let mean = 0, sq = 0; for (let i = 0; i < n; i++) mean += (L[i] + R[i]) / 2; mean /= Math.max(1, n);
   for (let i = 0; i < n; i++) sq += ((L[i] + R[i]) / 2 - mean) ** 2;
   const std = Math.sqrt(sq / Math.max(1, n)), out = model.sources.map(() => [new Float32Array(n), new Float32Array(n)]);
-  if (std < 1e-7) { onDevice('cpu'); return { stems: out, device: 'cpu' }; }
+  if (std < 1e-7) { onDevice('cpu'); return { stems: out, device: 'cpu', reason: null }; }
 
   // Shift averaging: each pass sees the music at a different offset; the average has fewer artefacts.
   const passes = []; for (let s = 0; s < shifts; s++) {
     const lead = Math.round(s * 22050 / shifts), starts = [];
     for (let a = -lead; ; a += stride) { starts.push(a); if (a + SEGMENT >= n) break; } passes.push(starts);
   }
-  const total = passes.reduce((a, p) => a + p.length, 0) * model.parts.length; let done = 0, device = gpu ? 'gpu' : 'cpu';
+  const total = passes.reduce((a, p) => a + p.length, 0) * model.parts.length; let done = 0, device = gpu ? 'gpu' : 'cpu', reason = null;
   const weight = new Float32Array(n); for (const p of passes) for (const a of p) for (let i = Math.max(0, -a); i < SEGMENT && a + i < n; i++) weight[a + i] += window[i];
   const input = new Float32Array(SEGMENT * 2), buffer = new Float32Array(S * 2 * SEGMENT);
   const fill = (a) => { for (let i = 0; i < SEGMENT; i++) { const p = a + i, ok = p >= 0 && p < n; input[i] = ok ? (L[p] - mean) / std : 0; input[SEGMENT + i] = ok ? (R[p] - mean) / std : 0; } };
@@ -62,18 +62,25 @@ export async function separate(L, R, model, { shifts = 1, gpu = false, threads =
     const check = () => { if (signal?.aborted) throw new Cancelled(); }; check();
     let session = null;
     if (device === 'gpu') {
-      // DirectML has produced wrong stems with this network on some cards: compare one segment with the CPU first.
       try {
-        const g = await open(part.file, true, threads), c = await open(part.file, false, threads); fill(Math.max(0, Math.floor(n / 2 - SEGMENT / 2)));
-        const err = mismatch(await infer(g, input, S), await infer(c, input, S));
-        if (err < 0.02) { session = g; await c.release?.(); } else { session = c; device = 'cpu'; await g.release?.(); }
-      } catch { device = 'cpu'; }
+        session = await gpu.open(part.file, S);
+        if (!gpu.trust.has(part.file)) {
+          // First time with this card, driver and model: the result must match the processor's.
+          fill(Math.max(0, Math.floor(n / 2 - SEGMENT / 2))); const g = await infer(session, input, S), c = await open(part.file, threads), err = mismatch(g, await infer(c, input, S)); await c.release?.();
+          if (!(err < 0.02)) throw new Error('The card computed different stems than the processor.'); gpu.trust.add(part.file);
+        }
+      } catch (e) { await session?.release?.(); session = null; device = 'cpu'; reason = e.message; }
     }
-    session ??= await open(part.file, false, threads); onDevice(device); check();
+    session ??= await open(part.file, threads); onDevice(device); check();
     try {
       for (const starts of passes) for (const a of starts) {
         check(); fill(a);
-        const y = await infer(session, input, S, buffer);
+        let y;
+        try { y = await infer(session, input, S, buffer); }
+        catch (e) {
+          if (device !== 'gpu') throw e; // for example out of video memory: finish on the processor
+          await session.release?.(); device = 'cpu'; reason = e.message; onDevice(device); session = await open(part.file, threads); y = await infer(session, input, S, buffer);
+        }
         for (const name of part.take) {
           const s = model.sources.indexOf(name), o = s * 2 * SEGMENT, [oL, oR] = out[s];
           for (let i = Math.max(0, -a); i < SEGMENT && a + i < n; i++) { oL[a + i] += y[o + i] * window[i]; oR[a + i] += y[o + SEGMENT + i] * window[i]; }
@@ -88,5 +95,5 @@ export async function separate(L, R, model, { shifts = 1, gpu = false, threads =
     const [xL, xR] = out[model.sources.indexOf('other')];
     for (let i = 0; i < n; i++) { let l = L[i], r = R[i]; for (let s = 0; s < S; s++) { l -= out[s][0][i]; r -= out[s][1][i]; } xL[i] += l; xR[i] += r; }
   }
-  return { stems: out, device };
+  return { stems: out, device, reason };
 }

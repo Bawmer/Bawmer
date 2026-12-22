@@ -8,9 +8,10 @@ import { decodeTo, readWav, writeWav, writeAudio, overview, freeName } from './a
 import { analyze } from '../dsp/analysis.js';
 import { solve, renderMaster } from '../dsp/master.js';
 import { ensureModel, modelStatus, MODELS } from './models.js';
+import { nvidiaStatus, openCuda, trust, ensurePack } from './nvidia.js';
 import { separate, MODEL_RATE, Cancelled } from './separate.js';
 
-const [cacheDir, modelDir] = process.argv.slice(-2);
+const [cacheDir, modelDir] = process.argv.slice(-2), gpuDir = path.join(modelDir, 'nvidia');
 fs.mkdirSync(cacheDir, { recursive: true });
 const send = (m) => process.send?.(m);
 const jobs = new Map();
@@ -48,25 +49,27 @@ const methods = {
       return { file, lufs: r.measured.lufs, truePeak: r.measured.truePeak, range: r.measured.range };
     } finally { if (tmp) fs.rmSync(tmp, { force: true }); }
   },
-  modelStatus: () => modelStatus(modelDir),
+  modelStatus: async () => ({ models: modelStatus(modelDir), nvidia: await nvidiaStatus(gpuDir) }),
   async split({ track, model, shifts, gpu }, { progress, signal }) {
     const id = `${model}-${shifts}`, dir = path.join(cacheDir, track.key), meta = path.join(dir, `stems-${id}.json`);
     if (fs.existsSync(meta)) { const s = JSON.parse(fs.readFileSync(meta)); if (s.stems.every((x) => fs.existsSync(x.wav))) { touch(dir); return s; } }
     const files = await ensureModel(modelDir, model, { signal, onProgress: (p) => progress(p, 'download') });
+    const card = gpu ? await nvidiaStatus(gpuDir) : null, useGpu = card && !card.problem;
+    if (useGpu) await ensurePack(gpuDir, { signal, onProgress: (p) => progress(p, 'pack') });
     progress(0, 'split');
     let src = track.wav; const tmp = path.join(dir, 'model-rate.wav');
     if (track.analysis.fs !== MODEL_RATE) { await decodeTo(track.wav, tmp, MODEL_RATE); src = tmp; }
     const { L, R } = readWav(src); fs.rmSync(tmp, { force: true });
-    let device = 'cpu', t0 = 0;
+    let device = '', t0 = 0;
     const cores = Math.max(1, Math.ceil(os.availableParallelism() * 0.75)); // leave room for the DAW and playback
-    const r = await separate(L, R, files, { shifts, gpu, threads: cores, signal, onDevice: (d) => { device = d; t0 ||= Date.now(); },
+    const r = await separate(L, R, files, { shifts, gpu: useGpu ? { open: (f, n) => openCuda(gpuDir, f, n), trust: trust(gpuDir, card) } : null, threads: cores, signal, onDevice: (d) => { if (d !== device || !t0) t0 = Date.now(); device = d; },
       onProgress: (p) => progress(p, 'split', { device, left: (Date.now() - t0) / p * (1 - p) / 1000 }) });
     const out = path.join(dir, id); fs.mkdirSync(out, { recursive: true });
     const stems = r.stems.map(([l, rr], i) => {
       const name = files.sources[i], wav = path.join(out, `${clean(track.name)} - ${name[0].toUpperCase() + name.slice(1)}.wav`);
       writeWav(wav, l, rr, MODEL_RATE, 32); return { name, wav, peaks: overview(l, rr, 900) };
     });
-    const result = { model, shifts, device: r.device, rate: MODEL_RATE, seconds: L.length / MODEL_RATE, stems }; fs.writeFileSync(meta, JSON.stringify(result)); return result;
+    const result = { model, shifts, device: r.device, card: r.device === 'gpu' ? card.name : null, reason: r.reason, rate: MODEL_RATE, seconds: L.length / MODEL_RATE, stems }; fs.writeFileSync(meta, JSON.stringify(result)); return result;
   },
   /** items: [{ name, parts: [{ wav, gain, pan }] }] – single stems, or several mixed together. */
   async exportMix({ items, dir, format }, { progress, signal }) {

@@ -58,3 +58,4 @@ dialog { background: var(--panel); color: var(--text); border: 1px solid var(--l
 #toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 9; } .toast { background: var(--raised); border: 1px solid #454b52; border-radius: 8px; padding: 10px 14px; display: flex; gap: 14px; align-items: center; max-width: 460px; box-shadow: 0 8px 28px #0008; user-select: text; } .toast.bad { border-color: var(--red); }
 #drop { position: fixed; inset: 10px; border: 2px dashed var(--amber); border-radius: 12px; background: #17191ce0; display: none; place-items: center; font-size: 24px; font-weight: 600; pointer-events: none; z-index: 10; } body.dragging #drop { display: grid; }
 @media (max-height: 800px), (max-width: 1240px) { .wave { height: 90px; } .knob svg { width: 54px; height: 54px; } #work { padding-top: 12px; gap: 9px; } .meters .screen { min-height: 80px; } }
+.gpu.bad { color: #f3cf9c; }
