@@ -47,6 +47,7 @@ jobs:
           $setup = (Get-ChildItem stem-studio/plugin/installer/output/*.exe).FullName
           $p = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TYPE=full /LOG=setup.log' -PassThru -Wait
           Get-Content setup.log -Tail 25
+          Get-Content "$env:LOCALAPPDATA\StemStudio\install.log" -Tail 60 -ErrorAction SilentlyContinue
           if ($p.ExitCode) { throw "setup returned $($p.ExitCode)" }
           foreach ($f in "$env:CommonProgramFiles\VST3\Stem Studio.vst3\Contents\x86_64-win\Stem Studio.vst3", "$env:LOCALAPPDATA\StemStudio\env\Scripts\pythonw.exe") {
             if (-not (Test-Path $f)) { throw "missing: $f" }
