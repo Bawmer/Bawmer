@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stem Studio</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <h1><img src="icon.svg" alt="" width="20" height="20">Stem Studio</h1>
+  <button id="gpu" class="gpu" type="button" aria-describedby="gpu-hint"><i></i><span>Checking GPU</span></button>
+  <p id="gpu-hint" role="status"></p>
+  <button id="output" class="quiet path" type="button" title="Output folder"></button>
+</header>
+
+<aside>
+  <button id="new" class="primary wide" type="button">New split</button>
+  <ul id="jobs" aria-label="Sessions"></ul>
+</aside>
+
+<main>
+  <section id="setup" aria-labelledby="setup-title">
+    <h2 id="setup-title" class="sr">New split</h2>
+    <label id="drop" class="drop">
+      <input id="file" type="file" multiple accept="audio/*,video/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.ogg,.opus,.wma">
+      <strong>Drop your mix here</strong>
+      <span>or click to choose. WAV, AIFF, FLAC, MP3, M4A, video. Several files are processed in order.</span>
+    </label>
+
+    <div class="row">
+      <h3>Stems</h3>
+      <div id="presets" class="segments" role="group" aria-label="Presets"></div>
+    </div>
+    <div id="picker"></div>
+
+    <h3>Processing</h3>
+    <div class="options">
+      <fieldset>
+        <legend>Quality</legend>
+        <div class="segments" id="quality">
+          <label><input type="radio" name="quality" value="fast"><span>Fast</span></label>
+          <label><input type="radio" name="quality" value="studio" checked><span>Studio</span></label>
+          <label><input type="radio" name="quality" value="max"><span>Max</span></label>
+        </div>
+        <small id="quality-hint"></small>
+      </fieldset>
+      <fieldset>
+        <legend>File format</legend>
+        <select id="format" aria-label="File format">
+          <option value="wav24">WAV 24-bit</option>
+          <option value="wav32f">WAV 32-bit float</option>
+          <option value="flac24">FLAC 24-bit</option>
+        </select>
+        <small>Keeps the sample rate and length of your mix.</small>
+      </fieldset>
+      <fieldset>
+        <legend>Tempo</legend>
+        <input id="bpm" type="number" min="20" max="400" step="0.001" placeholder="Detect" aria-label="Tempo in BPM">
+        <small>Enter the project BPM if you know it.</small>
+      </fieldset>
+      <fieldset>
+        <legend>MIDI</legend>
+        <label class="check"><input id="midi" type="checkbox" checked><span>Write MIDI for each stem</span></label>
+        <label class="check"><input id="bends" type="checkbox"><span>Pitch bends on solo lines</span></label>
+        <label class="slider">Fewer notes<input id="sensitivity" type="range" min="0" max="1" step="0.05" value="0.5" aria-label="MIDI sensitivity">More notes</label>
+      </fieldset>
+    </div>
+    <footer class="bar">
+      <p id="count" role="status"></p>
+      <button id="split" class="primary" type="button" disabled>Choose a mix first</button>
+    </footer>
+  </section>
+
+  <section id="progress" hidden aria-labelledby="p-title">
+    <h2 id="p-title"></h2>
+    <progress id="p-bar" max="1" value="0"></progress>
+    <p id="p-message" role="status"></p>
+    <button id="p-cancel" class="secondary" type="button">Cancel</button>
+  </section>
+
+  <section id="session" hidden aria-labelledby="s-title">
+    <div class="transport">
+      <button id="play" class="primary round" type="button" aria-label="Play"></button>
+      <output id="clock">0:00.0</output>
+      <div class="title"><h2 id="s-title"></h2><p id="s-meta"></p></div>
+      <label class="check"><input id="show-notes" type="checkbox" checked><span>Show MIDI</span></label>
+      <button id="reset" class="secondary" type="button">Reset mixer</button>
+      <button id="reveal" class="primary" type="button">Open folder</button>
+    </div>
+    <div id="lanes"></div>
+  </section>
+</main>
+<div id="toast" role="alert" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

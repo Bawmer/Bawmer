@@ -1,0 +1,69 @@
+name: Stem Studio
+
+on:
+  push:
+    paths: ["stem-studio/**", ".github/workflows/stem-studio.yml"]
+  pull_request:
+    paths: ["stem-studio/**", ".github/workflows/stem-studio.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: stem-studio
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the real installer
+        shell: powershell
+        run: ./install.ps1
+      - name: Shortcuts exist
+        shell: powershell
+        run: |
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Stem Studio.lnk'))) { throw 'no shortcut' }
+      - name: Tests
+        shell: powershell
+        run: |
+          $app = "$env:LOCALAPPDATA\StemStudio"
+          & "$app\uv\uv.exe" pip install --python "$app\env\Scripts\python.exe" pytest httpx
+          & "$app\env\Scripts\python.exe" -m pytest -q
+          exit $LASTEXITCODE
+      - name: App starts without a console (as the shortcut does)
+        shell: powershell
+        run: |
+          $app = "$env:LOCALAPPDATA\StemStudio"
+          $p = Start-Process "$app\env\Scripts\pythonw.exe" '-m stemstudio --port 8765' -WorkingDirectory $app -PassThru
+          $ok = $false
+          foreach ($i in 1..60) {
+            Start-Sleep 1
+            try { $r = Invoke-RestMethod http://127.0.0.1:8765/api/info; $ok = $true; break } catch {}
+          }
+          Get-Content "$app\stemstudio.log" -ErrorAction SilentlyContinue
+          if (-not $ok) { throw 'app did not start' }
+          $r | ConvertTo-Json -Depth 3 | Select-Object -First 1
+          Stop-Process -Id $p.Id -Force
+      - name: Separate real audio with the real models
+        shell: powershell
+        run: |
+          $py = "$env:LOCALAPPDATA\StemStudio\env\Scripts\python.exe"
+          & $py tools/smoke_audio.py smoke.wav
+          & $py -m stemstudio smoke.wav --stems kick,snare,bass,piano --quality fast -o out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem -Recurse out | Select-Object -ExpandProperty FullName
+          if (-not (Test-Path 'out/smoke/MIDI/00 All parts.mid')) { throw 'no MIDI' }
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: stem-studio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: EXTRAS='[dev]' ./install.sh
+      - run: .venv/bin/python -m pytest -q

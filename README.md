@@ -137,3 +137,7 @@ npm run test:e2e       # full flow in real browsers with simulated devices (need
 - Rotating the phone mid-take changes the frame size; lock orientation first.
 - If the phone is offline when recording stops, the desktop waits 20 s for the
   remaining footage before saving.
+
+## Also in this repository
+
+- [`stem-studio/`](stem-studio/README.md): split a mix into up to 18 stems plus MIDI on an NVIDIA GPU.

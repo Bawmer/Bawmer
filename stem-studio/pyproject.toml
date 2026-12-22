@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stemstudio"
+version = "1.0.0"
+description = "Split a mix into up to 18 instrument stems plus MIDI, on your own NVIDIA GPU"
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+  "torch>=2.4",
+  "numpy>=1.26",
+  "scipy>=1.13",
+  "soundfile>=0.12.1",
+  "soxr>=0.5",
+  "librosa>=0.10.2",
+  "onnxruntime>=1.19",
+  "mido>=1.3",
+  "requests>=2.32",
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "python-multipart>=0.0.12",
+  "imageio-ffmpeg>=0.5",
+  "pywebview>=5.3; sys_platform == 'win32' or sys_platform == 'darwin'",
+  # used by the piano model (transkun), which the installer adds without its training dependencies
+  "pretty_midi>=0.2.10",
+  "mir_eval>=0.7",
+  "ncls>=0.0.68",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+stemstudio = "stemstudio.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["stemstudio*"]
+
+[tool.setuptools.package-data]
+stemstudio = ["assets/*", "static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
