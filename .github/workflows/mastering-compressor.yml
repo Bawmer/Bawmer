@@ -68,7 +68,8 @@ jobs:
           esac
           curl -fsSL -o pluginval.zip \
             "https://github.com/Tracktion/pluginval/releases/download/${PLUGINVAL_VERSION}/${ASSET}"
-          unzip -q -o pluginval.zip -d pv
+          # CMake unpacks zip files on every runner; the Windows image has no unzip command.
+          mkdir -p pv && (cd pv && cmake -E tar xf ../pluginval.zip)
           chmod +x "$BIN" || true
           PLUGIN="build/LumenMC64_artefacts/Release/VST3/Lumen MC-64.vst3"
           ARGS=(--strictness-level 10 --validate-in-process --timeout-ms 600000
