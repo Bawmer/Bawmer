@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 
+#include <algorithm>
 #include <cmath>
 
 using namespace voxdyn;
@@ -29,6 +30,8 @@ namespace
         juce::Colour (0xfff8525b), // red, de-esser
         juce::Colour (0xff2bc4ad)  // teal, air
     } };
+
+    const juce::Identifier progressProperty { "progress" };
 
     constexpr float kMinFrequency = 20.0f;
     constexpr float kMaxFrequency = 20000.0f;
@@ -156,6 +159,15 @@ void VoxDynLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b
     g.fillRoundedRectangle (area, 4.0f);
     g.setColour (lit ? accent.withAlpha (0.9f) : (over ? colours::dimText : colours::gridStrong));
     g.drawRoundedRectangle (area, 4.0f, 1.0f);
+
+    // ANALYZE VOCAL doubles as its own progress bar.
+    if (const auto progress = (float) button.getProperties().getWithDefault (progressProperty, 0.0f); progress > 0.0f)
+    {
+        const juce::Graphics::ScopedSaveState state (g);
+        g.reduceClipRegion (area.withWidth (area.getWidth() * progress).toNearestInt());
+        g.setColour (accent.withAlpha (0.35f));
+        g.fillRoundedRectangle (area, 4.0f);
+    }
 }
 
 void VoxDynLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& button, bool, bool down)
@@ -856,6 +868,7 @@ VoxDynAudioProcessorEditor::VoxDynAudioProcessorEditor (VoxDynAudioProcessor& p)
     }
 
     addAndMakeVisible (smartButton);
+    addAndMakeVisible (analyseButton);
     addAndMakeVisible (lookaheadTime);
     addAndMakeVisible (display);
 
@@ -864,6 +877,9 @@ VoxDynAudioProcessorEditor::VoxDynAudioProcessorEditor (VoxDynAudioProcessor& p)
     deltaButton.setColour (juce::TextButton::buttonOnColourId, colours::amber);
     smartButton.setColour (juce::TextButton::buttonOnColourId, bandColours[3]);
     smartButton.onClick = [this] { processor.applySmartAutoEq(); };
+    analyseButton.setColour (juce::TextButton::buttonOnColourId, colours::accent);
+    analyseButton.onClick = [this] { processor.toggleVocalAnalysis(); updateAnalyseButton(); };
+    shownAnalyses = processor.getNumVocalAnalyses();
 
     for (auto* knob : { &freqKnob, &gainKnob, &qKnob, &rangeKnob, &threshKnob, &attackKnob, &releaseKnob, &outputKnob,
                         &depthKnob, &sharpnessKnob, &selectivityKnob, &minFreqKnob, &maxFreqKnob })
@@ -883,7 +899,7 @@ VoxDynAudioProcessorEditor::VoxDynAudioProcessorEditor (VoxDynAudioProcessor& p)
         knob->setAccent (colours::magenta);
 
     display.onBandSelected = [this] (int band) { showBand (band); };
-    display.onFrame = [this] { updateReadout(); };
+    display.onFrame = [this] { updateReadout(); updateAnalyseButton(); };
 
     showBand (juce::jlimit (0, kNumBands - 1, processor.selectedBand.load()));
 
@@ -951,6 +967,33 @@ void VoxDynAudioProcessorEditor::updateReadout()
     }
 }
 
+void VoxDynAudioProcessorEditor::updateAnalyseButton()
+{
+    const auto listening = processor.isAnalysingVocal();
+    const auto progress = listening ? processor.getVocalAnalysisProgress() : 0.0f;
+
+    if (const auto analyses = processor.getNumVocalAnalyses(); analyses != shownAnalyses)
+    {
+        shownAnalyses = analyses;
+        analysisMessageFrames = 150; // two and a half seconds at 60 Hz
+    }
+    else if (analysisMessageFrames > 0)
+    {
+        --analysisMessageFrames;
+    }
+
+    const auto text = listening ? (progress > 0.0f ? "LISTENING " + juce::String (juce::roundToInt (progress * 100.0f)) + "%"
+                                                   : juce::String ("PLAY VOCAL..."))
+                                : juce::String (analysisMessageFrames > 0 ? "EQ APPLIED" : "ANALYZE VOCAL");
+
+    if (text != analyseButton.getButtonText())
+    {
+        analyseButton.getProperties().set (progressProperty, progress);
+        analyseButton.setButtonText (text);
+        analyseButton.repaint();
+    }
+}
+
 void VoxDynAudioProcessorEditor::resized()
 {
     auto area = getLocalBounds();
@@ -960,6 +1003,8 @@ void VoxDynAudioProcessorEditor::resized()
 
     auto header = headerArea.reduced (12, 11);
     smartButton.setBounds (header.removeFromRight (118));
+    header.removeFromRight (6);
+    analyseButton.setBounds (header.removeFromRight (118));
     header.removeFromRight (14);
     deltaButton.setBounds (header.removeFromRight (58));
     header.removeFromRight (6);
@@ -971,7 +1016,7 @@ void VoxDynAudioProcessorEditor::resized()
     header.removeFromRight (14);
     oversamplingButton.setBounds (header.removeFromRight (58));
     header.removeFromRight (16);
-    latencyArea = header.removeFromRight (150);
+    latencyArea = header.removeFromRight (100);
 
     strip.reduce (10, 10);
     readoutArea = strip.removeFromLeft (158);

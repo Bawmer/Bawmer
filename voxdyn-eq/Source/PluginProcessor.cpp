@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <algorithm>
 #include <cmath>
 
 using namespace voxdyn;
@@ -553,25 +554,419 @@ void LevelLearner::process (const float* left, const float* right, int numSample
 }
 
 //==============================================================================
-void AnalyserFifo::push (const float* left, const float* right, int numSamples) noexcept
+namespace
 {
-    const auto scope = fifo.write (numSamples); // writes less when the editor is closed and the FIFO is full
-
-    int source = 0;
-    scope.forEach ([&] (int index) noexcept
+    /** Long-term average speech spectrum in third-octave levels (after Byrne et al., 1994), with a
+        gentle lift from 1 kHz upwards towards the balance of a mixed vocal. */
+    float referenceDb (float frequency) noexcept
     {
-        samples[(size_t) index] = 0.5f * (left[source] + right[source]);
-        ++source;
-    });
+        static constexpr std::array<std::pair<float, float>, 25> points
+        { {
+            { 63.0f, 38.6f },   { 80.0f, 43.5f },   { 100.0f, 54.4f },  { 125.0f, 57.7f },   { 160.0f, 56.8f },
+            { 200.0f, 60.2f },  { 250.0f, 60.3f },  { 315.0f, 59.0f },  { 400.0f, 62.1f },   { 500.0f, 62.1f },
+            { 630.0f, 60.5f },  { 800.0f, 56.8f },  { 1000.0f, 53.7f }, { 1250.0f, 53.0f },  { 1600.0f, 52.0f },
+            { 2000.0f, 48.7f }, { 2500.0f, 48.1f }, { 3150.0f, 46.8f }, { 4000.0f, 45.6f },  { 5000.0f, 44.5f },
+            { 6300.0f, 44.3f }, { 8000.0f, 43.7f }, { 10000.0f, 43.4f }, { 12500.0f, 41.3f }, { 16000.0f, 40.7f }
+        } };
+
+        const auto lift = juce::jlimit (0.0f, 4.0f, 1.6f * std::log2 (frequency / 1000.0f));
+
+        if (frequency <= points.front().first)
+            return points.front().second;
+
+        for (size_t i = 1; i < points.size(); ++i)
+        {
+            if (frequency <= points[i].first)
+            {
+                const auto t = std::log (frequency / points[i - 1].first) / std::log (points[i].first / points[i - 1].first);
+                return points[i - 1].second + t * (points[i].second - points[i - 1].second) + lift;
+            }
+        }
+
+        return points.back().second + lift;
+    }
+
+    float percentile (std::vector<float> values, float fraction)
+    {
+        if (values.empty())
+            return 0.0f;
+
+        const auto position = values.begin() + (std::ptrdiff_t) (fraction * (float) (values.size() - 1));
+        std::nth_element (values.begin(), position, values.end());
+        return *position;
+    }
+
+    float powerToDb (float power) noexcept
+    {
+        return 10.0f * std::log10 (juce::jmax (power, 1.0e-12f));
+    }
 }
 
-int AnalyserFifo::pull (float* destination, int maxSamples) noexcept
+float VocalAnalyser::bandFrequency (float index) noexcept
 {
-    const auto scope = fifo.read (maxSamples);
+    return kLowestBandHz * std::exp2 (index / (float) kBandsPerOctave);
+}
 
-    int count = 0;
-    scope.forEach ([&] (int index) noexcept { destination[count++] = samples[(size_t) index]; });
-    return count;
+void VocalAnalyser::start (double sampleRate)
+{
+    listening = false;
+    rate = sampleRate;
+
+    // About 12 Hz per bin at any sample rate, which resolves the harmonics of a low voice.
+    const auto order = juce::jlimit (11, 15, juce::roundToInt (std::log2 (rate / 11.7)));
+    size = 1 << order;
+    fft = std::make_unique<juce::dsp::FFT> (order);
+
+    window.resize ((size_t) size);
+    juce::dsp::WindowingFunction<float>::fillWindowingTables (window.data(), (size_t) size,
+                                                              juce::dsp::WindowingFunction<float>::hann, false);
+    history.assign ((size_t) size, 0.0f);
+    transform.assign ((size_t) size * 2, 0.0f);
+    cumulative.assign ((size_t) size / 2 + 2, 0.0);
+    frames.clear();
+    filled = usableFrames = 0;
+
+    // Drop anything left over from an earlier run before letting the audio thread in.
+    while (fifo.pull (history.data(), size) > 0) {}
+
+    listening.store (true, std::memory_order_release);
+}
+
+float VocalAnalyser::getProgress() const noexcept
+{
+    if (size == 0)
+        return 0.0f;
+
+    const auto seconds = (double) usableFrames * (size / 2) / rate;
+    return juce::jlimit (0.0f, 1.0f, (float) seconds / kSecondsNeeded);
+}
+
+float VocalAnalyser::getLoudest() const noexcept
+{
+    auto loudest = -200.0f;
+
+    for (const auto& frame : frames)
+        loudest = juce::jmax (loudest, frame.level);
+
+    return loudest;
+}
+
+std::vector<const VocalAnalyser::Frame*> VocalAnalyser::getUsableFrames() const
+{
+    // Breaths, room noise and headphone bleed lie well below the voice itself.
+    const auto gate = juce::jmax (-55.0f, getLoudest() - 30.0f);
+    std::vector<const Frame*> usable;
+
+    for (const auto& frame : frames)
+        if (frame.level > gate)
+            usable.push_back (&frame);
+
+    return usable;
+}
+
+bool VocalAnalyser::update (double sampleRate)
+{
+    if (! isListening())
+        return false;
+
+    if (! juce::exactlyEqual (sampleRate, rate))
+    {
+        start (sampleRate);
+        return false;
+    }
+
+    const auto framesBefore = frames.size();
+
+    for (int count; (count = fifo.pull (history.data() + filled, size - filled)) > 0;)
+    {
+        filled += count;
+
+        if (filled == size)
+        {
+            analyseFrame();
+            std::copy (history.begin() + size / 2, history.end(), history.begin());
+            filled = size / 2;
+        }
+    }
+
+    if (frames.size() != framesBefore)
+        usableFrames = (int) getUsableFrames().size();
+
+    if (getProgress() < 1.0f)
+        return false;
+
+    listening = false;
+    return true;
+}
+
+void VocalAnalyser::analyseFrame()
+{
+    std::fill (transform.begin(), transform.end(), 0.0f);
+    juce::FloatVectorOperations::multiply (transform.data(), history.data(), window.data(), size);
+    fft->performFrequencyOnlyForwardTransform (transform.data(), true);
+
+    // Scaled so that the powers add up to the mean square of the signal (Hann: 3/8 of N).
+    const auto scale = 2.0 / (0.375 * (double) size * (double) size);
+    cumulative[0] = 0.0;
+
+    for (int k = 0; k <= size / 2; ++k)
+        cumulative[(size_t) k + 1] = cumulative[(size_t) k] + scale * (double) transform[(size_t) k] * (double) transform[(size_t) k];
+
+    const auto powerBelow = [this] (float frequency)
+    {
+        const auto position = juce::jlimit (0.0, (double) (size / 2), (double) frequency * size / rate + 0.5);
+        const auto index = (size_t) position;
+        return cumulative[index] + (position - (double) index) * (cumulative[index + 1] - cumulative[index]);
+    };
+
+    Frame frame;
+
+    for (int b = 0; b < kNumPowerBands; ++b)
+        frame.power[(size_t) b] = (float) juce::jmax (0.0, powerBelow (bandFrequency ((float) b + 0.5f))
+                                                         - powerBelow (bandFrequency ((float) b - 0.5f)));
+
+    const auto voicePower = (float) (powerBelow (4000.0f) - powerBelow (80.0f));
+    const auto hissPower = (float) (powerBelow (13000.0f) - powerBelow (4000.0f));
+    frame.level = powerToDb (voicePower + hissPower);
+    frame.sibilant = hissPower > voicePower;
+    frame.pitch = frame.sibilant ? 0.0f : findPitch();
+
+    // Bounded, so that leaving it armed over quiet noise cannot grow without limit.
+    if (frames.size() >= 4096)
+        frames.erase (frames.begin(), frames.begin() + 2048);
+
+    frames.push_back (frame);
+}
+
+float VocalAnalyser::findPitch()
+{
+    // Autocorrelation: the inverse transform of the power spectrum, using the range below 1.5 kHz.
+    const auto lastBin = (int) (1500.0 * size / rate);
+    std::vector<float> work ((size_t) size * 2, 0.0f);
+
+    for (int k = 1; k <= lastBin; ++k)
+        work[(size_t) k * 2] = transform[(size_t) k] * transform[(size_t) k];
+
+    fft->performRealOnlyInverseTransform (work.data());
+
+    const auto shortest = (int) (rate / 500.0);
+    const auto longest = juce::jmin (size / 2, (int) (rate / 70.0));
+    auto best = 0.0f;
+
+    for (int lag = shortest; lag <= longest; ++lag)
+        best = juce::jmax (best, work[(size_t) lag]);
+
+    if (best < 0.4f * work[0])
+        return 0.0f;
+
+    // The first strong peak, rather than the strongest, avoids landing an octave too low.
+    for (int lag = shortest + 1; lag < longest; ++lag)
+    {
+        const auto value = work[(size_t) lag];
+
+        if (value > 0.85f * best && value >= work[(size_t) lag - 1] && value >= work[(size_t) lag + 1])
+            return (float) (rate / lag);
+    }
+
+    return 0.0f;
+}
+
+float VocalAnalyser::detectorLevelDb (const Frame& frame, float frequency, float q) noexcept
+{
+    // What the band's own side-chain detector reads: a unity-peak band-pass, on a peak scale.
+    auto power = 0.0f;
+
+    for (int b = 0; b < kNumPowerBands; ++b)
+    {
+        const auto ratio = bandFrequency ((float) b) / frequency;
+        const auto detune = q * (ratio - 1.0f / ratio);
+        power += frame.power[(size_t) b] / (1.0f + detune * detune);
+    }
+
+    return powerToDb (2.0f * power);
+}
+
+VocalAnalyser::Settings VocalAnalyser::calculateSettings() const
+{
+    std::vector<const Frame*> voiced, sibilant;
+    std::vector<float> pitches;
+
+    for (const auto* frame : getUsableFrames())
+    {
+        (frame->sibilant ? sibilant : voiced).push_back (frame);
+
+        if (frame->pitch > 0.0f)
+            pitches.push_back (frame->pitch);
+    }
+
+    if (voiced.empty())
+        voiced = sibilant;
+
+    // Average spectrum of the sung or spoken parts, smoothed over half an octave, against the reference.
+    std::array<float, kNumPowerBands> average {}, deviation {};
+
+    for (const auto* frame : voiced)
+        for (size_t b = 0; b < average.size(); ++b)
+            average[b] += frame->power[b] / (float) voiced.size();
+
+    for (int b = 0; b < kNumPowerBands; ++b)
+    {
+        auto power = 0.0f, reference = 0.0f;
+
+        for (int j = juce::jmax (0, b - 3); j <= juce::jmin (kNumPowerBands - 1, b + 3); ++j)
+        {
+            power += average[(size_t) j];
+            reference += std::pow (10.0f, referenceDb (bandFrequency ((float) j)) * 0.1f);
+        }
+
+        deviation[(size_t) b] = powerToDb (power) - powerToDb (reference);
+    }
+
+    const auto toBand = [] (float frequency)
+    {
+        return juce::jlimit (0, kNumPowerBands - 1,
+                             juce::roundToInt ((float) kBandsPerOctave * std::log2 (frequency / kLowestBandHz)));
+    };
+
+    const auto meanDeviation = [&] (float low, float high)
+    {
+        const auto first = toBand (low), last = toBand (high);
+        auto sum = 0.0f;
+
+        for (int b = first; b <= last; ++b)
+            sum += deviation[(size_t) b];
+
+        return sum / (float) (last - first + 1);
+    };
+
+    // The median, so that one strong build-up or hole does not shift the level it is judged against.
+    const auto overall = percentile ({ deviation.begin() + toBand (200.0f), deviation.begin() + toBand (5000.0f) + 1 }, 0.5f);
+
+    for (auto& d : deviation)
+        d -= overall;
+
+    struct Extreme { float frequency, amount; };
+
+    const auto find = [&] (float low, float high, bool highest)
+    {
+        auto best = toBand (low);
+
+        for (int b = best; b <= toBand (high); ++b)
+            if (highest ? deviation[(size_t) b] > deviation[(size_t) best] : deviation[(size_t) b] < deviation[(size_t) best])
+                best = b;
+
+        return Extreme { bandFrequency ((float) best), deviation[(size_t) best] };
+    };
+
+    const auto levels = [] (const std::vector<const Frame*>& source, float frequency, float q)
+    {
+        std::vector<float> result;
+
+        for (const auto* frame : source)
+            result.push_back (detectorLevelDb (*frame, frequency, q));
+
+        return result;
+    };
+
+    const auto limitThreshold = [] (float decibels) { return juce::jlimit (-48.0f, 0.0f, decibels); };
+
+    Settings settings {};
+
+    // 1: high-pass, safely below the lowest notes.
+    const auto lowPitch = pitches.size() >= 5 ? percentile (pitches, 0.1f) : 0.0f;
+    const auto middlePitch = pitches.size() >= 5 ? percentile (pitches, 0.5f) : 0.0f;
+    settings[0] = { lowPitch > 0.0f ? juce::jlimit (55.0f, 160.0f, lowPitch * 0.65f) : 85.0f,
+                    0.0f, 0.707f, 0.0f, kBandDefaults[0].thresh };
+
+    // 2 and 3: the worst build-up in the low-mids and mids. Half of the excess is taken out all the
+    // time, and louder phrases, where build-up is most audible, are turned down further.
+    const auto setBuildUpBand = [&] (int index, float low, float high, float q)
+    {
+        const auto excess = find (low, high, true);
+        const auto cut = -juce::jlimit (0.0f, 6.0f, 0.5f * (excess.amount - 1.0f));
+        const auto loudness = levels (voiced, excess.frequency, q);
+        const auto swing = percentile (loudness, 0.9f) - percentile (loudness, 0.5f);
+
+        settings[(size_t) index] = { excess.frequency, cut, q, -juce::jlimit (1.5f, 6.0f, 0.6f * swing),
+                                     limitThreshold (percentile (loudness, 0.4f)) };
+    };
+
+    setBuildUpBand (1, juce::jlimit (150.0f, 280.0f, middlePitch), 420.0f, 1.3f);
+    setBuildUpBand (2, 480.0f, 1200.0f, 1.6f);
+
+    // 4: presence. A harsh voice is cut where it sticks out most, a dull one lifted where it lacks most.
+    {
+        const auto harsh = find (2000.0f, 5000.0f, true);
+        const auto dull = find (2000.0f, 5000.0f, false);
+        const auto isHarsh = harsh.amount > 3.0f && harsh.amount > -dull.amount;
+        const auto& chosen = isHarsh ? harsh : dull;
+        const auto gain = isHarsh ? -juce::jlimit (0.0f, 4.0f, 0.5f * (harsh.amount - 1.0f))
+                                  : juce::jlimit (0.0f, 4.5f, -0.5f * (dull.amount + 1.0f));
+        constexpr auto q = 1.1f;
+
+        settings[3] = { chosen.frequency, gain, q, isHarsh ? -3.0f : 1.5f,
+                        limitThreshold (percentile (levels (voiced, chosen.frequency, q), 0.5f)) };
+    }
+
+    // 5: de-esser, tuned to where this singer's sibilants actually peak.
+    constexpr auto deEssQ = 2.5f;
+    const auto hasSibilants = sibilant.size() >= 3;
+    settings[4] = { kBandDefaults[4].freq, 0.0f, deEssQ, -3.0f,
+                    limitThreshold (percentile (levels (voiced, kBandDefaults[4].freq, deEssQ), 0.95f)) };
+
+    if (hasSibilants)
+    {
+        const auto low = toBand (4500.0f), high = toBand (11000.0f);
+        auto strongest = 0.0f;
+
+        for (int b = low; b <= high; ++b)
+        {
+            auto power = 0.0f;
+
+            for (const auto* frame : sibilant)
+                for (int j = b - 3; j <= juce::jmin (kNumPowerBands - 1, b + 3); ++j)
+                    power += frame->power[(size_t) j];
+
+            if (power > strongest)
+            {
+                strongest = power;
+                settings[4].freq = bandFrequency ((float) b);
+            }
+        }
+
+        std::vector<float> voicedLevels, sibilantLevels;
+
+        for (const auto* frame : voiced)
+            voicedLevels.push_back (frame->level);
+
+        for (const auto* frame : sibilant)
+            sibilantLevels.push_back (frame->level);
+
+        // The louder the sibilants are next to the voice, the harder they are turned down.
+        const auto excess = percentile (sibilantLevels, 0.5f) - percentile (voicedLevels, 0.5f) + 12.0f;
+        const auto essLevel = percentile (levels (sibilant, settings[4].freq, deEssQ), 0.5f);
+        const auto voiceLevel = percentile (levels (voiced, settings[4].freq, deEssQ), 0.9f);
+        settings[4].dynRange = -juce::jlimit (3.0f, 10.0f, 3.0f + 0.5f * excess);
+        settings[4].thresh = limitThreshold (juce::jmax (essLevel - 10.0f, juce::jmin (voiceLevel, essLevel - 4.0f)));
+    }
+
+    // 6: air. A nearly empty top end is a limited recording, where a big boost would only add hiss.
+    {
+        constexpr auto frequency = 11000.0f, q = 0.707f;
+        const auto top = meanDeviation (9000.0f, 15000.0f);
+        const auto gain = juce::jlimit (-3.0f, top < -20.0f ? 1.5f : 5.0f, -0.4f * (top + 1.0f));
+
+        settings[5] = { frequency, gain, q, 0.0f, kBandDefaults[5].thresh };
+
+        // Any lift backs off again on sibilants, so that adding air does not undo the de-esser.
+        if (hasSibilants && gain > 0.0f)
+        {
+            settings[5].dynRange = -juce::jmin (3.0f, gain);
+            settings[5].thresh = limitThreshold (percentile (levels (sibilant, frequency, q), 0.5f) - 10.0f);
+        }
+    }
+
+    return settings;
 }
 
 //==============================================================================
@@ -768,6 +1163,9 @@ void VoxDynAudioProcessor::timerCallback()
         setLatencySamples (latency);
 
     pendingLatency = latency;
+
+    if (vocalAnalyser.update (currentRate.load()))
+        applyVocalAnalysis();
 }
 
 //==============================================================================
@@ -904,6 +1302,7 @@ void VoxDynAudioProcessor::processChunk (int numSamples, bool bypassed) noexcept
     auto* right = work[1].data();
 
     learner.process (left, right, numSamples);
+    vocalAnalyser.push (left, right, numSamples);
 
     // Change the filter rate only once the output has been faded to silence.
     const auto wantsOversampling = oversamplingParam->load() > 0.5f;
@@ -1054,18 +1453,48 @@ float VoxDynAudioProcessor::getBandDynamicGainDb (int band) const noexcept
     return bandDynamicDb[(size_t) band].load (std::memory_order_relaxed);
 }
 
+void VoxDynAudioProcessor::setParameter (const juce::String& parameterID, float value)
+{
+    if (auto* parameter = apvts.getParameter (parameterID))
+    {
+        parameter->beginChangeGesture();
+        parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+        parameter->endChangeGesture();
+    }
+}
+
+void VoxDynAudioProcessor::toggleVocalAnalysis()
+{
+    if (vocalAnalyser.isListening())
+        vocalAnalyser.cancel();
+    else
+        vocalAnalyser.start (currentRate.load());
+}
+
+void VoxDynAudioProcessor::applyVocalAnalysis()
+{
+    const auto settings = vocalAnalyser.calculateSettings();
+
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        const auto& s = settings[(size_t) b];
+        const auto& d = kBandDefaults[(size_t) b];
+
+        setParameter (ids::band (b, ids::active),   1.0f);
+        setParameter (ids::band (b, ids::freq),     s.freq);
+        setParameter (ids::band (b, ids::gain),     s.gain);
+        setParameter (ids::band (b, ids::q),        s.q);
+        setParameter (ids::band (b, ids::dynRange), s.dynRange);
+        setParameter (ids::band (b, ids::thresh),   s.thresh);
+        setParameter (ids::band (b, ids::attack),   d.attack);
+        setParameter (ids::band (b, ids::release),  d.release);
+    }
+
+    ++numVocalAnalyses;
+}
+
 void VoxDynAudioProcessor::applySmartAutoEq()
 {
-    const auto set = [this] (const juce::String& name, float value)
-    {
-        if (auto* parameter = apvts.getParameter (name))
-        {
-            parameter->beginChangeGesture();
-            parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
-            parameter->endChangeGesture();
-        }
-    };
-
     const auto useLearned = learner.hasLearned();
 
     for (int b = 0; b < kNumBands; ++b)
@@ -1074,14 +1503,14 @@ void VoxDynAudioProcessor::applySmartAutoEq()
         const auto& d = kBandDefaults[(size_t) b];
         const auto level = learner.getLevelDb (b);
 
-        set (ids::band (b, ids::active),   1.0f);
-        set (ids::band (b, ids::freq),     t.freq);
-        set (ids::band (b, ids::q),        t.q);
-        set (ids::band (b, ids::gain),     t.gain);
-        set (ids::band (b, ids::dynRange), t.dynRange);
-        set (ids::band (b, ids::thresh),   useLearned ? juce::jlimit (-48.0f, 0.0f, level + t.thresholdOffset) : d.thresh);
-        set (ids::band (b, ids::attack),   d.attack);
-        set (ids::band (b, ids::release),  d.release);
+        setParameter (ids::band (b, ids::active),   1.0f);
+        setParameter (ids::band (b, ids::freq),     t.freq);
+        setParameter (ids::band (b, ids::q),        t.q);
+        setParameter (ids::band (b, ids::gain),     t.gain);
+        setParameter (ids::band (b, ids::dynRange), t.dynRange);
+        setParameter (ids::band (b, ids::thresh),   useLearned ? juce::jlimit (-48.0f, 0.0f, level + t.thresholdOffset) : d.thresh);
+        setParameter (ids::band (b, ids::attack),   d.attack);
+        setParameter (ids::band (b, ids::release),  d.release);
     }
 }
 
