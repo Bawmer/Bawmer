@@ -1,0 +1,56 @@
+name: VoxMorph (voice transformer)
+
+on:
+  push:
+    paths: [ "voice-transformer/**", ".github/workflows/voice-transformer.yml" ]
+  pull_request:
+    paths: [ "voice-transformer/**", ".github/workflows/voice-transformer.yml" ]
+  workflow_dispatch:
+
+env:
+  PLUGINVAL_VERSION: v1.0.4
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        # "onnx" has no GPU on the runner: it verifies the DLL loading and the CPU fallback
+        include:
+          - { name: stub, onnx: "OFF" }
+          - { name: onnx, onnx: "ON" }
+    name: windows-${{ matrix.name }}
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: voice-transformer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DUSE_ONNX_GPU=${{ matrix.onnx }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Tests
+        run: ctest --test-dir build -C Release --output-on-failure --verbose
+
+      - name: pluginval (VST3)
+        shell: bash
+        run: |
+          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/${PLUGINVAL_VERSION}/pluginval_Windows.zip"
+          unzip -q -o pluginval.zip -d pv
+          pv/pluginval.exe --strictness-level 10 --validate-in-process --timeout-ms 300000 \
+            --validate "build/VoxMorph_artefacts/Release/VST3/VoxMorph.vst3"
+
+      # The ONNX build carries ~460 MB of NVIDIA provider DLLs, so only the stub build is uploaded.
+      - name: Upload plugin
+        if: matrix.name == 'stub'
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoxMorph-Windows-x64
+          path: |
+            voice-transformer/build/VoxMorph_artefacts/Release/VST3
+            voice-transformer/build/VoxMorph_artefacts/Release/Standalone
+          if-no-files-found: error
