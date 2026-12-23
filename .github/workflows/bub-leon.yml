@@ -78,7 +78,8 @@ jobs:
             Windows) ASSET=pluginval_Windows.zip; BIN=pv/pluginval.exe ;;
           esac
           curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/${PLUGINVAL_VERSION}/${ASSET}"
-          unzip -q -o pluginval.zip -d pv
+          # CMake unpacks zip files on every runner; the Windows image has no unzip command.
+          mkdir -p pv && (cd pv && cmake -E tar xf ../pluginval.zip)
           chmod +x "$BIN" || true
           PLUGIN="build/BubLeonLink_artefacts/Release/VST3/BUB LEON Link.vst3"
           ARGS=(--strictness-level 10 --validate-in-process --timeout-ms 600000 --output-dir pluginval-logs --validate "$PLUGIN")
