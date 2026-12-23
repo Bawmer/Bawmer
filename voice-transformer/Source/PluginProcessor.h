@@ -37,6 +37,8 @@ public:
     void setModelForSlot (int slot, const juce::File&);
     juce::File getModelForSlot (int slot) const;
     void probeHardware();
+    /** Loads the model of the selected preset in the background, so the UI can show what will run. */
+    void loadSelectedModel();
 
     // --- state for the editor -------------------------------------------------------------------
     State getState() const noexcept                 { return state.load(); }

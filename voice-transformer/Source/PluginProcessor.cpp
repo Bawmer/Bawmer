@@ -124,6 +124,8 @@ juce::File VoxMorphProcessor::getModelForSlot (int slot) const
 
 void VoxMorphProcessor::probeHardware() { post ([this] { engine.probeHardware(); }); }
 
+void VoxMorphProcessor::loadSelectedModel() { post ([this] { syncModel (getPreset()); }); }
+
 juce::String VoxMorphProcessor::getMessage() const
 {
     const juce::ScopedLock sl (infoLock);
@@ -407,7 +409,7 @@ void VoxMorphProcessor::setStateInformation (const void* data, int size)
         savedRef = { id, backend, start, preset };
     }
     cancelRequested = true;
-    // The model itself loads on the next Process pass: opening a project should not load every model.
+    // Models load when an editor opens or on Process, so opening a large project stays quick.
     post ([this, id, start, preset, backend] { restoreTake (id, start, preset, backend); });
 }
 

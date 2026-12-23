@@ -268,7 +268,10 @@ VoxMorphEditor::VoxMorphEditor (VoxMorphProcessor& p)
     captureButton.onClick = [this] { processor.getState() == State::Recording ? processor.stopCapture() : processor.startCapture(); };
     processButton.onClick = [this] { processor.getState() == State::Processing ? processor.cancelProcessing() : processor.startProcessing(); };
 
-    processor.probeHardware(); // only once an editor opens, so that plugin scans never load CUDA
+    // Only once an editor opens, so that plugin scans never load CUDA.
+    processor.probeHardware();
+    processor.loadSelectedModel();
+    presetBox.onChange = [this] { processor.loadSelectedModel(); };
     setResizable (true, true);
     setResizeLimits (720, 460, 1600, 1100);
     setSize (900, 560);
