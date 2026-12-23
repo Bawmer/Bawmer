@@ -1,5 +1,6 @@
 """Service, REST API and MCP integration tests (acceptance scenarios that do not need Cubase)."""
 import asyncio
+import json
 import socket
 import threading
 import time
@@ -237,8 +238,8 @@ def test_acceptance_F_two_mcp_clients_share_one_server(service):
         r1 = asyncio.run(session("codex-mcp-client", codex))
         assert not r1.is_error, r1.content[0].text[:500]
         r2 = asyncio.run(session("claude-code", claude))
-        text = r2.content[0].text
-        assert "melodic techno" in text and "A minor" in text and '"seed": 77' in text
+        project = json.loads(r2.content[0].text)["project"]
+        assert (project["genre"], project["key"], project["seed"]) == ("melodic techno", "A minor", 77)
         assert any(k.startswith("codex-mcp-client") for k in service.clients)
         assert any(k.startswith("claude-code") for k in service.clients)
         assert asyncio.run(unauthorised()) == 401
