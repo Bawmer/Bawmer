@@ -226,26 +226,32 @@ GpuProbe probeGpu()
 {
     static const GpuProbe result = []
     {
-        // y = x + x, float[1], opset 13. Written by tests/make_test_models.py --probe.
+        // y = Conv (x, 2), float[1,1,8]: a convolution, so that cuDNN is tested too. Written by tests/make_test_models.py --probe.
         static constexpr unsigned char tinyModel[] {
 #include "ProbeModel.inc"
         };
         try
         {
             auto& env = environment();
+           #if JUCE_WINDOWS
+            // The CUDA provider delay-loads cuDNN: without it, the first convolution would raise a
+            // structured exception that C++ cannot catch, and take the DAW down.
+            if (LoadLibraryW (L"cudnn64_9.dll") == nullptr)
+                return GpuProbe { false, "cuDNN 9 (cudnn64_9.dll) is not on the PATH" };
+           #endif
             Ort::SessionOptions options;
             appendCuda (options); // fails here if the CUDA or cuDNN DLLs are not on the PATH
             options.AddConfigEntry (kOrtSessionOptionsDisableCPUEPFallback, "1");
             Ort::Session session (env, tinyModel, sizeof (tinyModel), options);
 
-            float x = 1.0f;
-            const int64_t shape[] { 1 };
+            float x[8] { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f };
+            const int64_t shape[] { 1, 1, 8 };
             const auto memory = Ort::MemoryInfo::CreateCpu (OrtArenaAllocator, OrtMemTypeDefault);
-            auto input = Ort::Value::CreateTensor<float> (memory, &x, 1, shape, 1);
+            auto input = Ort::Value::CreateTensor<float> (memory, x, 8, shape, 3);
             const char* in[] { "x" };
             const char* out[] { "y" };
             auto y = session.Run (Ort::RunOptions { nullptr }, in, &input, 1, out, 1);
-            if (y.front().GetTensorData<float>()[0] == 2.0f)
+            if (y.front().GetTensorData<float>()[7] == 16.0f)
                 return GpuProbe { true, gpuName() };
             return GpuProbe { false, "The GPU test inference returned a wrong result" };
         }

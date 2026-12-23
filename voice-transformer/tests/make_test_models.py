@@ -15,7 +15,8 @@ def model(nodes, shape, inits=(), meta=None):
 
 
 if "--probe" in sys.argv:
-    data = model([h.make_node("Add", ["x", "x"], ["y"])], [1]).SerializeToString()
+    two = h.make_tensor("w", T.FLOAT, [1, 1, 1], [2.0])
+    data = model([h.make_node("Conv", ["x", "w"], ["y"])], [1, 1, 8], [two]).SerializeToString()
     for i in range(0, len(data), 16):
         print(" ".join(f"0x{b:02x}," for b in data[i:i + 16]))
 else:
