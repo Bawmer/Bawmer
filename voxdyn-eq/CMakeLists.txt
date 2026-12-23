@@ -20,6 +20,13 @@ FetchContent_Declare(JUCE
     GIT_PROGRESS   ON)
 FetchContent_MakeAvailable(JUCE)
 
+set(VOXDYN_FORMATS VST3 Standalone)
+
+# JUCE bundles the AAX SDK. Pro Tools only exists for Windows and macOS.
+if(WIN32 OR APPLE)
+    list(APPEND VOXDYN_FORMATS AAX)
+endif()
+
 juce_add_plugin(VoxDynEQ
     PRODUCT_NAME                "VoxDyn EQ"
     COMPANY_NAME                "BUB LEON"
@@ -27,15 +34,18 @@ juce_add_plugin(VoxDynEQ
     BUNDLE_ID                   com.bubleon.voxdyneq
     PLUGIN_MANUFACTURER_CODE    Bubl
     PLUGIN_CODE                 VxDn
-    FORMATS                     VST3 Standalone
+    FORMATS                     ${VOXDYN_FORMATS}
     VST3_CATEGORIES             Fx EQ Dynamics
+    AAX_IDENTIFIER              com.bubleon.voxdyneq
+    AAX_CATEGORY                AAX_ePlugInCategory_EQ
     IS_SYNTH                    FALSE
     NEEDS_MIDI_INPUT            FALSE
     NEEDS_MIDI_OUTPUT           FALSE
     IS_MIDI_EFFECT              FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     MICROPHONE_PERMISSION_ENABLED TRUE
-    # On Windows this installs to C:\Program Files\Common Files\VST3, which needs an elevated shell.
+    # On Windows this installs to C:\Program Files\Common Files (VST3 and Avid\Audio\Plug-Ins),
+    # which needs an elevated shell.
     COPY_PLUGIN_AFTER_BUILD     TRUE)
 
 target_sources(VoxDynEQ PRIVATE
