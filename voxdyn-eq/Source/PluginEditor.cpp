@@ -887,6 +887,9 @@ VoxDynAudioProcessorEditor::VoxDynAudioProcessorEditor (VoxDynAudioProcessor& p)
 
     showBand (juce::jlimit (0, kNumBands - 1, processor.selectedBand.load()));
 
+    // The sliders built their text boxes before this look-and-feel existed.
+    sendLookAndFeelChange();
+
     setResizable (false, false);
     setSize (980, 580);
 }

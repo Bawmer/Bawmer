@@ -454,7 +454,8 @@ void ResonanceSuppressor::updateGainReduction() noexcept
             const auto skirt = 1.0f + (float) k * spread;
             const auto reach = 2 + (int) skirt;
 
-            for (int j = juce::jmax (1, k - reach); j <= juce::jmin (kNumBins - 1, k + reach); ++j)
+            // Skirts stop at the range limits: nothing outside them is ever touched.
+            for (int j = juce::jmax (firstBin, k - reach); j <= juce::jmin (lastBin, k + reach); ++j)
             {
                 const auto distance = juce::jmax (0.0f, (float) std::abs (j - k) - 2.0f) / (skirt + 1.0f);
                 const auto shape = 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * juce::jmin (1.0f, distance));
