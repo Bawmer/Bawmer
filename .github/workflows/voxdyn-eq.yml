@@ -1,0 +1,57 @@
+name: VoxDyn EQ (Windows VST3)
+
+on:
+  push:
+    paths: [ "voxdyn-eq/**", ".github/workflows/voxdyn-eq.yml" ]
+  pull_request:
+    paths: [ "voxdyn-eq/**", ".github/workflows/voxdyn-eq.yml" ]
+  workflow_dispatch:
+
+env:
+  PLUGINVAL_VERSION: v1.0.4
+
+jobs:
+  build:
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: voxdyn-eq
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Check that the plugin was installed
+        run: |
+          if (-not (Test-Path "$env:CommonProgramFiles\VST3\VoxDyn EQ.vst3")) { throw "VST3 was not copied" }
+
+      - name: pluginval
+        run: |
+          Invoke-WebRequest "https://github.com/Tracktion/pluginval/releases/download/$env:PLUGINVAL_VERSION/pluginval_Windows.zip" -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pv
+          $plugin = "build/VoxDynEQ_artefacts/Release/VST3/VoxDyn EQ.vst3"
+          $p = Start-Process pv/pluginval.exe -Wait -PassThru -NoNewWindow -ArgumentList `
+            "--strictness-level 10 --validate-in-process --timeout-ms 600000 --output-dir pluginval-logs --validate `"$plugin`""
+          if ($p.ExitCode -ne 0) { throw "pluginval failed with exit code $($p.ExitCode)" }
+
+      - name: Upload plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoxDynEQ-Windows-x64
+          path: |
+            voxdyn-eq/build/VoxDynEQ_artefacts/Release/VST3
+            voxdyn-eq/build/VoxDynEQ_artefacts/Release/Standalone
+          if-no-files-found: error
+
+      - name: Upload pluginval logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pluginval-logs
+          path: voxdyn-eq/pluginval-logs
+          if-no-files-found: ignore
