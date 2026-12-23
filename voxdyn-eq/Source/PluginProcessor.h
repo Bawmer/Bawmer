@@ -243,17 +243,100 @@ namespace voxdyn
     };
 
     //==============================================================================
-    /** Single-producer, single-consumer sample stream feeding the editor's analyser. */
-    class AnalyserFifo
+    /** Single-producer, single-consumer mono sample stream from the audio thread to the message thread. */
+    template <int capacity>
+    class SampleFifo
     {
     public:
-        void push (const float* left, const float* right, int numSamples) noexcept;
-        int pull (float* destination, int maxSamples) noexcept;
+        /** Stores what fits and drops the rest, so an unread FIFO never blocks the audio thread. */
+        void push (const float* left, const float* right, int numSamples) noexcept
+        {
+            const auto scope = fifo.write (numSamples);
+            int source = 0;
+
+            scope.forEach ([&] (int index) noexcept
+            {
+                samples[(size_t) index] = 0.5f * (left[source] + right[source]);
+                ++source;
+            });
+        }
+
+        int pull (float* destination, int maxSamples) noexcept
+        {
+            const auto scope = fifo.read (maxSamples);
+            int count = 0;
+            scope.forEach ([&] (int index) noexcept { destination[count++] = samples[(size_t) index]; });
+            return count;
+        }
 
     private:
-        static constexpr int kCapacity = kFftSize * 4;
-        juce::AbstractFifo fifo { kCapacity };
-        std::array<float, kCapacity> samples {};
+        juce::AbstractFifo fifo { capacity };
+        std::array<float, (size_t) capacity> samples {};
+    };
+
+    using AnalyserFifo = SampleFifo<kFftSize * 4>;
+
+    //==============================================================================
+    /** Listens to a few seconds of the unprocessed voice and works out EQ settings for it.
+
+        The audio thread only calls push(). Everything else, including all analysis, runs on the
+        message thread. Pauses between phrases are not counted. */
+    class VocalAnalyser
+    {
+    public:
+        static constexpr float kSecondsNeeded = 8.0f;
+
+        struct BandSettings { float freq, gain, q, dynRange, thresh; };
+        using Settings = std::array<BandSettings, kNumBands>;
+
+        void push (const float* left, const float* right, int numSamples) noexcept
+        {
+            if (listening.load (std::memory_order_acquire))
+                fifo.push (left, right, numSamples);
+        }
+
+        void start (double sampleRate);
+        void cancel() noexcept                { listening = false; }
+        bool isListening() const noexcept     { return listening.load(); }
+
+        /** Fraction of the voice needed that has been heard so far. */
+        float getProgress() const noexcept;
+
+        /** Analyses newly arrived audio. Returns true once, when enough voice has been heard. */
+        bool update (double sampleRate);
+
+        /** The settings that suit the voice heard. Valid after update() has returned true. */
+        Settings calculateSettings() const;
+
+    private:
+        static constexpr int kBandsPerOctave = 12;
+        static constexpr int kNumPowerBands  = 108;   // 40 Hz to about 20 kHz
+        static constexpr float kLowestBandHz = 40.0f;
+
+        struct Frame
+        {
+            std::array<float, kNumPowerBands> power {};
+            float level = 0.0f, pitch = 0.0f; // pitch is 0 where none was found
+            bool sibilant = false;
+        };
+
+        static float bandFrequency (float index) noexcept;
+        void analyseFrame();
+        float findPitch();
+        float getLoudest() const noexcept;
+        std::vector<const Frame*> getUsableFrames() const;
+        static float detectorLevelDb (const Frame&, float frequency, float q) noexcept;
+
+        SampleFifo<1 << 16> fifo;
+        std::atomic<bool> listening { false };
+
+        double rate = 0.0;
+        int size = 0, filled = 0;
+        std::unique_ptr<juce::dsp::FFT> fft;
+        std::vector<float> window, history, transform;
+        std::vector<double> cumulative;
+        std::vector<Frame> frames;
+        int usableFrames = 0;
     };
 }
 
@@ -298,6 +381,15 @@ public:
         heard. Message thread only. */
     void applySmartAutoEq();
 
+    /** Starts listening for ANALYZE VOCAL, or cancels if it is already listening. The settings are
+        applied automatically once enough voice has been heard. Message thread only. */
+    void toggleVocalAnalysis();
+    bool isAnalysingVocal() const noexcept                      { return vocalAnalyser.isListening(); }
+    float getVocalAnalysisProgress() const noexcept             { return vocalAnalyser.getProgress(); }
+
+    /** Counts completed analyses, so that the editor can tell when one has just been applied. */
+    int getNumVocalAnalyses() const noexcept                    { return numVocalAnalyses; }
+
     /** Total latency implied by the current parameter values, in samples at the host rate. */
     int calculateLatency() const noexcept;
 
@@ -324,6 +416,8 @@ private:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void timerCallback() override;
+    void setParameter (const juce::String& parameterID, float value);
+    void applyVocalAnalysis();
 
     void processInternal (juce::AudioBuffer<float>&, bool bypassed) noexcept;
     void processChunk (int numSamples, bool bypassed) noexcept;
@@ -348,6 +442,8 @@ private:
     std::array<voxdyn::DynamicBand, voxdyn::kNumBands> bands;
     voxdyn::ResonanceSuppressor suppressor;
     voxdyn::LevelLearner learner;
+    voxdyn::VocalAnalyser vocalAnalyser;
+    int numVocalAnalyses = 0;
 
     // Host-rate working buffers.
     std::array<std::array<float, kChunk>, 2> work {}, dry {};

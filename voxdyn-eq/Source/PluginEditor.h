@@ -143,6 +143,7 @@ private:
 
     void showBand (int band);
     void updateReadout();
+    void updateAnalyseButton();
 
     VoxDynAudioProcessor& processor;
     VoxDynLookAndFeel lookAndFeel;
@@ -150,6 +151,7 @@ private:
 
     juce::TextButton oversamplingButton { "2x OS" }, lookaheadButton { "LOOKAHEAD" },
                      resoButton { "RESO" }, deltaButton { "DELTA" }, smartButton { "SMART AUTO-EQ" },
+                     analyseButton { "ANALYZE VOCAL" },
                      bandActiveButton { "ON" };
     juce::Slider lookaheadTime { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
 
@@ -164,6 +166,7 @@ private:
     std::unique_ptr<ButtonAttachment> bandActiveAttachment;
 
     int shownBand = -1, shownLatency = -1;
+    int shownAnalyses = 0, analysisMessageFrames = 0;
     std::array<juce::String, 5> readout;
     juce::Rectangle<int> headerArea, readoutArea, bandArea, resoArea, latencyArea;
 
