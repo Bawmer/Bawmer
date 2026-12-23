@@ -36,11 +36,14 @@ jobs:
       - name: Tests
         run: ctest --test-dir build -C Release --output-on-failure --verbose
 
+      - name: Download pluginval
+        run: |
+          Invoke-WebRequest "https://github.com/Tracktion/pluginval/releases/download/$env:PLUGINVAL_VERSION/pluginval_Windows.zip" -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pv -Force
+
       - name: pluginval (VST3)
         shell: bash
         run: |
-          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/${PLUGINVAL_VERSION}/pluginval_Windows.zip"
-          unzip -q -o pluginval.zip -d pv
           pv/pluginval.exe --strictness-level 10 --validate-in-process --timeout-ms 300000 \
             --validate "build/VoxMorph_artefacts/Release/VST3/VoxMorph.vst3"
 
