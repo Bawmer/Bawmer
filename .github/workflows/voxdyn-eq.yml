@@ -1,4 +1,4 @@
-name: VoxDyn EQ (Windows VST3)
+name: VoxDyn EQ (Windows VST3, AAX, installer)
 
 on:
   push:
@@ -26,18 +26,66 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
 
-      - name: Check that the plugin was installed
+      - name: Build installer
         run: |
-          if (-not (Test-Path "$env:CommonProgramFiles\VST3\VoxDyn EQ.vst3")) { throw "VST3 was not copied" }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          & $iscc Installer\VoxDynEQ.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+      - name: Install silently and check every component
+        run: |
+          $vst3 = "$env:CommonProgramFiles\VST3\VoxDyn EQ.vst3"
+          $aax = "$env:CommonProgramFiles\Avid\Audio\Plug-Ins\VoxDyn EQ.aaxplugin"
+          # The build copied both plugins here already; remove them so that only the installer can pass.
+          foreach ($path in $vst3, $aax) {
+            if (-not (Test-Path $path)) { throw "Build did not copy $path" }
+            Remove-Item -Recurse -Force $path
+          }
+          $setup = Get-Item build\installer\*.exe
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TYPE=full"
+          if ($p.ExitCode -ne 0) { throw "Installer failed with exit code $($p.ExitCode)" }
+          foreach ($path in "$vst3\Contents\x86_64-win\VoxDyn EQ.vst3", "$aax\Contents\x64\VoxDyn EQ.aaxplugin",
+                            "$env:ProgramFiles\BUB LEON\VoxDyn EQ\VoxDyn EQ.exe") {
+            if (-not (Test-Path $path)) { throw "Installer did not install $path" }
+            Write-Host "Installed: $path"
+          }
+
+      # Only Pro Tools can fully validate an AAX plugin; this proves that the binary loads and
+      # exposes the entry points Pro Tools looks for.
+      - name: AAX smoke test
+        run: |
+          $library = [System.Runtime.InteropServices.NativeLibrary]
+          $handle = $library::Load("$env:CommonProgramFiles\Avid\Audio\Plug-Ins\VoxDyn EQ.aaxplugin\Contents\x64\VoxDyn EQ.aaxplugin")
+          foreach ($name in "ACFRegisterPlugin", "ACFRegisterComponent", "ACFStartup", "ACFShutdown", "ACFGetSDKVersion") {
+            $library::GetExport($handle, $name) | Out-Null
+            Write-Host "Found $name"
+          }
 
       - name: pluginval
         run: |
           Invoke-WebRequest "https://github.com/Tracktion/pluginval/releases/download/$env:PLUGINVAL_VERSION/pluginval_Windows.zip" -OutFile pluginval.zip
           Expand-Archive pluginval.zip -DestinationPath pv
-          $plugin = "build/VoxDynEQ_artefacts/Release/VST3/VoxDyn EQ.vst3"
+          $plugin = "$env:CommonProgramFiles\VST3\VoxDyn EQ.vst3"
           $p = Start-Process pv/pluginval.exe -Wait -PassThru -NoNewWindow -ArgumentList `
             "--strictness-level 10 --validate-in-process --timeout-ms 600000 --output-dir pluginval-logs --validate `"$plugin`""
           if ($p.ExitCode -ne 0) { throw "pluginval failed with exit code $($p.ExitCode)" }
+
+      - name: Uninstall and check that nothing is left
+        run: |
+          Start-Process "$env:ProgramFiles\BUB LEON\VoxDyn EQ\unins000.exe" -Wait -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
+          Start-Sleep 5
+          foreach ($path in "$env:CommonProgramFiles\VST3\VoxDyn EQ.vst3", "$env:CommonProgramFiles\Avid\Audio\Plug-Ins\VoxDyn EQ.aaxplugin",
+                            "$env:ProgramFiles\BUB LEON\VoxDyn EQ") {
+            if (Test-Path $path) { throw "Uninstaller left $path behind" }
+          }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoxDynEQ-Installer
+          path: voxdyn-eq/build/installer/*.exe
+          if-no-files-found: error
 
       - name: Upload plugin
         uses: actions/upload-artifact@v4
@@ -45,6 +93,7 @@ jobs:
           name: VoxDynEQ-Windows-x64
           path: |
             voxdyn-eq/build/VoxDynEQ_artefacts/Release/VST3
+            voxdyn-eq/build/VoxDynEQ_artefacts/Release/AAX
             voxdyn-eq/build/VoxDynEQ_artefacts/Release/Standalone
           if-no-files-found: error
 
