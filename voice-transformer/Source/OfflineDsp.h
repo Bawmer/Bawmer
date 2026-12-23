@@ -15,8 +15,8 @@ inline std::vector<float> resample (const std::vector<float>& in, double fromRat
     if (in.empty() || std::abs (fromRate - toRate) < 1.0e-6)
         return in;
 
-    constexpr int zeroCrossings = 32, phases = 512;
-    constexpr double beta = 9.0;
+    static constexpr int zeroCrossings = 32, phases = 512; // static: MSVC needs it for the lambda
+    static constexpr double beta = 9.0;
     static const std::vector<float> table = []
     {
         const auto bessel = [] (double x)
