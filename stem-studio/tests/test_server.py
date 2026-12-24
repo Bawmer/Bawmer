@@ -50,6 +50,7 @@ def test_full_round_trip(client, tmp_path, song):
     assert client.get(f"/api/jobs/{job}/file/0/audio").status_code == 200
     assert client.get(f"/api/jobs/{job}/file/99/audio").status_code == 404
     assert client.get(f"/api/jobs/{job}/file/0/other").status_code == 404
+    assert client.get(f"/api/jobs/{job}/chords").status_code == (200 if session["chords_midi"] else 404)
 
     # a restarted app finds the session again
     again = TestClient(create_app(tmp_path / "out"), base_url="http://127.0.0.1")

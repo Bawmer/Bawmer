@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stemstudio"
-version = "1.1.0"
+version = "1.2.0"
 description = "Split a mix into up to 18 instrument stems plus MIDI, on your own NVIDIA GPU"
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
@@ -43,3 +43,4 @@ stemstudio = ["assets/*", "static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]

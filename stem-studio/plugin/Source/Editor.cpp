@@ -219,6 +219,91 @@ void TrackRow::setHeard (bool b)
 }
 
 // ---------------------------------------------------------------------------------------------
+ChordLane::ChordLane (std::function<void (double)> onSeek)
+    : seek (std::move (onSeek)),
+      midi ("MIDI", [this] { return session != nullptr ? juce::StringArray (session->chordMidi.getFullPathName()) : juce::StringArray(); })
+{
+    midi.setTooltip ("Drag the chords onto an instrument track in your DAW");
+    addChildComponent (midi);
+}
+
+void ChordLane::setSession (std::shared_ptr<const Session> s)
+{
+    session = std::move (s);
+    current = -1;
+    midi.setVisible (session != nullptr && session->chordMidi != juce::File());
+    repaint();
+}
+
+juce::Rectangle<int> ChordLane::lane() const
+{
+    return getLocalBounds().withTrimmedLeft (nameWidth + mixWidth).withTrimmedRight (handlesWidth).reduced (0, 4);
+}
+
+int ChordLane::at (double seconds) const
+{
+    const auto r = lane();
+    return r.getX() + juce::roundToInt (session->seconds > 0 ? seconds / session->seconds * r.getWidth() : 0.0);
+}
+
+void ChordLane::resized()
+{
+    // below the MIDI handles of the tracks
+    midi.setBounds (getLocalBounds().removeFromRight (handlesWidth).withTrimmedLeft (76).withSizeKeepingCentre (handlesWidth - 76, 26));
+}
+
+void ChordLane::paint (juce::Graphics& g)
+{
+    if (session == nullptr)
+        return;
+    g.setFont (font (14.0f));
+    g.setColour (text);
+    g.drawText ("Chords", 18, 0, 64, getHeight(), juce::Justification::centredLeft);
+    if (juce::isPositiveAndBelow (current, static_cast<int> (session->chords.size())))
+    {
+        g.setFont (font (17.0f, true));
+        g.drawText (session->chords[static_cast<size_t> (current)].name, nameWidth - 40, 0, mixWidth + 30, getHeight(),
+                    juce::Justification::centredLeft);
+    }
+    g.setFont (font (12.5f));
+    for (size_t i = 0; i < session->chords.size(); ++i)
+    {
+        const auto& chord = session->chords[i];
+        const auto x = at (chord.start);
+        const juce::Rectangle<int> box (x, lane().getY(), juce::jmax (1, at (chord.end) - x - 1), lane().getHeight());
+        const auto now = static_cast<int> (i) == current;
+        g.setColour (now ? text : raised);
+        g.fillRoundedRectangle (box.toFloat(), 3.0f);
+        // A name that does not fit is left out rather than cut: "Am" cut to "A" would be another chord.
+        if (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), chord.name) + 7.0f <= static_cast<float> (box.getWidth()))
+        {
+            g.setColour (now ? bg : text);
+            g.drawText (chord.name, box.withTrimmedLeft (4), juce::Justification::centredLeft, false);
+        }
+    }
+}
+
+void ChordLane::mouseDown (const juce::MouseEvent& e)
+{
+    if (session != nullptr && lane().contains (e.getPosition()))
+        for (const auto& chord : session->chords)
+            if (e.x >= at (chord.start) && e.x < at (chord.end))
+                return seek (chord.start);
+}
+
+void ChordLane::setPlayhead (double seconds)
+{
+    if (session == nullptr)
+        return;
+    int found = -1;
+    for (size_t i = 0; i < session->chords.size(); ++i)
+        if (seconds >= session->chords[i].start - 0.001 && seconds < session->chords[i].end)
+            found = static_cast<int> (i);
+    if (std::exchange (current, found) != found)
+        repaint();
+}
+
+// ---------------------------------------------------------------------------------------------
 StemPicker::StemPicker (const juce::var& info, juce::StringArray start, std::function<void (juce::StringArray)> onChange)
     : members (info["members"]), limit (info["max_stems"]), chosen (std::move (start)), changed (std::move (onChange))
 {
@@ -302,7 +387,7 @@ void StemPicker::paint (juce::Graphics& g)
 
 // ---------------------------------------------------------------------------------------------
 StemStudioEditor::StemStudioEditor (StemStudioProcessor& p)
-    : AudioProcessorEditor (p), processor (p),
+    : AudioProcessorEditor (p), processor (p), chordLane ([this] (double s) { processor.player.setPosition (s); }),
       dragAudio ("Drag all audio", [this] { return allFiles (false); }),
       dragMidi ("Drag all MIDI", [this] { return allFiles (true); })
 {
@@ -319,6 +404,7 @@ StemStudioEditor::StemStudioEditor (StemStudioProcessor& p)
              &sessionDetail, &time, &sessions, &folder, &record, &choose, &split, &play, &stemBox, &qualityBox, &tempoBox,
              &midiToggle, &viewport, &dragAudio, &dragMidi })
         addAndMakeVisible (c);
+    addChildComponent (chordLane);
     viewport.setViewedComponent (&rowHolder, false);
     viewport.setScrollBarsShown (true, false);
 
@@ -424,7 +510,10 @@ void StemStudioEditor::resized()
     bar.removeFromRight (16);
     sessionTitle.setBounds (bar.removeFromTop (17));
     sessionDetail.setBounds (bar);
-    viewport.setBounds (r.reduced (12, 4));
+    r = r.reduced (12, 4);
+    if (chordLane.isVisible())
+        chordLane.setBounds (r.removeFromTop (36).withTrimmedRight (viewport.getScrollBarThickness() + 4));
+    viewport.setBounds (r);
     layoutRows();
 }
 
@@ -701,10 +790,12 @@ void StemStudioEditor::rebuildRows()
         c->setVisible (have);
     dragAudio.setTooltip ("Hold Ctrl while dropping into Ableton Live to give each stem its own track");
     dragMidi.setVisible (! allFiles (true).isEmpty());
+    chordLane.setSession (shown);
+    chordLane.setVisible (have && ! shown->chords.empty());
     sessionTitle.setText (have ? shown->title : juce::String(), juce::dontSendNotification);
-    sessionDetail.setText (have ? tempo (shown->bpm) + "   Ctrl + drop: one track each" : juce::String(),
+    sessionDetail.setText (have ? tempo (shown->bpm) + (shown->key.isNotEmpty() ? "   " + shown->key : juce::String()) + "   Ctrl + drop: one track each" : juce::String(),
                            juce::dontSendNotification);
-    layoutRows();
+    resized();
     applyMix();
     repaint();
 }
@@ -734,6 +825,7 @@ void StemStudioEditor::timerCallback()
         const auto position = processor.player.position();
         for (auto& r : rows)
             r->setPlayhead (position);
+        chordLane.setPlayhead (position);
         time.setText (clock (position) + " / " + clock (shown->seconds), juce::dontSendNotification);
         play.setButtonText (processor.player.isPlaying() ? "Stop" : "Play");
     }

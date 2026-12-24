@@ -68,7 +68,7 @@ def main() -> int:
 
         try:
             result = pipeline.run(path, path.stem, a.out or default_output(), settings, show)
-            print(f"\n{result['folder']}  ({result['elapsed']} s, {result['bpm']:g} BPM)")
+            print(f"\n{result['folder']}  ({result['elapsed']} s, {result['bpm']:g} BPM, {result['key'] or 'no key'})")
         except (ValueError, RuntimeError, OSError) as e:
             failed += 1
             print(f"\n{path.name}: {e}", file=sys.stderr)

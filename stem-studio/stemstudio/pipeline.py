@@ -15,9 +15,9 @@ from typing import Callable
 import numpy as np
 import torch
 
-from . import audio, models, reaper, separate, stems
+from . import audio, chords, models, reaper, separate, stems
 from .midi import bleed, piano, transcribe
-from .midi.writer import write_midi
+from .midi.writer import write_chords, write_midi
 from .stems import KIT, RESIDUAL, STEMS
 from .tempo import estimate_bpm
 
@@ -25,6 +25,7 @@ COLORS = {
     "Vocals": "#e8618c", "Drums": "#e5a03b", "Percussion": "#c9b458", "Bass": "#8b7be8", "Guitar": "#5fae6b",
     "Keys": "#4aa3df", "Synth": "#3fbfb0", "Strings": "#c77dd1", "Winds": "#dd7a4f", "Rest": "#8a909c",
 }
+CHORD_COLOR = "#eceded"
 SILENT_DB = -45.0  # loudest moment of a stem relative to the loudest moment of the mix
 
 
@@ -252,9 +253,15 @@ def _export(folder: Path, title, mix, mix44, sr, scratch, settings: Settings, de
     if bpm is None:
         bpm, bpm_source = 120.0, "default"
 
+    cancelled()
+    stage(0.88, 0.90, "Finding the chords")
+    harmony = chords.detect(mix44, device, None if bpm_source == "default" else bpm)
+    chord_file = None
+    parts = {}
+
     if settings.midi:
-        tick = stage(0.88, 0.99, "Transcribing MIDI")
-        parts, profiles = {}, {}
+        tick = stage(0.90, 0.99, "Transcribing MIDI")
+        profiles = {}
         for i, track in enumerate(tracks):
             cancelled()
             stem = track["id"]
@@ -271,25 +278,40 @@ def _export(folder: Path, title, mix, mix44, sr, scratch, settings: Settings, de
                 track["midi"] = f"MIDI/{Path(track['file']).stem}.mid"
                 track["notes"] = [[round(x.start, 3), round(x.end, 3), x.pitch, x.velocity]
                                   for x in parts[track["id"]].notes]
-        if parts:
+        if parts or harmony:
             (folder / "MIDI").mkdir()
             for track in tracks:
                 if track["midi"]:
                     write_midi(folder / track["midi"], {track["id"]: parts[track["id"]]}, bpm, seconds)
-            write_midi(folder / "MIDI" / "00 All parts.mid", parts, bpm, seconds)
+    for low in ("bass", "double-bass"):
+        if low in parts:
+            harmony = chords.add_bass(harmony, parts[low].notes)
+            break
+    key = chords.find_key(harmony)
+    names = [(c.start, chords.label(c, key)) for c in harmony]
+    if parts:
+        write_midi(folder / "MIDI" / "00 All parts.mid", parts, bpm, seconds, names)
+    if settings.midi and harmony:
+        chord_file = "MIDI/00 Chords.mid"
+        write_chords(folder / chord_file, chords.performance(harmony), bpm, seconds, names)
 
     name = safe_name(title)
     lanes = [{"name": t["label"], "file": t["file"], "color": t["color"], "midi": False, "muted": False}
              for t in tracks]
     lanes += [{"name": f"{t['label']} MIDI", "file": t["midi"], "color": t["color"], "midi": True, "muted": True}
               for t in tracks if t["midi"]]
-    reaper.write_project(folder / f"{name}.rpp", lanes, bpm, sr, seconds)
+    if chord_file:
+        lanes.append({"name": "Chords MIDI", "file": chord_file, "color": CHORD_COLOR, "midi": True, "muted": True})
+    reaper.write_project(folder / f"{name}.rpp", lanes, bpm, sr, seconds, names)
 
     session = {
         "title": title, "folder": str(folder), "sample_rate": sr, "samples": n, "duration": seconds,
         "bpm": bpm, "bpm_source": bpm_source, "gain_db": round(20 * float(np.log10(gain)), 2),
         "format": settings.format, "quality": settings.quality, "device": device.type,
         "chunk_seconds": info["chunk_seconds"], "elapsed": round(time.monotonic() - info["started"], 1),
+        "key": str(key) if key else None, "chords_midi": chord_file,
+        "chords": [{"start": round(c.start, 3), "end": round(c.end, 3), "name": text}
+                   for c, (_, text) in zip(harmony, names)],
         "tracks": tracks,
     }
     (folder / "session.json").write_text(json.dumps(session), encoding="utf-8")

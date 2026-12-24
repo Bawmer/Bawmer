@@ -55,7 +55,7 @@ def test_session_contents(tmp_path, fake_models, song):
     kick = next(t for t in s["tracks"] if t["id"] == "kick")
     assert len(kick["notes"]) == 16 and (folder / kick["midi"]).exists()
     project = (folder / "My_ Song_.rpp").read_text()
-    assert project.count("<TRACK") == len(s["tracks"]) + sum(bool(t["midi"]) for t in s["tracks"])
+    assert project.count("<TRACK") == len(s["tracks"]) + sum(bool(t["midi"]) for t in s["tracks"]) + bool(s["chords_midi"])
     assert not [p for p in folder.iterdir() if p.name.startswith(".work")]
     again = render(tmp_path, song, midi=False)
     assert Path(again["folder"]).name == "My_ Song_ (2)"
@@ -110,3 +110,17 @@ def test_lead_and_backing_share_the_vocal():
     assert np.abs(a - lead)[:, 5000:-5000].max() < 2e-3
     a, b = pipeline.split_vocals(lead[:, :900], lead[:, :900], back[:, :900])
     assert a.shape == (2, 900)
+
+
+def test_chords_reach_every_output(tmp_path, fake_models):
+    from test_chords import AM, C, F, G7, play
+
+    s = render(tmp_path, play([C, AM, F, G7], 2.0))
+    folder = Path(s["folder"])
+    assert [c["name"].split("/")[0] for c in s["chords"]] == ["C", "Am", "F", "G7"]
+    assert s["key"] == "C major" and (folder / s["chords_midi"]).exists()
+    project = next(folder.glob("*.rpp")).read_text()
+    assert project.count("  MARKER ") == 4 and '"Chords MIDI"' in project
+    quiet = render(tmp_path, play([C, AM], 2.0), midi=False)
+    assert len(quiet["chords"]) == 2 and quiet["chords_midi"] is None
+    assert not (Path(quiet["folder"]) / "MIDI").exists()

@@ -264,8 +264,15 @@ def create_app(out: Path, pick_folder=None) -> FastAPI:
     def download(job_id: str, index: int, kind: str) -> FileResponse:
         folder, data = session_of(job_id)
         tracks = data["tracks"]
-        relative = tracks[index].get({"audio": "file", "midi": "midi"}.get(kind, "")) \
-            if 0 <= index < len(tracks) else None
+        return send(folder, tracks[index].get({"audio": "file", "midi": "midi"}.get(kind, ""))
+                    if 0 <= index < len(tracks) else None)
+
+    @app.get("/api/jobs/{job_id}/chords")
+    def download_chords(job_id: str) -> FileResponse:
+        folder, data = session_of(job_id)
+        return send(folder, data.get("chords_midi"))
+
+    def send(folder: Path, relative: str | None) -> FileResponse:
         path = (folder / relative).resolve() if relative else None
         if path is None or not path.is_relative_to(folder.resolve()) or not path.is_file():
             raise HTTPException(404, "File not found")

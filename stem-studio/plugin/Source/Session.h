@@ -14,8 +14,16 @@ struct Session
         std::vector<juce::Range<float>> peaks;
     };
 
+    struct Chord
+    {
+        double start = 0.0, end = 0.0;
+        juce::String name;
+    };
+
     juce::File folder;
-    juce::String title;
+    juce::String title, key; // key is empty in sessions made before chord detection existed
+    std::vector<Chord> chords;
+    juce::File chordMidi; // may be File()
     double bpm = 0.0, seconds = 0.0, sampleRate = 0.0;
     std::vector<Track> tracks;
 

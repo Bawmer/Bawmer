@@ -235,12 +235,13 @@ function buildSession(id, s) {
   $('s-title').textContent = s.title;
   const bpm = { manual: 'BPM', detected: 'BPM detected', default: 'BPM (no clear pulse found)' }[s.bpm_source];
   $('s-meta').textContent = [
-    `${s.bpm} ${bpm}`, `${s.sample_rate / 1000} kHz`, time(s.duration), `${s.elapsed} s on ${s.device === 'cuda' ? 'GPU' : 'CPU'}`,
+    `${s.bpm} ${bpm}`, ...(s.key ? [s.key] : []), `${s.sample_rate / 1000} kHz`, time(s.duration), `${s.elapsed} s on ${s.device === 'cuda' ? 'GPU' : 'CPU'}`,
     ...(s.gain_db < -0.01 ? [`all files ${s.gain_db} dB to avoid clipping`] : []),
   ].join('  ·  ');
 
   const lanes = $('lanes');
   lanes.replaceChildren(el('div', { id: 'head' }));
+  if (s.chords?.length) lanes.append(chordLane(id, s)); // sessions from before 1.2 have none
   const add = (t) => lanes.append(lane(id, t, s.tracks.indexOf(t)));
   s.tracks.filter((t) => !t.silent).forEach(add);
   const silent = s.tracks.filter((t) => t.silent);
@@ -248,6 +249,33 @@ function buildSession(id, s) {
     lanes.append(el('p', { className: 'silent-title', textContent: 'Not present in this song (files contain only faint bleed)' }));
     silent.forEach(add);
   }
+}
+
+function chordLane(id, s) {
+  const row = el('div', { className: 'row' });
+  for (const c of s.chords) {
+    const b = el('button', { type: 'button', textContent: c.name, title: `${c.name}, ${time(c.start, 1)}`, onclick: () => state.player.seek(c.start / s.duration * state.player.length) });
+    b.style.left = `${c.start / s.duration * 100}%`;
+    b.style.width = `${(c.end - c.start) / s.duration * 100}%`;
+    row.append(b);
+  }
+  const buttons = el('div', { className: 'buttons' });
+  if (s.chords_midi) {
+    const link = el('a', { className: 'midi', href: `/api/jobs/${id}/chords`, download: '', textContent: 'MIDI', title: 'Save chords as MIDI' });
+    link.setAttribute('aria-label', 'Save chords as MIDI');
+    buttons.append(link);
+  }
+  return el('div', { className: 'lane chords' }, el('div', { className: 'strip' }, el('b', { textContent: 'Chords' }), buttons), row);
+}
+
+function showChord(seconds) {
+  const list = state.session.chords || [];
+  const index = list.findIndex((c) => seconds >= c.start - 0.001 && seconds < c.end);
+  const name = list[index]?.name ?? (list.length ? '–' : '');
+  if ($('chord').textContent !== name) $('chord').textContent = name;
+  const buttons = document.querySelectorAll('.chords .row button');
+  if (buttons[index]?.classList.contains('now')) return;
+  buttons.forEach((b, i) => b.classList.toggle('now', i === index));
 }
 
 function lane(id, track, index) {
@@ -292,7 +320,7 @@ function lane(id, track, index) {
   return row;
 }
 
-const renderAudible = () => document.querySelectorAll('.lane').forEach((row) => row.classList.toggle('off', !state.player.audible(Number(row.dataset.index))));
+const renderAudible = () => document.querySelectorAll('.lane:not(.chords)').forEach((row) => row.classList.toggle('off', !state.player.audible(Number(row.dataset.index))));
 
 function draw(row) {
   const canvas = row.querySelector('canvas');
@@ -326,13 +354,24 @@ function draw(row) {
     g.fillRect(a / state.session.duration * w, h * 0.9 - (pitch - low) / span * (h * 0.8 - size) - size, Math.max(1.5 * ratio, (b - a) / state.session.duration * w - ratio * 0.5), size);
   }
 }
-const drawAll = () => { if (state.session && !$('session').hidden) document.querySelectorAll('.lane').forEach(draw); };
+function fitChordNames() { // hide what does not fit: "Am" cut to "A" would be another chord
+  const names = [...document.querySelectorAll('.chords .row button')];
+  names.forEach((b) => { b.style.color = ''; });
+  const cut = names.map((b) => b.scrollWidth > b.clientWidth);
+  names.forEach((b, i) => { if (cut[i]) b.style.color = 'transparent'; });
+}
+const drawAll = () => {
+  if (!state.session || $('session').hidden) return;
+  document.querySelectorAll('.lane:not(.chords)').forEach(draw);
+  fitChordNames();
+};
 
 function animate() {
   const p = state.player;
   if (p && !$('session').hidden) {
     const lane = document.querySelector('.lane canvas');
     if (lane) $('head').style.transform = `translateX(${lane.offsetLeft + p.frame / p.length * lane.clientWidth}px)`;
+    showChord(p.frame / p.rate);
     const text = time(p.frame / p.rate, 1);
     if ($('clock').textContent !== text) $('clock').textContent = text;
     if ($('play').classList.contains('playing') !== p.playing) {

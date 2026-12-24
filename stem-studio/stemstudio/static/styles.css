@@ -108,6 +108,8 @@ progress::-moz-progress-bar { background: var(--text); }
 .round::before { content: ""; border: solid transparent; border-width: 7px 0 7px 12px; border-left-color: currentColor; margin-left: 3px; }
 .round.playing::before { border: 0; width: 12px; height: 13px; margin: 0; background: linear-gradient(90deg, currentColor 4px, transparent 4px 8px, currentColor 8px); }
 #clock { font-size: 20px; width: 84px; }
+#chord { font-size: 20px; font-weight: 600; width: 128px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#chord:empty { display: none; }
 .title { flex: 1; min-width: 0; }
 .title * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #s-meta { color: var(--soft); font-size: 12px; }
@@ -126,6 +128,12 @@ progress::-moz-progress-bar { background: var(--text); }
 .strip output { color: var(--soft); font-size: 11px; text-align: right; }
 .lane canvas { width: 100%; height: 57px; display: block; cursor: text; }
 .lane.off canvas { opacity: .28; }
+.chords { height: 38px; --c: var(--text); position: sticky; top: 63px; z-index: 2; background: var(--bg); }
+.chords .buttons { align-items: center; }
+.chords .row { position: relative; overflow: hidden; display: block; margin: 0; }
+.chords .row button { position: absolute; top: 4px; bottom: 4px; padding: 0 0 0 5px; border-radius: 3px; background: var(--raised); color: var(--text); font-size: 12px; text-align: left; overflow: hidden; border-right: 1px solid var(--bg); }
+.chords .row button:hover { background: var(--line); }
+.chords .row button.now { background: var(--text); color: #17181b; }
 .silent-title { position: relative; z-index: 3; background: var(--bg); padding: 14px 16px 8px; color: var(--soft); }
 #head { position: absolute; top: 0; bottom: 0; width: 1px; background: #fff; pointer-events: none; z-index: 2; }
 

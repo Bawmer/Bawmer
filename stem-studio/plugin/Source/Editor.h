@@ -52,6 +52,26 @@ private:
     bool heard = true;
 };
 
+/** The song's chords on the same time axis as the tracks. Click a chord to jump to it. */
+class ChordLane : public juce::Component
+{
+public:
+    explicit ChordLane (std::function<void (double)> onSeek);
+    void setSession (std::shared_ptr<const Session>);
+    void setPlayhead (double seconds);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+private:
+    juce::Rectangle<int> lane() const;
+    int at (double seconds) const;
+    std::shared_ptr<const Session> session;
+    std::function<void (double)> seek;
+    DragHandle midi;
+    int current = -1;
+};
+
 /** Choose any stems up to the limit. Family stems and their members exclude each other. */
 class StemPicker : public juce::Component
 {
@@ -111,6 +131,7 @@ private:
     juce::ToggleButton midiToggle { "Write MIDI" };
     juce::Viewport viewport;
     juce::Component rowHolder;
+    ChordLane chordLane;
     std::vector<std::unique_ptr<TrackRow>> rows;
     DragHandle dragAudio, dragMidi;
     std::unique_ptr<juce::FileChooser> chooser;

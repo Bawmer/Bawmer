@@ -137,7 +137,8 @@ static juce::File makeSession (const juce::File& folder)
         std::unique_ptr<juce::AudioFormatWriter> w (juce::WavAudioFormat().createWriterFor (stream.release(), 44100, 2, 32, {}, 0));
         w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
     }
-    folder.getChildFile ("session.json").replaceWithText (R"({"title": "Two", "bpm": 120, "duration": 3.0, "sample_rate": 44100, "tracks": [
+    folder.getChildFile ("session.json").replaceWithText (R"({"title": "Two", "bpm": 120, "duration": 3.0, "sample_rate": 44100, "key": "A minor",
+        "chords_midi": "MIDI/00 Chords.mid", "chords": [{"start": 0, "end": 1.5, "name": "Am"}, {"start": 1.5, "end": 3, "name": "F/A"}], "tracks": [
         {"label": "A", "color": "#e8618c", "file": "Audio/0.wav", "midi": null, "notes": [], "silent": false, "peaks": [[-0.2, 0.2], [-0.5, 0.5]]},
         {"label": "B", "color": "#e5a03b", "file": "Audio/1.wav", "midi": "MIDI/1.mid", "notes": [[0, 1, 60, 90]], "silent": false, "peaks": []},
         {"label": "Gone", "color": "#8a909c", "file": "Audio/2.wav", "midi": null, "notes": [], "silent": true, "peaks": []}]})");
@@ -152,6 +153,8 @@ static void testPlayer (const juce::File& folder)
     p->setNonRealtime (true);
     prepare (*p, 48000, 480); // another rate than the files
     CHECK (p->openSession (makeSession (folder.getChildFile ("Two"))));
+    CHECK (p->session()->key == "A minor" && p->session()->chords.size() == 2 && p->session()->chords[1].name == "F/A");
+    CHECK (p->session()->chordMidi.getFileName() == "00 Chords.mid");
     juce::AudioBuffer<float> b (2, 480);
     juce::MidiBuffer midi;
     const auto level = [&]
@@ -217,6 +220,7 @@ static void screenshot (const juce::File& png)
         p->openSession (session);
     std::unique_ptr<juce::AudioProcessorEditor> editor (p->createEditor());
     p->editorBeingDeleted (nullptr);
+    p->player.setPosition (juce::SystemStats::getEnvironmentVariable ("STEMSTUDIO_SHOT_AT", "0").getDoubleValue());
     for (int i = 0; i < 600 && p->engine.snapshot().info.isVoid() && p->engine.snapshot().link != Engine::Link::missing; ++i)
         pump (100);
     pump (300);

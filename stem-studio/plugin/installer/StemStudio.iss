@@ -1,6 +1,6 @@
 ; Windows setup: the VST3 plugin plus the separation engine (the Stem Studio app).
 ; Build: ISCC /DPluginDir=<folder with "Stem Studio.vst3"> /DEngineWheel=<stemstudio-*.whl> StemStudio.iss
-#define Version "1.1.0"
+#define Version "1.2.0"
 
 [Setup]
 AppId={{6C0B0C5E-2D0E-4C0B-9B53-3B6E5A5D7C18}

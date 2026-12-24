@@ -20,6 +20,13 @@ std::shared_ptr<const Session> Session::load (const juce::File& folder, juce::St
     session->folder = folder;
     session->title = json["title"].toString();
     session->bpm = json["bpm"];
+    if (json["key"].isString())
+        session->key = json["key"].toString();
+    if (json["chords_midi"].isString())
+        session->chordMidi = folder.getChildFile (json["chords_midi"].toString());
+    if (auto* chords = json["chords"].getArray())
+        for (const auto& c : *chords)
+            session->chords.push_back ({ c["start"], c["end"], c["name"].toString() });
     session->seconds = json["duration"];
     session->sampleRate = json["sample_rate"];
     for (const auto& t : *list)
