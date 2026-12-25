@@ -1704,6 +1704,158 @@ TEST (exactLookaheadSurvivesStructuralChangesAndHybridFeedback)
 }
 
 // ---------------------------------------------------------------------------------------------
+// 10. switching during playback
+
+/** Runs a stereo source through the engine in 64-sample blocks; change() may edit the parameters
+    before each block. Returns the left output. */
+template <typename Source, typename Change>
+std::vector<double> playWithChanges (CompressorEngine& e, CompressorParams p, size_t len, Source source, Change change)
+{
+    std::vector<double> out;
+    for (size_t pos = 0; pos < len; pos += 64)
+    {
+        double l[64], r[64];
+        for (size_t i = 0; i < 64; ++i)
+            l[i] = r[i] = source (pos + i);
+        change (p, pos);
+        e.setParams (p);
+        double* io[2] = { l, r };
+        e.process (io, 2, nullptr, 0, 64);
+        out.insert (out.end(), l, l + 64);
+    }
+    return out;
+}
+
+TEST (switchedOffStagesComeBackClean)
+{
+    // A stage that was switched off during loud audio must not play or apply what it held then.
+    const double fs = 48000.0;
+    CompressorParams p;
+    p.mode = EngineMode::analog;
+    p.ratio = 1.0;
+    auto toneThenSilence = [&] (size_t n) { return n < 24000 ? 0.5 * std::sin (2 * kPi * 1000.0 * n / fs) : 0.0; };
+    auto away = [] (size_t pos) { return pos >= 12032 && pos < 48000; };
+    for (int kind = 0; kind < 2; ++kind)
+    {
+        auto e = makeEngine (fs, p, 64);
+        const auto out = playWithChanges (*e, p, 72000, toneThenSilence, [&] (CompressorParams& q, size_t pos) {
+            if (kind == 0) q.transformer = q.amplifier = ! away (pos);
+            else q.mode = away (pos) ? EngineMode::digital : EngineMode::analog;
+        });
+        CHECK (peakAbs (out, 48000, 72000) < 1e-6, "old audio at %.3f after switching back (kind %d)", peakAbs (out, 48000, 72000), kind);
+    }
+
+    p.transformer = p.amplifier = false;
+    p.thresholdDb = -20.0;
+    p.ratio = 10.0;
+    auto loudThenQuiet = [&] (size_t n) { return (n < 48000 ? 0.9 : 0.01) * std::sin (2 * kPi * 1000.0 * n / fs); };
+    for (auto home : { EngineMode::analog, EngineMode::digital, EngineMode::ultraTransparent })
+    {
+        p.mode = home;
+        const auto other = home == EngineMode::analog ? EngineMode::digital : EngineMode::analog;
+        auto e = makeEngine (fs, p, 64);
+        const auto out = playWithChanges (*e, p, 48000 * 5, loudThenQuiet, [&] (CompressorParams& q, size_t pos) {
+            q.mode = pos >= 47040 && pos < 48000 * 4 ? other : home;
+        });
+        const double change = 20.0 * std::log10 (peakAbs (out, 192064, 192240) / peakAbs (out, 187200, 192000));
+        CHECK (std::abs (change) < 0.5, "level moved %.1f dB when mode %d came back", change, (int) home);
+    }
+}
+
+TEST (switchesDuringPlaybackAreClickFree)
+{
+    const double fs = 48000.0;
+    CompressorParams base;
+    base.mode = EngineMode::hybrid;
+    base.thresholdDb = -20.0;
+    base.ratio = 4.0;
+    base.lookaheadMs = 2.0;
+    struct Case { const char* name; std::function<void (CompressorParams&)> set; };
+    const Case cases[] = {
+        { "mode digital", [] (CompressorParams& q) { q.mode = EngineMode::digital; } },
+        { "mode analog", [] (CompressorParams& q) { q.mode = EngineMode::analog; } },
+        { "mid/side", [] (CompressorParams& q) { q.channelMode = ChannelMode::midSide; } },
+        { "feedback", [] (CompressorParams& q) { q.topology = Topology::feedBack; } },
+        { "rms", [] (CompressorParams& q) { q.detection = DetectionMode::rms; } },
+        { "true peak", [] (CompressorParams& q) { q.detection = DetectionMode::truePeak; } },
+        { "vari-mu", [] (CompressorParams& q) { q.analogModel = AnalogModel::variMu; } },
+        { "fet", [] (CompressorParams& q) { q.analogModel = AnalogModel::fet; } },
+        { "opto", [] (CompressorParams& q) { q.analogModel = AnalogModel::opto; } },
+        { "transformer", [] (CompressorParams& q) { q.transformer = false; } },
+        { "amplifier", [] (CompressorParams& q) { q.amplifier = false; } },
+        { "colour", [] (CompressorParams& q) { q.transformer = q.amplifier = false; } },
+        { "oversampling", [] (CompressorParams& q) { q.oversamplingLog2 = 3; } },
+        { "no oversampling", [] (CompressorParams& q) { q.oversamplingLog2 = 0; } },
+        { "filter", [] (CompressorParams& q) { q.oversamplingQuality = OversamplingQuality::lowLatency; } },
+        { "match", [] (CompressorParams& q) { q.loudnessMatchedBypass = false; } },
+    };
+    for (const auto& c : cases)
+    {
+        CompressorParams p = base;
+        if (std::string (c.name) == "match")
+        {
+            p.bypass = true;
+            p.makeupDb = 6.0;
+        }
+        double worst = 0.0;
+        for (size_t phase = 0; phase < 8; ++phase) // there and back, at different points of the wave
+        {
+            auto e = makeEngine (fs, p, 64);
+            const size_t on = 24000 + 64 * phase, off = 36000 + 64 * phase;
+            const auto out = playWithChanges (*e, p, 48000,
+                [&] (size_t n) { return 0.7 * std::sin (2 * kPi * 100.0 * n / fs); },
+                [&] (CompressorParams& q, size_t pos) { q = p; if (pos >= on && pos < off) c.set (q); });
+            for (size_t i = 20000; i < out.size(); ++i)
+                worst = std::max (worst, std::abs (out[i] - 2 * out[i - 1] + out[i - 2]));
+        }
+        CHECK (worst < 0.002, "%s: step of %.4f in the waveform", c.name, worst); // was up to 0.37
+    }
+}
+
+TEST (exactLookaheadSurvivesAttackChanges)
+{
+    const double fs = 48000.0;
+    CompressorParams p = transparentDefaults();
+    p.mode = EngineMode::digital;
+    p.thresholdDb = -20.0;
+    p.ratio = 20.0;
+    p.lookaheadMs = 5.0;
+    p.detection = DetectionMode::peak;
+    auto e = makeEngine (fs, p, 64);
+    const auto out = playWithChanges (*e, p, 96000,
+        [&] (size_t n) { return (n % 4800 < 2400 ? 0.01 : 1.0) * std::sin (2 * kPi * 1000.0 * n / fs); },
+        [] (CompressorParams& q, size_t pos) { q.attackMs = (pos / 64) % 3 == 0 ? 0.05 : 2.0 + 2.0 * std::abs (std::sin (pos * 1e-4)); });
+    const double peak = 20.0 * std::log10 (peakAbs (out, 9600, 96000));
+    CHECK (peak <= GainComputer::staticOutput (0.0, -20.0, 20.0, 0.0) + 1e-6, "overshoot while the attack moves: %.3f dBFS", peak);
+}
+
+TEST (restartGivesIdenticalAudio)
+{
+    // prepare() must forget everything: two renders of the same song are bit-identical.
+    const double fs = 48000.0;
+    const Stereo x = noise (48000 + 8000, 0.2);
+    for (auto model : { AnalogModel::vca, AnalogModel::opto, AnalogModel::variMu, AnalogModel::fet })
+    {
+        CompressorParams p;
+        p.mode = EngineMode::hybrid;
+        p.analogModel = model;
+        p.thresholdDb = -25.0;
+        p.ratio = 4.0;
+        p.autoRelease = true;
+        auto e = makeEngine (fs, p, 64);
+        std::vector<double> first;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            e->prepare (fs, 64);
+            const auto out = playWithChanges (*e, p, 48000 + 704, [&] (size_t n) { return x.l[n] * (n / 6000 % 2 ? 1.0 : 0.3); },
+                                              [] (CompressorParams&, size_t) {});
+            if (pass == 0) first = out;
+            else CHECK (out == first, "second render differs (model %d)", (int) model);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 int main()
 {
     std::printf ("Lumen MC-64 DSP tests\n");

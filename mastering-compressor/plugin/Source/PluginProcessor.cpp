@@ -39,16 +39,26 @@ class ParameterSnapshotAction final : public juce::UndoableAction
 {
 public:
     ParameterSnapshotAction (LumenAudioProcessor& p, LumenAudioProcessor::ParamSnapshot b,
-                             LumenAudioProcessor::ParamSnapshot a)
-        : proc (p), before (std::move (b)), after (std::move (a)) {}
+                             LumenAudioProcessor::ParamSnapshot a, int slotB, int slotA)
+        : proc (p), before (std::move (b)), after (std::move (a)), slotBefore (slotB), slotAfter (slotA) {}
 
-    bool perform() override { proc.applyParameters (after); return true; } // already applied: no-op
-    bool undo() override    { proc.applyParameters (before); return true; }
+    // Each step also knows which A/B slot it belongs to. Without that, undoing a switch would put
+    // one slot's settings into the other and overwrite it.
+    bool perform() override { return apply (slotAfter, after); } // already applied: no-op
+    bool undo() override    { return apply (slotBefore, before); }
     int getSizeInUnits() override { return static_cast<int> (before.size() + after.size()); }
 
 private:
+    bool apply (int slot, const LumenAudioProcessor::ParamSnapshot& values)
+    {
+        proc.selectSlot (slot);
+        proc.applyParameters (values);
+        return true;
+    }
+
     LumenAudioProcessor& proc;
     LumenAudioProcessor::ParamSnapshot before, after;
+    int slotBefore, slotAfter;
 };
 } // namespace
 
@@ -85,7 +95,7 @@ void LumenAudioProcessor::parameterGestureChanged (int, bool gestureIsStarting)
     if (gestureIsStarting)
     {
         if (openGestures++ == 0 && batchDepth == 0)
-            undoBefore = captureParameters();
+            markUndoStart();
     }
     else if (openGestures > 0 && --openGestures == 0 && batchDepth == 0)
     {
@@ -96,7 +106,13 @@ void LumenAudioProcessor::parameterGestureChanged (int, bool gestureIsStarting)
 void LumenAudioProcessor::beginUndoBatch()
 {
     if (batchDepth++ == 0 && openGestures == 0)
-        undoBefore = captureParameters();
+        markUndoStart();
+}
+
+void LumenAudioProcessor::markUndoStart()
+{
+    undoBefore = captureParameters();
+    undoBeforeSlot = getActiveSlot();
 }
 
 void LumenAudioProcessor::endUndoBatch()
@@ -111,8 +127,10 @@ void LumenAudioProcessor::commitUndoStepIfChanged()
     if (after == undoBefore)
         return;
     undoManager.beginNewTransaction();
-    undoManager.perform (new ParameterSnapshotAction (*this, undoBefore, after));
+    const int slot = getActiveSlot();
+    undoManager.perform (new ParameterSnapshotAction (*this, undoBefore, after, undoBeforeSlot, slot));
     undoBefore = std::move (after);
+    undoBeforeSlot = slot;
 }
 
 bool LumenAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -301,18 +319,20 @@ int LumenAudioProcessor::getActiveSlot() const
     return activeSlot;
 }
 
+juce::ValueTree LumenAudioProcessor::selectSlot (int slot)
+{
+    const juce::ScopedLock sl (abLock);
+    if (slot == activeSlot)
+        return {};
+    abSlots[activeSlot] = apvts.copyState();
+    activeSlot = slot;
+    return abSlots[activeSlot].createCopy();
+}
+
 void LumenAudioProcessor::switchToSlot (int slot)
 {
-    slot = juce::jlimit (0, 1, slot);
-    juce::ValueTree target;
-    {
-        const juce::ScopedLock sl (abLock);
-        if (slot == activeSlot)
-            return;
-        abSlots[activeSlot] = apvts.copyState();
-        activeSlot = slot;
-        target = abSlots[activeSlot].createCopy();
-    }
+    beginUndoBatch(); // notes the slot being left
+    const auto target = selectSlot (juce::jlimit (0, 1, slot));
     // apply outside the lock (parameter notifications), as one undoable step;
     // the comparison switches (bypass / match) keep their current state
     ParamSnapshot snap;
@@ -322,7 +342,6 @@ void LumenAudioProcessor::switchToSlot (int slot)
         if (id.isNotEmpty() && ! isComparisonSwitch (id))
             snap.emplace_back (id, static_cast<float> (child["value"]));
     }
-    beginUndoBatch();
     for (auto& [id, value] : snap)
         if (auto* p = apvts.getParameter (id))
         {
@@ -344,7 +363,8 @@ void LumenAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     juce::ValueTree ab ("AB");
-    ab.setProperty ("preset", presets.getCurrentIndex(), nullptr);
+    ab.setProperty ("preset", juce::jmax (0, presets.getCurrentIndex()), nullptr); // read by 1.0.0
+    ab.setProperty ("presetKey", presets.getCurrentKey(), nullptr);
     {
         // may run on a host thread while the editor switches A/B: read the slots under the lock,
         // and store the live state as the active slot without mutating abSlots here
@@ -394,7 +414,9 @@ void LumenAudioProcessor::setStateInformation (const void* data, int sizeInBytes
             activeSlot = 0;
         }
     }
-    if (ab.isValid() && ab.hasProperty ("preset"))
+    if (ab.isValid() && ab.hasProperty ("presetKey"))
+        presets.setCurrentKey (ab["presetKey"].toString());
+    else if (ab.isValid() && ab.hasProperty ("preset"))
         presets.setCurrentIndex (static_cast<int> (ab["preset"])); // name only; values came above
 
     // undo history belongs to the previous state; the manager is only touched on the message thread
@@ -402,7 +424,7 @@ void LumenAudioProcessor::setStateInformation (const void* data, int sizeInBytes
         if (auto* self = safe.get())
         {
             self->undoManager.clearUndoHistory();
-            self->undoBefore = self->captureParameters();
+            self->markUndoStart();
         }
     });
 }

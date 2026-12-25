@@ -131,7 +131,8 @@ MainPanel::MainPanel (LumenAudioProcessor& p)
 
     prevPreset.onClick = [this] {
         const int n = presetBox.getNumItems();
-        if (n > 0) loadPreset ((proc.presets.getCurrentIndex() - 1 + n) % n);
+        const int idx = proc.presets.getCurrentIndex(); // -1: not in the list
+        if (n > 0) loadPreset (idx > 0 ? idx - 1 : n - 1);
     };
     nextPreset.onClick = [this] {
         const int n = presetBox.getNumItems();
@@ -139,11 +140,15 @@ MainPanel::MainPanel (LumenAudioProcessor& p)
     };
     savePreset.onClick = [this] { showSaveDialog(); };
     deletePreset.onClick = [this] {
-        const int idx = proc.presets.getCurrentIndex();
-        if (proc.presets.isFactory (idx))
+        if (! proc.presets.isCurrentUserPreset() || proc.presets.getCurrentIndex() < 0)
             return;
-        proc.presets.deletePreset (idx);
-        loadPresetList();
+        const auto key = proc.presets.getCurrentKey();
+        confirm ("Delete Preset", "Delete \"" + proc.presets.getCurrentName() + "\"? This cannot be undone.", "Delete",
+                 [this, key] {
+                     if (proc.presets.getCurrentKey() == key) // still the one that was asked about
+                         proc.presets.deletePreset (proc.presets.getCurrentIndex());
+                     loadPresetList();
+                 });
     };
     slotA.onClick = [this] { proc.switchToSlot (0); };
     slotB.onClick = [this] { proc.switchToSlot (1); };
@@ -225,26 +230,50 @@ void MainPanel::loadPreset (int index)
     the item in ComboBox::setText; it is invisible on screen. */
 void MainPanel::showCurrentPresetName()
 {
-    const int idx = proc.presets.getCurrentIndex();
-    const auto prefix = proc.presets.isFactory (idx) ? juce::String() : juce::String ("* ");
+    const auto prefix = proc.presets.isCurrentUserPreset() ? juce::String ("* ") : juce::String();
     presetBox.setSelectedId (0, juce::dontSendNotification);
     presetBox.setText (prefix + proc.presets.getCurrentName() + juce::String::charToString (0x2009),
                        juce::dontSendNotification);
-    shownPresetIndex = idx;
+    shownPresetKey = proc.presets.getCurrentKey();
+}
+
+void MainPanel::confirm (const juce::String& title, const juce::String& message, const juce::String& action,
+                         std::function<void()> onYes)
+{
+    juce::Component::SafePointer<MainPanel> safe (this);
+    juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, title, message, action, "Cancel", this,
+                                        juce::ModalCallbackFunction::create ([safe, onYes] (int result) {
+                                            if (result == 1 && safe != nullptr)
+                                                onYes();
+                                        }));
+}
+
+void MainPanel::saveUserPreset (const juce::String& name)
+{
+    if (! proc.presets.savePreset (name))
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Save Preset",
+                                                "The preset could not be saved. Check the name and that this folder is writable:\n"
+                                                    + PresetManager::getUserPresetDirectory().getFullPathName(),
+                                                {}, this);
+    loadPresetList();
 }
 
 void MainPanel::showSaveDialog()
 {
     auto* w = new juce::AlertWindow ("Save Preset", "Name for the user preset:", juce::MessageBoxIconType::NoIcon);
-    w->addTextEditor ("name", proc.presets.isFactory (proc.presets.getCurrentIndex()) ? "My Preset" : proc.presets.getCurrentName());
+    w->addTextEditor ("name", proc.presets.isCurrentUserPreset() ? proc.presets.getCurrentName() : juce::String ("My Preset"));
     w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     juce::Component::SafePointer<MainPanel> safe (this);
     w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w] (int result) {
                             if (result == 1 && safe != nullptr)
                             {
-                                safe->proc.presets.savePreset (w->getTextEditorContents ("name"));
-                                safe->loadPresetList();
+                                const auto name = w->getTextEditorContents ("name");
+                                if (safe->proc.presets.userPresetExists (name))
+                                    safe->confirm ("Save Preset", "\"" + name.trim() + "\" already exists. Replace it?", "Replace",
+                                                   [p = safe.getComponent(), name] { p->saveUserPreset (name); });
+                                else
+                                    safe->saveUserPreset (name);
                             }
                         }),
                         true);
@@ -252,7 +281,7 @@ void MainPanel::showSaveDialog()
 
 void MainPanel::updateModeButtons()
 {
-    if (proc.presets.getCurrentIndex() != shownPresetIndex) // e.g. a session was restored
+    if (proc.presets.getCurrentKey() != shownPresetKey) // e.g. a session was restored
         showCurrentPresetName();
     const int mode = juce::roundToInt (state.getRawParameterValue (ids::mode)->load());
     for (int i = 0; i < 4; ++i)

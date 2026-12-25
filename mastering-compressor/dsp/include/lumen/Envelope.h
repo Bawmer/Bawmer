@@ -60,7 +60,12 @@ public:
 
     static constexpr int kTruePeakDelay = TruePeakInterpolator::kDelay;
 
-    void setMode (DetectionMode m) noexcept { mode = m; }
+    void setMode (DetectionMode m) noexcept
+    {
+        if (m == DetectionMode::truePeak && mode != m)
+            truePeak.reset(); // its history stopped when the mode was left
+        mode = m;
+    }
 
     inline double process (double x) noexcept
     {
@@ -232,7 +237,18 @@ public:
 
     void reset() noexcept
     {
-        fast = slow = 0.0;
+        seed (0.0);
+        if (releaseScale != 1.0)
+        {
+            releaseScale = 1.0;
+            updateCoefficients();
+        }
+    }
+
+    /** Continue from a given reduction (dB), e.g. when this path takes over from the other one. */
+    void seed (double reductionDb) noexcept
+    {
+        fast = slow = reductionDb;
         holdCount = 0;
     }
 
@@ -351,7 +367,22 @@ public:
         configure (settings, loopK);
     }
 
-    void reset() noexcept { state = State {}; }
+    void reset() noexcept
+    {
+        state = State {};
+        if (releaseScale != 1.0)
+        {
+            releaseScale = 1.0;
+            configure (settings, loopK);
+        }
+    }
+
+    /** Continue from a given reduction (dB), e.g. when this path takes over from the other one. */
+    void seed (double reductionDb) noexcept
+    {
+        state = State {};
+        state.fast = state.slow = state.rc = state.combined = reductionDb;
+    }
 
     /** loopGain = R - 1 when the envelope sits inside a feedback loop, else 0. */
     void configure (const BallisticsSettings& s, double loopGain) noexcept

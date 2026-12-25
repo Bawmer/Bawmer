@@ -227,18 +227,32 @@ CPU (one core of the build container, stereo at 48 kHz, 2 ms lookahead): Ultra/D
 1.1–1.3 %, Analog/Hybrid at 4x about 4 %, Hybrid at 16x about 9 %. The feedback topology adds
 about 3 % for the per-sample loop solve.
 
+## Changes in 1.0.1
+
+Found in an audit, each reproduced first and covered by a test. Audio is unchanged as long as no
+switch is touched (48 mode / channel / model combinations compared at 24 bits).
+
+* Switching the colour stage or an analog mode back on played a fragment of old audio, and a mode
+  returned with the gain reduction it had when it was left.
+* Mode, channel mode, topology, detection, model, colour and oversampling switches, and *Match Level*
+  during bypass, clicked. They now crossfade.
+* With exact lookahead, moving the attack time could let a peak overshoot.
+* Vari-Mu and FET renders depended on what had been played before.
+* Typed values follow the unit shown: "2 s" and "16 kHz" were read as 2 ms and 16 Hz.
+* The current preset is remembered by name. It was a list position, so after presets were added or
+  removed a session could show, and delete, the wrong one. Deleting and replacing now ask first.
+* Undoing an A/B switch overwrote one slot with the other.
+* The transfer-curve display shows the operating point in Analog + Feedback.
+
 ## Not yet done
 
-* **AU and Windows builds** are set up (CMake + CI matrix) but have only been compiled on
-  Linux so far. The first CI run will confirm them.
-* **pluginval / auval** run in CI: pluginval v1.0.4 at strictness 10 on the VST3 (Windows, Linux,
-  macOS), plus `auval -strict` on the AU (macOS). The macOS job needs macOS runners to be
-  available on the GitHub account.
+* **Real hosts**: CI builds and validates on Windows, Linux and macOS (pluginval v1.0.4 at strictness
+  10, `auval -strict` on the AU), but nobody has recorded a check in an actual DAW yet.
 * **Sample-accurate automation**: parameters are read per block and ramped per sample. That is
   click-free, but it isn't sample-accurate when a host splits automation within a block.
 * **Latency-changing parameters** (lookahead, oversampling factor, switching colour on or off)
-  are not intended for automation. They make the host re-compensate. Lookahead changes crossfade,
-  but switching the colour stage on or off still jumps the wet path's latency.
+  are not intended for automation. They make the host re-compensate. The plugin's own output
+  crossfades over the change; what the host does with the new latency is up to the host.
 * **Linked feedback**: each channel's feedback loop is solved with its own gain, and the
   stereo link is applied afterwards. A coupled 2-channel solve isn't implemented.
 * **Engine roadmap**: a C² knee, anti-modulation smoother selection and link-law bounds are

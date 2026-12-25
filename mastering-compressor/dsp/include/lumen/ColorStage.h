@@ -59,12 +59,17 @@ public:
         driveSmoother.setCurrentAndTarget (dbToGain (settings.driveDb));
         charSmoother.setCurrentAndTarget (settings.character);
         amountSmoother.setCurrentAndTarget (settings.amount);
+        for (auto* s : { &transformerS, &amplifierS, &variMuS, &fetS })
+            s->reset (fs, 20.0);
         configureOversampling (osLog2, osQuality, true);
     }
 
     void reset() noexcept
     {
         os.reset();
+        grState = 0.0;
+        for (auto* s : { &transformerS, &amplifierS, &variMuS, &fetS })
+            s->setCurrentAndTarget (s->getTarget());
         for (int ch = 0; ch < MaxChannels; ++ch)
         {
             lfSplit[ch].reset();
@@ -97,6 +102,11 @@ public:
         driveSmoother.setTarget (dbToGain (s.driveDb));
         charSmoother.setTarget (s.character);
         amountSmoother.setTarget (s.amount);
+        // switches are crossfaded, so toggling a part or a model during playback does not click
+        transformerS.setTarget (s.transformer ? 1.0 : 0.0);
+        amplifierS.setTarget (s.amplifier ? 1.0 : 0.0);
+        variMuS.setTarget (s.model == AnalogModel::variMu ? 1.0 : 0.0);
+        fetS.setTarget (s.model == AnalogModel::fet ? 1.0 : 0.0);
     }
 
     /** In-place; channels already at the base rate. Parameter smoothing is updated per base sample
@@ -111,19 +121,23 @@ public:
     void process (double* const* channels, int numChannels, int numSamples, const double* grDb = nullptr) noexcept
     {
         numChannels = std::min (numChannels, MaxChannels);
-        const bool useTransformer = settings.transformer;
-        const bool useAmp = settings.amplifier;
-
         for (int start = 0; start < numSamples; start += kSubBlock)
         {
             const int n = std::min (kSubBlock, numSamples - start);
             // parameters are smoothed at sub-block granularity (16 samples): click-free and cheap
-            double drive = 1.0, character = 0.0, amount = 0.0;
+            double drive = 1.0, character = 0.0, amount = 0.0, transformer = 0.0, amplifier = 0.0, variMu = 0.0, fet = 0.0;
+            if (transformerS.getCurrent() == 0.0 && transformerS.isSmoothing())
+                for (int ch = 0; ch < numChannels; ++ch)
+                    lfSplit[ch].reset(); // idle while the transformer was off
             for (int i = 0; i < n; ++i)
             {
                 drive = driveSmoother.next();
                 character = charSmoother.next();
                 amount = amountSmoother.next();
+                transformer = transformerS.next();
+                amplifier = amplifierS.next();
+                variMu = variMuS.next();
+                fet = fetS.next();
             }
             double grAvg = 0.0;
             if (grDb != nullptr)
@@ -133,15 +147,9 @@ public:
                 grAvg /= n;
             }
             grState += 0.5 * (std::min (grAvg, 20.0) - grState);
-            double modelDrive = drive;
-            double bias = 0.02 + 0.2 * character;
-            switch (settings.model)
-            {
-                case AnalogModel::variMu: bias += 0.25 * grState / 20.0; break;
-                case AnalogModel::fet:    modelDrive *= dbToGain (0.5 * grState); bias *= 0.5; break;
-                case AnalogModel::vca:
-                case AnalogModel::opto:   break;
-            }
+            // VCA and Opto have no reduction-dependent distortion (both weights 0)
+            const double modelDrive = drive * dbToGain (0.5 * grState * fet);
+            const double bias = (0.02 + 0.2 * character) * (1.0 - 0.5 * fet) + 0.25 * grState / 20.0 * variMu;
             const double invDrive = 1.0 / modelDrive;
             const double k = 1.0;
 
@@ -151,15 +159,15 @@ public:
 
             os.process (sub, numChannels, n, [&] (int ch, double x) noexcept {
                 double y = x * modelDrive;
-                if (useTransformer)
+                if (transformer > 0.0)
                 {
                     // low band driven ~6 dB harder than the rest; only the distortion is added back
                     const double lf = lfSplit[ch].lowpass (y);
                     const double lfDriven = 2.0 * lf;
-                    y += 0.5 * (Shapers::core (lfDriven) - lfDriven);
+                    y += transformer * 0.5 * (Shapers::core (lfDriven) - lfDriven);
                 }
-                if (useAmp)
-                    y = Shapers::amp (y, k, bias);
+                if (amplifier > 0.0)
+                    y += amplifier * (Shapers::amp (y, k, bias) - y);
                 y *= invDrive;
                 return x + amount * (y - x);
             });
@@ -178,6 +186,7 @@ private:
     OnePole lfSplit[MaxChannels];
     OnePole dcBlock[MaxChannels];
     LinearSmoother driveSmoother, charSmoother, amountSmoother;
+    LinearSmoother transformerS, amplifierS, variMuS, fetS; // 0..1 weights of the switchable parts
     double grState = 0.0;
     int osLog2 = 0;
     OversamplingQuality osQuality = OversamplingQuality::linearPhaseHQ;

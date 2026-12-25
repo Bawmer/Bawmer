@@ -1,6 +1,6 @@
 ; Windows setup for Lumen MC-64.
 ; Build: ISCC /DArtefacts=<build>\LumenMC64_artefacts\Release LumenMC64.iss
-#define Version "1.0.0"
+#define Version "1.0.1"
 
 [Setup]
 AppId={{B8B0B4F1-6E0C-4B56-9E0B-0F4C64A1D2E7}

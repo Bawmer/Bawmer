@@ -29,11 +29,24 @@ juce::String fmtHz (float v, int)
     return v >= 1000.0f ? juce::String (v / 1000.0f, 1) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz";
 }
 
+// Reading text back: the plugin shows "1.50 s" and "16.0 kHz", so typed text must accept the same.
+double number (const juce::String& t) { return t.replaceCharacter (',', '.').trim().getDoubleValue(); }
+float parseTime (const juce::String& t)
+{
+    const bool seconds = t.containsIgnoreCase ("s") && ! t.containsIgnoreCase ("ms");
+    return static_cast<float> (number (t) * (seconds ? 1000.0 : 1.0));
+}
+float parseHz (const juce::String& t) { return static_cast<float> (number (t) * (t.containsIgnoreCase ("k") ? 1000.0 : 1.0)); }
+float parsePlain (const juce::String& t) { return static_cast<float> (number (t)); }
+
 std::unique_ptr<APF> floatParam (const char* id, const char* name, juce::NormalisableRange<float> range, float def,
                                  juce::String (*fmt) (float, int), const char* label)
 {
     return std::make_unique<APF> (juce::ParameterID { id, 1 }, name, range, def,
-                                  juce::AudioParameterFloatAttributes().withLabel (label).withStringFromValueFunction (fmt));
+                                  juce::AudioParameterFloatAttributes()
+                                      .withLabel (label)
+                                      .withStringFromValueFunction (fmt)
+                                      .withValueFromStringFunction (fmt == fmtMs ? parseTime : fmt == fmtHz ? parseHz : parsePlain));
 }
 } // namespace
 

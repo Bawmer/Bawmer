@@ -27,16 +27,21 @@
 
 namespace lumen
 {
-/** Moving average with fixed capacity, O(1) per sample, compensated running sum. */
+/** Moving average with fixed capacity, O(1) per sample, compensated running sum. The ring always
+    holds MaxLength samples of history, so the length can glide while running (glideTo). */
 template <int MaxLength>
 class MovingAverage
 {
 public:
     void setLength (int n) noexcept
     {
-        length = clampValue (n, 1, MaxLength);
+        length = targetLength = clampValue (n, 1, MaxLength);
         reset();
     }
+
+    /** Moves the length by one sample per processed sample, keeping the history: every output on
+        the way is still a true average of the last few inputs, so there is no step and no gap. */
+    void glideTo (int n) noexcept { targetLength = clampValue (n, 1, MaxLength); }
 
     void reset() noexcept
     {
@@ -49,30 +54,48 @@ public:
     /** First call fills the history with x, so a held signal passes through unchanged. */
     inline double process (double x) noexcept
     {
-        if (length == 1)
-            return x;
         if (! primed)
         {
-            for (int i = 0; i < length; ++i)
-                buffer[static_cast<size_t> (i)] = x;
+            std::fill (std::begin (buffer), std::end (buffer), x);
             sum = x * length;
             comp = 0.0;
             primed = true;
         }
-        const double old = buffer[static_cast<size_t> (pos)];
+        const double old = history (length - 1);
         buffer[static_cast<size_t> (pos)] = x;
-        pos = (pos + 1 == length) ? 0 : pos + 1;
-        // Kahan-compensated sum += (x - old)
-        const double y = (x - old) - comp;
-        const double t = sum + y;
-        comp = (t - sum) - y;
-        sum = t;
-        return sum / length;
+        pos = (pos + 1 == MaxLength) ? 0 : pos + 1;
+        add (x - old);
+        if (length != targetLength)
+        {
+            if (length < targetLength)
+                add (history (length++));
+            else
+                add (-history (--length));
+        }
+        return length == 1 ? x : sum / length;
     }
 
 private:
+    /** Sample written `age` samples before the newest one. */
+    inline double history (int age) const noexcept
+    {
+        int p = pos - 1 - age;
+        if (p < 0)
+            p += MaxLength;
+        return buffer[static_cast<size_t> (p)];
+    }
+
+    /** Kahan-compensated sum += v. */
+    inline void add (double v) noexcept
+    {
+        const double y = v - comp;
+        const double t = sum + y;
+        comp = (t - sum) - y;
+        sum = t;
+    }
+
     double buffer[MaxLength] {};
-    int length = 1, pos = 0;
+    int length = 1, targetLength = 1, pos = 0;
     double sum = 0.0, comp = 0.0;
     bool primed = false;
 };
@@ -95,6 +118,17 @@ public:
         boxA.setLength (a);
         boxB.setLength (b);
         kernel = W;
+    }
+
+    /** New kernel length at an unchanged lookahead (the attack time moved). Keeps the running
+        maximum and glides both boxes. Each length moves monotonically between two settings that
+        satisfy a + b - 1 <= lookahead + 1, so zero overshoot holds during the glide too. */
+    void setKernelLength (int kernelLength) noexcept
+    {
+        kernel = clampValue (kernelLength, 1, lookahead + 1);
+        const int a = (kernel + 1) / 2;
+        boxA.glideTo (a);
+        boxB.glideTo (kernel - a + 1);
     }
 
     void reset() noexcept

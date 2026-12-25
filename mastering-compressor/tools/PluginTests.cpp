@@ -151,6 +151,94 @@ void testHistoryIndexWraps()
     while (reader != h.writeIndex.load()) { ++reader; ++count; }
     EXPECT (count == 64u, "reader saw %u new values across the wrap", count);
 }
+
+void testTypedValuesUseTheUnitShown()
+{
+    // Typing into a knob's box (or a host's value field) must read the unit the plugin itself shows:
+    // "2 s" used to be read as 2 ms and "16.0 kHz" as 16 Hz.
+    auto pOwner = std::make_unique<lumen::LumenAudioProcessor>();
+    auto& p = *pOwner;
+    struct Case { const char* id; const char* text; float expected; };
+    for (const auto& c : { Case { lumen::ids::release, "2 s", 2000.0f }, Case { lumen::ids::release, "1.50 s", 1500.0f },
+                           Case { lumen::ids::release, "250 ms", 250.0f }, Case { lumen::ids::release, "300", 300.0f },
+                           Case { lumen::ids::release, "0,5 s", 500.0f },
+                           Case { lumen::ids::scLpf, "8.5 kHz", 8500.0f }, Case { lumen::ids::scLpf, "12k", 12000.0f },
+                           Case { lumen::ids::scHpf, "90 Hz", 90.0f }, Case { lumen::ids::threshold, "-18,5 dB", -18.5f },
+                           Case { lumen::ids::ratio, "4.00:1", 4.0f }, Case { lumen::ids::mix, "35 %", 35.0f } })
+    {
+        auto* rp = p.apvts.getParameter (c.id);
+        const float got = rp->convertFrom0to1 (rp->getValueForText (c.text));
+        EXPECT (std::abs (got - c.expected) <= 0.002f * std::abs (c.expected), "%s \"%s\" read as %.3f", c.id, c.text, got);
+    }
+    // every displayed value must read back as itself (to the displayed precision)
+    for (auto* param : p.getParameters())
+        if (auto* f = dynamic_cast<juce::RangedAudioParameter*> (param); f != nullptr && ! f->isDiscrete() && ! f->isBoolean())
+            for (float n = 0.0f; n <= 1.0f; n += 0.05f)
+            {
+                const auto text = f->getText (n, 0);
+                const auto again = f->getText (f->getValueForText (text), 0);
+                EXPECT (text == again, "%s shows \"%s\" but reads back as \"%s\"", f->getParameterID().toRawUTF8(),
+                        text.toRawUTF8(), again.toRawUTF8());
+            }
+}
+
+void testUndoOfABSwitchKeepsBothSlots()
+{
+    auto pOwner = std::make_unique<lumen::LumenAudioProcessor>();
+    auto& p = *pOwner;
+    guiEdit (p, lumen::ids::makeup, { 3.0f });
+    p.switchToSlot (1);
+    guiEdit (p, lumen::ids::makeup, { -5.0f });
+    p.switchToSlot (0);
+    p.undoManager.undo(); // back to B with -5
+    EXPECT (p.getActiveSlot() == 1, "undo of the switch left slot %d selected", p.getActiveSlot());
+    EXPECT (std::abs (value (p, lumen::ids::makeup) + 5.0f) < 1e-3f, "B makeup %.2f", value (p, lumen::ids::makeup));
+    p.switchToSlot (0);
+    EXPECT (std::abs (value (p, lumen::ids::makeup) - 3.0f) < 1e-3f, "slot A was overwritten: makeup %.2f", value (p, lumen::ids::makeup));
+    p.switchToSlot (1);
+    EXPECT (std::abs (value (p, lumen::ids::makeup) + 5.0f) < 1e-3f, "slot B was overwritten: makeup %.2f", value (p, lumen::ids::makeup));
+    p.undoManager.undo();
+    p.undoManager.redo();
+    EXPECT (p.getActiveSlot() == 1, "redo of the switch left slot %d selected", p.getActiveSlot());
+}
+
+void testPresetIdentityFollowsTheFile()
+{
+    const auto dir = lumen::PresetManager::getUserPresetDirectory();
+    const auto tag = "zz-lumen-test-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt64());
+    const auto early = tag + "-a", late = tag + "-b";
+    juce::MemoryBlock blob;
+    {
+        auto pOwner = std::make_unique<lumen::LumenAudioProcessor>();
+        auto& p = *pOwner;
+        EXPECT (p.presets.savePreset (late), "save failed");
+        p.getStateInformation (blob);
+
+        // a preset that sorts before the current one appears (saved in another instance)
+        auto other = std::make_unique<lumen::LumenAudioProcessor>();
+        EXPECT (other->presets.savePreset (early), "save failed");
+        p.presets.refreshUserPresets();
+        EXPECT (p.presets.getCurrentName() == late, "current preset turned into '%s'", p.presets.getCurrentName().toRawUTF8());
+    }
+    {
+        auto qOwner = std::make_unique<lumen::LumenAudioProcessor>();
+        auto& q = *qOwner;
+        q.setStateInformation (blob.getData(), (int) blob.getSize());
+        EXPECT (q.presets.getCurrentName() == late, "session restored preset name '%s'", q.presets.getCurrentName().toRawUTF8());
+        EXPECT (q.presets.deletePreset (q.presets.getCurrentIndex()), "delete failed");
+        EXPECT (dir.getChildFile (early + ".lmcpreset").existsAsFile(), "deleting '-b' removed '-a'");
+        EXPECT (! dir.getChildFile (late + ".lmcpreset").existsAsFile(), "the selected preset was not deleted");
+    }
+    {
+        // the preset is gone: the session must not claim another preset's name
+        auto qOwner = std::make_unique<lumen::LumenAudioProcessor>();
+        qOwner->setStateInformation (blob.getData(), (int) blob.getSize());
+        const auto name = qOwner->presets.getCurrentName();
+        EXPECT (name == late || name.isEmpty(), "missing preset shown as '%s'", name.toRawUTF8());
+    }
+    dir.getChildFile (early + ".lmcpreset").deleteFile();
+    dir.getChildFile (late + ".lmcpreset").deleteFile();
+}
 } // namespace
 
 int main()
@@ -163,6 +251,9 @@ int main()
     testStateRoundTrip();
     testStateSaveIsSafeAgainstABSwitching();
     testHistoryIndexWraps();
+    testTypedValuesUseTheUnitShown();
+    testUndoOfABSwitchKeepsBothSlots();
+    testPresetIdentityFollowsTheFile();
     std::printf ("%s: %d failure(s)\n", failures == 0 ? "PASSED" : "FAILED", failures);
     return failures == 0 ? 0 : 1;
 }

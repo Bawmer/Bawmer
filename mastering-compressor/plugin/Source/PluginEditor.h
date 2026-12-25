@@ -56,6 +56,8 @@ private:
     void loadPreset (int index);
     void showCurrentPresetName();
     void showSaveDialog();
+    void saveUserPreset (const juce::String& name);
+    void confirm (const juce::String& title, const juce::String& message, const juce::String& action, std::function<void()> onYes);
     void updateModeButtons();
     void updateEnablement();
 
@@ -82,7 +84,7 @@ private:
     TransferCurveView curve;
     GainHistoryView history;
     uint32_t historyReadIndex = 0;
-    int shownPresetIndex = -1;
+    juce::String shownPresetKey;
 
     // main controls
     Knob threshold, ratio, attack, release, hold, knee, lookahead, makeup, mix, link;

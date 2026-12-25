@@ -101,6 +101,8 @@ public:
         maxBlockSize = std::max (1, newMaxBlockSize);
         for (auto& b : wet)
             b.assign (static_cast<size_t> (maxBlockSize), 0.0);
+        for (auto& b : cover)
+            b.assign (static_cast<size_t> (maxBlockSize), 0.0);
         for (auto& b : dry)
             b.assign (static_cast<size_t> (maxBlockSize), 0.0);
         grBuffer.assign (static_cast<size_t> (maxBlockSize), 0.0);
@@ -125,6 +127,9 @@ public:
         linkS.reset (sampleRate, 30.0);
         blendS.reset (sampleRate, 50.0);
         bypassS.reset (sampleRate, 20.0);
+        matchS.reset (sampleRate, 20.0);
+        switchFade = std::max (1, static_cast<int> (std::lround (0.02 * sampleRate)));
+        declickLength = std::max (1, static_cast<int> (std::lround (0.005 * sampleRate)));
 
         autoGainCoeff = timeConstantToCoeff (2500.0, sampleRate);
         loudnessCoeff = timeConstantToCoeff (3000.0, sampleRate);
@@ -162,6 +167,13 @@ public:
         avgReduction = 0.0;
         autoGainS.value = autoGainS.target = 0.0;
         msIn = msOut = 0.0;
+        adaptCountdown = 0;
+        switchPending = coverPending = running = false;
+        switchPos = switchFade;
+        coverPos = coverLatency + switchFade;
+        declickPos = declickLength;
+        for (int ch = 0; ch < kMaxChannels; ++ch)
+            lastReduction[ch] = switchOffset[ch] = lastWet[ch] = prevWet[ch] = declick[ch] = 0.0;
         applyDelays (true);
     }
 
@@ -185,6 +197,9 @@ public:
                             || p.topology != params.topology || p.externalSidechain != params.externalSidechain;
         const bool scFilters = firstParams || p.scHpfHz != params.scHpfHz || p.scLpfHz != params.scLpfHz
                                || p.scHpfOn != params.scHpfOn || p.scLpfOn != params.scLpfOn;
+
+        const CompressorParams old = params;
+        const bool oldD = usesDigitalPath(), oldA = usesAnalogPath(), oldFb = feedback(), oldColour = colourActive();
 
         params = p;
         params.thresholdDb = clampValue (p.thresholdDb, -60.0, 0.0);
@@ -215,6 +230,7 @@ public:
             linkS.setCurrentAndTarget (effectiveLink());
             blendS.setCurrentAndTarget (params.hybridBlend);
             bypassS.setCurrentAndTarget (params.bypass ? 1.0 : 0.0);
+            matchS.setCurrentAndTarget (params.loudnessMatchedBypass ? 1.0 : 0.0);
         }
         else
         {
@@ -226,6 +242,7 @@ public:
             linkS.setTarget (effectiveLink());
             blendS.setTarget (params.hybridBlend);
             bypassS.setTarget (params.bypass ? 1.0 : 0.0);
+            matchS.setTarget (params.loudnessMatchedBypass ? 1.0 : 0.0);
         }
 
         if (structural)
@@ -249,6 +266,8 @@ public:
         cs.model = params.analogModel;
         colour.setSettings (cs);
 
+        if (! firstParams)
+            handleSwitches (old, oldD, oldA, oldFb, oldColour);
         firstParams = false;
     }
 
@@ -344,6 +363,93 @@ private:
         return usesAnalogPath() && params.topology == Topology::feedBack && ! params.externalSidechain;
     }
 
+    /** Takes care of everything a *switch* (as opposed to a ramped parameter) would break.
+          - A path or stage that was switched off kept whatever it held at that moment. Switched on
+            again it would continue from there: old reduction on quiet material, or old audio out of
+            the oversampler. It now takes over the running path's state, or starts clean.
+          - The gain trajectory may jump: the difference is faded out over 20 ms.
+          - The colour stage's latency may change or its filters restart: covered in processChunk. */
+    void handleSwitches (const CompressorParams& old, bool oldD, bool oldA, bool oldFb, bool oldColour) noexcept
+    {
+        const bool nowD = usesDigitalPath(), nowA = usesAnalogPath(), nowFb = feedback(), nowColour = colourActive();
+        for (int ch = 0; ch < kMaxChannels; ++ch)
+        {
+            if (nowA && ! oldA)
+            {
+                hpfA[ch] = hpfD[ch];
+                lpfA[ch] = lpfD[ch];
+                tilt[ch].reset();
+                detAnalog[ch] = detDigital[ch];
+                laShapeA[ch] = laShapeD[ch]; // keeps peaks already seen by the lookahead
+                envAnalog[ch].seed (lastReduction[ch]);
+            }
+            if (nowD && ! oldD)
+            {
+                // in feedback the analog detector listened to the output, not to the input
+                if (oldFb)
+                {
+                    hpfD[ch].reset();
+                    lpfD[ch].reset();
+                    detDigital[ch].reset();
+                    laShapeD[ch].reset();
+                }
+                else
+                {
+                    hpfD[ch] = hpfA[ch];
+                    lpfD[ch] = lpfA[ch];
+                    detDigital[ch] = detAnalog[ch];
+                    laShapeD[ch] = laShapeA[ch];
+                }
+                envDigital[ch].seed (lastReduction[ch]);
+            }
+            if (oldA && nowA && oldFb && ! nowFb)
+            {
+                if (oldD && nowD)
+                    laShapeA[ch] = laShapeD[ch];
+                else
+                    laShapeA[ch].reset(); // idle while the loop was closed
+            }
+            if (params.mode == EngineMode::ultraTransparent && old.mode != EngineMode::ultraTransparent)
+                antiMod[ch] = lastReduction[ch];
+            if (params.scHpfOn && ! old.scHpfOn)
+            {
+                hpfD[ch].reset();
+                hpfA[ch].reset();
+            }
+            if (params.scLpfOn && ! old.scLpfOn)
+            {
+                lpfD[ch].reset();
+                lpfA[ch].reset();
+            }
+            if (params.autoRelease && ! old.autoRelease)
+                crest[ch].reset();
+        }
+        if (! running)
+        {
+            if (nowColour && ! oldColour)
+                colour.reset();
+            return; // nothing has been heard yet, so there is nothing to join up
+        }
+
+        if (params.mode != old.mode || params.topology != old.topology || params.detection != old.detection
+            || params.channelMode != old.channelMode || params.analogModel != old.analogModel
+            || params.lookaheadMode != old.lookaheadMode || params.externalSidechain != old.externalSidechain)
+            switchPending = true;
+
+        const bool colourRestarts = nowColour
+                                    && (! oldColour || params.oversamplingLog2 != old.oversamplingLog2
+                                        || params.oversamplingQuality != old.oversamplingQuality);
+        if (nowColour && ! oldColour)
+            colour.reset();
+        if (colourRestarts || nowColour != oldColour)
+        {
+            coverPending = true;
+            coverPos = 0;
+            coverLatency = nowColour ? 2 * colour.getLatencySamples() : 0;
+        }
+        // (transformer / amplifier / model changes inside a running colour stage are ramped there)
+    }
+
     /** immediate = true on prepare/reset; otherwise delay changes crossfade over 20 ms. */
     void applyDelays (bool immediate = false) noexcept
     {
@@ -373,6 +479,18 @@ private:
                                        1, lookaheadSamples + 1);
         if (! force && kernel == shaperKernel && exact == shaperExact && lookaheadSamples == shaperLookahead)
             return;
+        if (! force && exact == shaperExact && lookaheadSamples == shaperLookahead)
+        {
+            // only the attack time moved: keep the running maximum, or a peak that is still inside
+            // the audio delay would be forgotten and overshoot
+            shaperKernel = kernel;
+            for (int ch = 0; ch < kMaxChannels; ++ch)
+            {
+                laShapeD[ch].setKernelLength (kernel);
+                laShapeA[ch].setKernelLength (kernel);
+            }
+            return;
+        }
         shaperKernel = kernel;
         shaperExact = exact;
         shaperLookahead = lookaheadSamples;
@@ -443,6 +561,7 @@ private:
         }
         const bool adaptRelease = params.autoRelease;
 
+        const bool covering = coverPos < coverLatency + switchFade;
         double* wetL = wet[0].data();
         double* wetR = wet[1].data();
         double* dryL = dry[0].data();
@@ -494,8 +613,17 @@ private:
             }
 
             double r[2] = { 0.0, 0.0 };
-            double delayed[2] = { 0.0, 0.0 };
             const int procCh = stereo ? 2 : 1;
+            // The delay holds L/R and M/S is taken after it, so changing the channel mode never
+            // reinterprets audio that is already inside.
+            double delayed[2] = { laDelay[0].process (x[0]), stereo ? laDelay[1].process (x[1]) : 0.0 };
+            if (ms)
+            {
+                const double l = delayed[0], rr = delayed[1];
+                delayed[0] = 0.5 * (l + rr);
+                delayed[1] = 0.5 * (l - rr);
+            }
+            double floorR[2] = { 0.0, 0.0 }; // exact-lookahead minimum
             if (adaptRelease && --adaptCountdown <= 0)
             {
                 adaptCountdown = kAdaptInterval;
@@ -509,7 +637,6 @@ private:
 
             for (int ch = 0; ch < procCh; ++ch)
             {
-                delayed[ch] = laDelay[ch].process (p[ch]);
                 if (adaptRelease)
                     crest[ch].process (s[ch]);
                 double rD = 0.0, rA = 0.0, floorD = 0.0;
@@ -550,7 +677,10 @@ private:
                     rA = envAnalog[ch].process (shaped);
                     if (exactLA)
                         rA = std::max (rA, shaped);
+                    floorR[ch] = mode == EngineMode::hybrid ? floorD + blend * (shaped - floorD) : shaped;
                 }
+                if (useD && (! useA || fb))
+                    floorR[ch] = floorD;
 
                 switch (mode)
                 {
@@ -573,10 +703,27 @@ private:
                 r[1] += link * (linked - r[1]);
             }
 
+            if (switchPending)
+            {
+                switchPending = false;
+                switchPos = 0;
+                for (int ch = 0; ch < procCh; ++ch)
+                    switchOffset[ch] = lastReduction[ch] - r[ch];
+            }
+            if (switchPos < switchFade)
+            {
+                const double w = 0.5 + 0.5 * std::cos (kPi * switchPos / switchFade); // 1 -> 0
+                ++switchPos;
+                for (int ch = 0; ch < procCh; ++ch)
+                    r[ch] = std::max (exactLA ? floorR[ch] : 0.0, r[ch] + w * switchOffset[ch]);
+            }
+
+            double g[2] = { 1.0, 1.0 };
             for (int ch = 0; ch < procCh; ++ch)
             {
-                const double g = r[ch] == 0.0 ? 1.0 : std::exp (-r[ch] * kLn10Over20);
-                p[ch] = delayed[ch] * g;
+                lastReduction[ch] = r[ch];
+                g[ch] = r[ch] == 0.0 ? 1.0 : std::exp (-r[ch] * kLn10Over20);
+                p[ch] = delayed[ch] * g[ch];
                 meters.gainReductionDb[ch] = std::max (meters.gainReductionDb[ch], r[ch]);
                 smoothedReduction[ch] = depthCoeff * smoothedReduction[ch] + (1.0 - depthCoeff) * r[ch];
                 avgReductionAccum += r[ch];
@@ -595,6 +742,25 @@ private:
                 wetL[i] = p[0];
                 wetR[i] = stereo ? p[1] : p[0];
             }
+
+            if (covering)
+            {
+                // the dry signal, already aligned with the new latency, under the same gain
+                double c[2] = { dryL[i], dryR[i] };
+                if (ms)
+                {
+                    const double m = 0.5 * (c[0] + c[1]) * g[0], sd = 0.5 * (c[0] - c[1]) * g[1];
+                    c[0] = m + sd;
+                    c[1] = m - sd;
+                }
+                else
+                {
+                    c[0] *= g[0];
+                    c[1] *= stereo ? g[1] : g[0];
+                }
+                cover[0][static_cast<size_t> (i)] = c[0];
+                cover[1][static_cast<size_t> (i)] = c[1];
+            }
         }
 
         if (colourActive())
@@ -602,6 +768,7 @@ private:
             double* chans[2] = { wetL, wetR };
             colour.process (chans, numChannels, n, grBuffer.data());
         }
+        joinColourSwitch (n, stereo, covering);
 
         // makeup, auto gain, mix, loudness-matched bypass
         const double autoGainDb = params.autoGain ? avgReduction : 0.0;
@@ -614,6 +781,7 @@ private:
             const double makeup = makeupDb == 0.0 ? 1.0 : dbToGain (makeupDb);
             const double mix = mixS.next();
             const double byp = bypassS.next();
+            const double matchAmount = matchS.next();
 
             double out[2], dr[2] = { dryL[i], dryR[i] };
             double w[2] = { wetL[i] * makeup, wetR[i] * makeup };
@@ -637,7 +805,7 @@ private:
 
             if (byp > 0.0)
             {
-                const double match = params.loudnessMatchedBypass ? loudnessMatchGain() : 1.0;
+                const double match = 1.0 + matchAmount * (loudnessMatchGain() - 1.0);
                 for (int ch = 0; ch < 2; ++ch)
                 {
                     const double bypassed = dr[ch] * match;
@@ -661,6 +829,48 @@ private:
             meters.outputPeak[1] = meters.outputPeak[0];
             meters.gainReductionDb[1] = meters.gainReductionDb[0];
         }
+    }
+
+    /** Colour stage switched on, off or to another oversampling setting. Its filters need a moment
+        to fill and its latency changes, so for that time the plain compressed signal is played and
+        then crossfaded to the new one. What is left at the join (the colour itself appearing or
+        disappearing) decays over 5 ms instead of stepping. */
+    void joinColourSwitch (int n, bool stereo, bool covering) noexcept
+    {
+        double* w[2] = { wet[0].data(), wet[1].data() };
+        if (covering)
+        {
+            for (int i = 0; i < n && coverPos < coverLatency + switchFade; ++i, ++coverPos)
+            {
+                const double t = clampValue (static_cast<double> (coverPos - coverLatency) / switchFade, 0.0, 1.0);
+                const double a = 0.5 - 0.5 * std::cos (kPi * t);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const double c = cover[ch][static_cast<size_t> (i)];
+                    w[ch][i] = c + a * (w[ch][i] - c);
+                }
+            }
+        }
+        if (coverPending)
+        {
+            coverPending = false;
+            declickPos = 0;
+            for (int ch = 0; ch < 2; ++ch)
+                declick[ch] = 2.0 * lastWet[ch] - prevWet[ch] - w[ch][0]; // against where it was heading
+        }
+        for (int i = 0; i < n && declickPos < declickLength; ++i, ++declickPos)
+        {
+            const double a = 0.5 + 0.5 * std::cos (kPi * declickPos / declickLength);
+            for (int ch = 0; ch < 2; ++ch)
+                w[ch][i] += a * declick[ch];
+        }
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const double* v = w[stereo ? ch : 0];
+            prevWet[ch] = n > 1 ? v[n - 2] : lastWet[ch];
+            lastWet[ch] = v[n - 1];
+        }
+        running = true;
     }
 
     /** Input guard. A NaN/Inf sample from upstream would otherwise enter every recursive state
@@ -708,7 +918,11 @@ private:
         if (lpOn) d = lpfA[ch].process (d);
         d = tilt[ch].process (d);
         const double level = detAnalog[ch].process (d);
-        return envAnalog[ch].process (-GainComputer::feedBack (level, thr, ratio, kneeDb));
+        const double r = envAnalog[ch].process (-GainComputer::feedBack (level, thr, ratio, kneeDb));
+        // the transfer-curve display plots input level against reduction; the loop sees the output
+        if (params.mode == EngineMode::analog)
+            meters.detectorLevelDb = std::max (meters.detectorLevelDb, level + r0 + w * r);
+        return r;
     }
 
 public:
@@ -736,7 +950,7 @@ private:
     bool firstParams = true;
     int lookaheadSamples = 0;
 
-    std::array<std::vector<double>, kMaxChannels> wet, dry;
+    std::array<std::vector<double>, kMaxChannels> wet, dry, cover;
     std::vector<double> grBuffer;
 
     LevelDetector detDigital[kMaxChannels], detAnalog[kMaxChannels];
@@ -753,7 +967,7 @@ private:
     KWeighting kIn[kMaxChannels], kOut[kMaxChannels];
     ColorStage<kMaxChannels> colour;
 
-    LinearSmoother thresholdS, ratioS, kneeS, makeupS, mixS, linkS, blendS, bypassS;
+    LinearSmoother thresholdS, ratioS, kneeS, makeupS, mixS, linkS, blendS, bypassS, matchS;
     struct OnePoleSmoother
     {
         double coeff = 0.0, value = 0.0, target = 0.0;
@@ -768,6 +982,12 @@ private:
     } autoGainS;
 
     double antiMod[kMaxChannels] {};
+
+    // joining up after a switch (see handleSwitches)
+    bool running = false, switchPending = false, coverPending = false;
+    int switchFade = 960, switchPos = 960, coverLatency = 0, coverPos = 960, declickLength = 240, declickPos = 240;
+    double lastReduction[kMaxChannels] {}, switchOffset[kMaxChannels] {};
+    double lastWet[kMaxChannels] {}, prevWet[kMaxChannels] {}, declick[kMaxChannels] {};
     CrestEstimator crest[kMaxChannels];
     double smoothedReduction[kMaxChannels] {};
     double depthCoeff = 0.0;

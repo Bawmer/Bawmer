@@ -46,6 +46,7 @@ PresetManager::PresetManager (juce::AudioProcessorValueTreeState& s) : state (s)
                           { knee, 8 }, { blend, 50 }, { drive, 5 }, { colorMix, 50 }, { releaseMode, 2 } } },
     };
     refreshUserPresets();
+    setCurrentIndex (0);
 }
 
 juce::File PresetManager::getUserPresetDirectory()
@@ -56,14 +57,17 @@ juce::File PresetManager::getUserPresetDirectory()
 
 void PresetManager::refreshUserPresets()
 {
-    userFiles = getUserPresetDirectory().findChildFiles (juce::File::findFiles, false, "*.lmcpreset");
-    userFiles.sort();
+    auto files = getUserPresetDirectory().findChildFiles (juce::File::findFiles, false, "*.lmcpreset");
+    files.sort();
+    const juce::ScopedLock sl (lock);
+    userFiles.swapWith (files);
 }
 
 int PresetManager::getNumFactoryPresets() const noexcept { return static_cast<int> (factory.size()); }
 
 juce::StringArray PresetManager::getPresetNames() const
 {
+    const juce::ScopedLock sl (lock);
     juce::StringArray names;
     for (auto& f : factory)
         names.add (f.name);
@@ -74,15 +78,52 @@ juce::StringArray PresetManager::getPresetNames() const
 
 juce::String PresetManager::getCurrentName() const
 {
-    auto names = getPresetNames();
-    const int idx = currentIndex.load();
-    return juce::isPositiveAndBelow (idx, names.size()) ? names[idx] : juce::String();
+    return getCurrentKey().fromFirstOccurrenceOf (":", false, false);
 }
 
-void PresetManager::setCurrentIndex (int index) noexcept
+juce::String PresetManager::keyFor (int index) const
 {
-    const int n = getNumFactoryPresets() + userFiles.size();
-    currentIndex = juce::isPositiveAndBelow (index, n) ? index : 0;
+    if (isFactory (index))
+        return "factory:" + factory[static_cast<size_t> (index)].name;
+    const int u = index - getNumFactoryPresets();
+    return juce::isPositiveAndBelow (u, userFiles.size()) ? "user:" + userFiles[u].getFileNameWithoutExtension()
+                                                          : juce::String();
+}
+
+int PresetManager::getCurrentIndex() const
+{
+    const juce::ScopedLock sl (lock);
+    if (currentKey.isNotEmpty())
+        for (int i = 0; i < getNumFactoryPresets() + userFiles.size(); ++i)
+            if (keyFor (i) == currentKey)
+                return i;
+    return -1;
+}
+
+void PresetManager::setCurrentIndex (int index)
+{
+    const juce::ScopedLock sl (lock);
+    currentKey = keyFor (index);
+    if (currentKey.isEmpty())
+        currentKey = keyFor (0);
+}
+
+juce::String PresetManager::getCurrentKey() const
+{
+    const juce::ScopedLock sl (lock);
+    return currentKey;
+}
+
+void PresetManager::setCurrentKey (const juce::String& key)
+{
+    const juce::ScopedLock sl (lock);
+    currentKey = key;
+}
+
+bool PresetManager::userPresetExists (const juce::String& name) const
+{
+    const auto clean = juce::File::createLegalFileName (name.trim());
+    return clean.isNotEmpty() && getUserPresetDirectory().getChildFile (clean + ".lmcpreset").existsAsFile();
 }
 
 void PresetManager::applyValues (const std::vector<std::pair<juce::String, float>>& values)
@@ -109,7 +150,7 @@ bool PresetManager::loadPreset (int index)
     if (isFactory (index))
     {
         applyValues (factory[static_cast<size_t> (index)].values);
-        currentIndex = index;
+        setCurrentIndex (index);
         return true;
     }
     const int u = index - getNumFactoryPresets();
@@ -124,7 +165,7 @@ bool PresetManager::loadPreset (int index)
         if (child.hasProperty ("id"))
             values.emplace_back (child["id"].toString(), static_cast<float> (child["value"]));
     applyValues (values);
-    currentIndex = index;
+    setCurrentIndex (index);
     return true;
 }
 
@@ -149,7 +190,7 @@ bool PresetManager::savePreset (const juce::String& name)
     if (xml == nullptr || ! xml->writeTo (file))
         return false;
     refreshUserPresets();
-    currentIndex = getNumFactoryPresets() + userFiles.indexOf (file);
+    setCurrentKey ("user:" + file.getFileNameWithoutExtension());
     return true;
 }
 
@@ -158,9 +199,11 @@ bool PresetManager::deletePreset (int index)
     const int u = index - getNumFactoryPresets();
     if (! juce::isPositiveAndBelow (u, userFiles.size()))
         return false;
+    const bool wasCurrent = index == getCurrentIndex();
     const bool ok = userFiles[u].deleteFile();
     refreshUserPresets();
-    currentIndex = 0;
+    if (ok && wasCurrent)
+        setCurrentKey ({}); // the settings stay as they are, they just have no name any more
     return ok;
 }
 } // namespace lumen

@@ -80,6 +80,8 @@ public:
     int getActiveSlot() const;
     void switchToSlot (int slot);        // stores the current settings in the active slot first
     void copyActiveToOther();
+    juce::ValueTree selectSlot (int slot); // stores the live settings in the slot being left and
+                                           // returns the new slot's (invalid if already selected)
 
     // --- undo / redo: GUI edits only ---------------------------------------------------------
     // The parameter tree has no undo manager, so host automation is never recorded. Undo steps
@@ -108,6 +110,7 @@ private:
     void parameterValueChanged (int, float) override {}
     void parameterGestureChanged (int, bool gestureIsStarting) override;
     void commitUndoStepIfChanged();
+    void markUndoStart();
 
     ParameterReader reader;
     CompressorEngine engine;
@@ -122,6 +125,7 @@ private:
     int activeSlot = 0;
 
     ParamSnapshot undoBefore;
+    int undoBeforeSlot = 0;
     int openGestures = 0, batchDepth = 0;
     bool applyingSnapshot = false;
 
