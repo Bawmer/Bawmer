@@ -132,6 +132,30 @@ def load() -> tuple[BTC, float, float]:
     return net.eval(), mean, std
 
 
+def tuning(mono: np.ndarray) -> float:
+    """Cents the music is away from A440, -50 to 50: the circular mean of its spectral peaks.
+
+    Own code because it also says when there is no common tuning at all.
+    """
+    size = 8192
+    if len(mono) < size:
+        return 0.0
+    frames = np.lib.stride_tricks.sliding_window_view(mono, size)[::size // 2]
+    frames = frames[:: max(1, len(frames) // 400)]
+    level = np.log(np.abs(np.fft.rfft(frames * np.hanning(size), axis=1)) + 1e-9)
+    a, b, c = level[:, :-2], level[:, 1:-1], level[:, 2:]
+    peak = (b > a) & (b >= c) & (b > level.max(axis=1, keepdims=True) - 5)
+    a, b, c = a[peak], b[peak], c[peak]
+    hz = (np.nonzero(peak)[1] + 1 + 0.5 * (a - c) / (a - 2 * b + c)) * SR / size
+    use = (hz > 150) & (hz < 2000)
+    if not use.any():
+        return 0.0
+    pull = np.exp(b[use]) * np.exp(24j * np.pi * np.log2(hz[use] / 440))
+    if abs(pull.sum()) < 0.2 * np.abs(pull).sum():  # no common tuning
+        return 0.0
+    return float(np.angle(pull.sum()) / (2 * np.pi) * 100)
+
+
 @torch.inference_mode()
 def scores(audio44: np.ndarray, device: torch.device) -> np.ndarray:
     """Log probability of every chord in every frame, (frames, 170)."""
@@ -139,8 +163,10 @@ def scores(audio44: np.ndarray, device: torch.device) -> np.ndarray:
 
     mono = soxr.resample(audio44.mean(axis=0), 44100, SR)
     mono = np.pad(mono, (0, max(0, SR - len(mono))))
-    # tuning=0: what the network was trained with, and librosa's tuning estimate can crash with current numba.
-    cqt = np.abs(librosa.cqt(mono, sr=SR, hop_length=HOP, n_bins=144, bins_per_octave=24, tuning=0.0))
+    # The network copes with small deviations; beyond them chords flip to the neighbouring semitone.
+    cents = tuning(mono)
+    bins = cents / 50 if abs(cents) > 25 else 0.0
+    cqt = np.abs(librosa.cqt(mono, sr=SR, hop_length=HOP, n_bins=144, bins_per_octave=24, tuning=bins))
     net, mean, std = load()
     net.to(device)
     x = (np.log(cqt.T + 1e-6) - mean) / std

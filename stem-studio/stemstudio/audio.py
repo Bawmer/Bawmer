@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -50,8 +51,9 @@ def _read_ffmpeg(path: Path) -> tuple[np.ndarray, int]:
     exe = ffmpeg()
     if not exe:
         raise ValueError("This format needs FFmpeg, which was not found. Use WAV, AIFF, FLAC or MP3.")
-    decoded = path.with_name(path.stem + ".decoded.wav")
-    try:
+    # Never next to the source: that is the user's folder, and a file of that name may exist.
+    with tempfile.TemporaryDirectory(prefix="stemstudio-") as folder:
+        decoded = Path(folder) / "decoded.wav"
         # Keeps the source sample rate.
         result = subprocess.run(
             [exe, "-v", "error", "-nostdin", "-y", "-i", str(path), "-vn", "-c:a", "pcm_f32le", str(decoded)],
@@ -59,8 +61,6 @@ def _read_ffmpeg(path: Path) -> tuple[np.ndarray, int]:
         if result.returncode:
             raise ValueError("This file could not be decoded. Is it an audio file?")
         return sf.read(decoded, dtype="float32", always_2d=True)
-    finally:
-        decoded.unlink(missing_ok=True)
 
 
 def resample(audio: np.ndarray, source: int, target: int, length: int | None = None) -> np.ndarray:

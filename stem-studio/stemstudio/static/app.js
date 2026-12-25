@@ -237,6 +237,7 @@ function buildSession(id, s) {
   $('s-meta').textContent = [
     `${s.bpm} ${bpm}`, ...(s.key ? [s.key] : []), `${s.sample_rate / 1000} kHz`, time(s.duration), `${s.elapsed} s on ${s.device === 'cuda' ? 'GPU' : 'CPU'}`,
     ...(s.gain_db < -0.01 ? [`all files ${s.gain_db} dB to avoid clipping`] : []),
+    ...(s.warnings || []),
   ].join('  ·  ');
 
   const lanes = $('lanes');

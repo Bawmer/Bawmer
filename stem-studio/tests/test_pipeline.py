@@ -124,3 +124,37 @@ def test_chords_reach_every_output(tmp_path, fake_models):
     quiet = render(tmp_path, play([C, AM], 2.0), midi=False)
     assert len(quiet["chords"]) == 2 and quiet["chords_midi"] is None
     assert not (Path(quiet["folder"]) / "MIDI").exists()
+
+
+@pytest.mark.parametrize("part,warning", [
+    ("chords.detect", "Chord detection failed"), ("transcribe", "Bass MIDI failed"),
+    ("estimate_bpm", "Tempo detection failed")])
+def test_a_failing_extra_keeps_the_stems(tmp_path, fake_models, song, monkeypatch, part, warning):
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(f"stemstudio.pipeline.{part}", boom)
+    s = render(tmp_path, song, stems=["bass"])
+    assert s["warnings"] == [warning]
+    assert all((Path(s["folder"]) / t["file"]).exists() for t in s["tracks"])
+
+
+def test_long_title_cut_at_a_space(tmp_path, fake_models, song):
+    sf.write(tmp_path / "a.wav", song.T, 44100)
+    title = "x" * 79 + " (Remix)"
+    s = pipeline.run(tmp_path / "a.wav", title, tmp_path / "out", pipeline.Settings(["bass"], device="cpu", midi=False))
+    assert Path(s["folder"]).name == "x" * 79 and (Path(s["folder"]) / s["tracks"][0]["file"]).exists()
+
+
+def test_decoding_leaves_the_users_folder_alone(tmp_path, song):
+    import subprocess
+
+    folder = tmp_path / "music"
+    folder.mkdir()
+    sf.write(tmp_path / "a.wav", song.T, 44100)
+    subprocess.run([audio.ffmpeg(), "-v", "error", "-i", str(tmp_path / "a.wav"), "-c:a", "aac",
+                    str(folder / "Song.m4a")], check=True)
+    (folder / "Song.decoded.wav").write_bytes(b"mine")
+    assert audio.read(folder / "Song.m4a")[1] == 44100
+    assert (folder / "Song.decoded.wav").read_bytes() == b"mine"
+    assert len(list(folder.iterdir())) == 2

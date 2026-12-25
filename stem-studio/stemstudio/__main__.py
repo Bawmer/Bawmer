@@ -15,6 +15,10 @@ def _log_to_file(name: str) -> None:
         from .models import data_dir
 
         data_dir().mkdir(parents=True, exist_ok=True)
+        try:  # keep the log of the run before: that is the one with the error
+            (data_dir() / name).replace(data_dir() / f"{name}.old")
+        except OSError:
+            pass
         log = open(data_dir() / name, "w", encoding="utf-8", buffering=1)
         sys.stdout = sys.stdout or log
         sys.stderr = sys.stderr or log

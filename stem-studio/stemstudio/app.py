@@ -79,6 +79,8 @@ def launch(port: int = 0, browser: bool = False, out: Path | None = None, engine
 
     if webview:
         try:
+            if hasattr(webview, "settings"):
+                webview.settings["ALLOW_DOWNLOADS"] = True  # the MIDI links; off by default
             holder["window"] = webview.create_window("Stem Studio", url, width=1440, height=900,
                                                      min_size=(980, 640), background_color="#17181b")
             webview.start()
@@ -94,6 +96,8 @@ def launch(port: int = 0, browser: bool = False, out: Path | None = None, engine
                 thread.join(1)
         except KeyboardInterrupt:
             pass
+    if announced:
+        _withdraw(announced)  # first, so that the plugin does not send a new job to a closing app
     # Let a running job notice the shutdown so it removes its unfinished folder.
     studio = app.state.studio
     for job in list(studio.jobs.values()):
@@ -101,8 +105,6 @@ def launch(port: int = 0, browser: bool = False, out: Path | None = None, engine
     deadline = time.monotonic() + 20
     while any(j.state == "running" for j in studio.jobs.values()) and time.monotonic() < deadline:
         time.sleep(0.1)
-    if announced:
-        _withdraw(announced)
     server.should_exit = True
     shutil.rmtree(studio.uploads, ignore_errors=True)
     return 0

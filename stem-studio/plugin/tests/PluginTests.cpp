@@ -137,7 +137,7 @@ static juce::File makeSession (const juce::File& folder)
         std::unique_ptr<juce::AudioFormatWriter> w (juce::WavAudioFormat().createWriterFor (stream.release(), 44100, 2, 32, {}, 0));
         w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
     }
-    folder.getChildFile ("session.json").replaceWithText (R"({"title": "Two", "bpm": 120, "duration": 3.0, "sample_rate": 44100, "key": "A minor",
+    folder.getChildFile ("session.json").replaceWithText (R"({"title": "Two", "bpm": 120, "duration": 3.0, "sample_rate": 44100, "key": "A minor", "warnings": ["Bass MIDI failed"],
         "chords_midi": "MIDI/00 Chords.mid", "chords": [{"start": 0, "end": 1.5, "name": "Am"}, {"start": 1.5, "end": 3, "name": "F/A"}], "tracks": [
         {"label": "A", "color": "#e8618c", "file": "Audio/0.wav", "midi": null, "notes": [], "silent": false, "peaks": [[-0.2, 0.2], [-0.5, 0.5]]},
         {"label": "B", "color": "#e5a03b", "file": "Audio/1.wav", "midi": "MIDI/1.mid", "notes": [[0, 1, 60, 90]], "silent": false, "peaks": []},
@@ -154,6 +154,7 @@ static void testPlayer (const juce::File& folder)
     prepare (*p, 48000, 480); // another rate than the files
     CHECK (p->openSession (makeSession (folder.getChildFile ("Two"))));
     CHECK (p->session()->key == "A minor" && p->session()->chords.size() == 2 && p->session()->chords[1].name == "F/A");
+    CHECK (p->notice == "Bass MIDI failed");
     CHECK (p->session()->chordMidi.getFileName() == "00 Chords.mid");
     juce::AudioBuffer<float> b (2, 480);
     juce::MidiBuffer midi;
@@ -176,6 +177,69 @@ static void testPlayer (const juce::File& folder)
     CHECK (std::abs (p->player.position() - 2.1) < 0.05);
     p->player.stop();
     CHECK (juce::exactlyEqual (level(), 0.0f));
+}
+
+/** Answers like the real engine, which knows only its own jobs. */
+struct FakeEngine : juce::Thread
+{
+    explicit FakeEngine (bool ownsJob) : Thread ("fake engine"), owns (ownsJob)
+    {
+        CHECK (listener.createListener (0, "127.0.0.1"));
+        startThread();
+    }
+    ~FakeEngine() override
+    {
+        signalThreadShouldExit();
+        listener.close();
+        stopThread (5000);
+    }
+    void announce()
+    {
+        Engine::home().createDirectory();
+        Engine::home().getChildFile ("engine.json").replaceWithText ("{\"port\": " + juce::String (listener.getBoundPort()) + "}");
+    }
+    void run() override
+    {
+        while (! threadShouldExit())
+        {
+            const std::unique_ptr<juce::StreamingSocket> client (listener.waitForNextConnection());
+            if (client == nullptr)
+                continue;
+            char text[4096] {};
+            client->waitUntilReady (true, 1000);
+            client->read (text, sizeof (text) - 1, false);
+            const juce::String request (text);
+            juce::String status ("200 OK"), body ("{\"plugin_api\": 1}");
+            if (request.startsWith ("POST"))
+            {
+                status = "201 Created";
+                body = "{\"id\": \"job\"}";
+            }
+            else if (request.startsWith ("GET /api/jobs"))
+                body = owns ? "[{\"id\": \"job\", \"state\": \"running\", \"message\": \"Working\", \"progress\": 0.5}]" : "[]";
+            const auto answer = "HTTP/1.1 " + status + "\r\n\r\n" + body;
+            client->write (answer.toRawUTF8(), static_cast<int> (answer.getNumBytesAsUTF8()));
+        }
+    }
+    juce::StreamingSocket listener;
+    const bool owns;
+};
+
+static void testJobSurvivesAnotherEngine (const juce::File& song)
+{
+    if (juce::SystemStats::getEnvironmentVariable ("STEMSTUDIO_HOME", {}).isEmpty())
+        return; // never write into the real installation
+    FakeEngine first (true), second (false);
+    first.announce();
+    Engine engine;
+    engine.submit (song, "Song", {});
+    for (int i = 0; i < 100 && engine.snapshot().message != "Working"; ++i)
+        pump (50);
+    CHECK (engine.snapshot().message == "Working");
+    second.announce(); // the desktop app was started
+    engine.connect();  // and the plugin window opened again
+    pump (1500);
+    CHECK (engine.snapshot().job == Engine::Job::active && engine.snapshot().message == "Working");
 }
 
 static void testEndToEnd (const juce::File& song)
@@ -259,6 +323,7 @@ int main()
         folder.createDirectory();
         testRecording();
         testPlayer (folder);
+        testJobSurvivesAnotherEngine (folder);
         folder.deleteRecursively();
     }
     std::cout << (failures == 0 ? "all plugin checks passed\n" : "plugin checks FAILED\n");

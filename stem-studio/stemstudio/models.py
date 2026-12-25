@@ -98,7 +98,7 @@ def _download_patiently(url, dest, sha256, tick, cancelled, waiting: Callable[[]
 
 
 def _save(obj, path: Path) -> None:
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(f"{path.stem}-{os.getpid()}.tmp")
     torch.save(obj, tmp)
     os.replace(tmp, path)
 
@@ -114,11 +114,14 @@ def install(stem: str, ckpt: Path) -> None:
 
 def ensure(stems, progress: Callable[[float, str], None] = lambda f, m: None, cancelled=lambda: None) -> None:
     with _lock:
+        for left in model_dir().glob("*.download"):  # from a process that was killed long ago
+            if time.time() - left.stat().st_mtime > 86400:
+                left.unlink(missing_ok=True)
         todo = missing(stems)
         for i, stem in enumerate(todo):
             url = (f"https://huggingface.co/{MANIFEST['repo']}/resolve/{MANIFEST['revision']}"
                    f"/v1/bs_mega_53stem_{stem}_mvsep.ckpt")
-            tmp = model_dir() / f"{stem}.download"
+            tmp = model_dir() / f"{stem}-{os.getpid()}.download"  # the app and the plugin's engine may both download
             message = f"Downloading model {i + 1} of {len(todo)}"
             _download_patiently(
                 url, tmp, MANIFEST["sha256"][stem],

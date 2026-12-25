@@ -1,6 +1,6 @@
 ; Windows setup: the VST3 plugin plus the separation engine (the Stem Studio app).
 ; Build: ISCC /DPluginDir=<folder with "Stem Studio.vst3"> /DEngineWheel=<stemstudio-*.whl> StemStudio.iss
-#define Version "1.2.0"
+#define Version "1.2.1"
 
 [Setup]
 AppId={{6C0B0C5E-2D0E-4C0B-9B53-3B6E5A5D7C18}
@@ -36,6 +36,7 @@ Name: engine; Description: "Separation engine and desktop app (downloads about 3
 [Files]
 Source: "{#PluginDir}\Stem Studio.vst3\*"; DestDir: "{commoncf64}\VST3\Stem Studio.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs
 Source: "{#EngineWheel}"; DestDir: "{app}\engine"; Flags: ignoreversion
+Source: "..\..\constraints.txt"; DestDir: "{app}\engine"; Flags: ignoreversion
 Source: "..\..\install.ps1"; DestDir: "{app}\engine"; Flags: ignoreversion
 Source: "..\..\Install Stem Studio.bat"; DestDir: "{app}\engine"; Flags: ignoreversion
 Source: "..\..\icon.ico"; DestDir: "{app}\engine"; Flags: ignoreversion
@@ -71,13 +72,24 @@ end;
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Engine: String;
+  Code: Integer;
+  Remove: Boolean;
 begin
   Engine := ExpandConstant('{localappdata}\StemStudio');
-  if (Step <> usPostUninstall) or UninstallSilent or not DirExists(Engine) then
+  if (Step <> usPostUninstall) or not DirExists(Engine) then
     exit;
-  if MsgBox('Also remove the separation engine, the desktop app and the downloaded models?' + #13#10 +
-      'Your stems and recordings in the Music folder are kept.', mbConfirmation, MB_YESNO) = IDYES then
+  { A silent uninstall keeps the engine unless it is told otherwise. }
+  if UninstallSilent then
+    Remove := Pos('/REMOVEENGINE', Uppercase(GetCmdTail)) > 0
+  else
+    Remove := MsgBox('Also remove the separation engine, the desktop app and the downloaded models?' + #13#10 +
+      'Your stems and recordings in the Music folder are kept.', mbConfirmation, MB_YESNO) = IDYES;
+  if Remove then
   begin
+    { A running engine locks its files. }
+    Exec('powershell.exe', '-NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name like ''python%''\" | ' +
+      'Where-Object { $_.CommandLine -like ''*-m stemstudio*'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; Start-Sleep 2"',
+      '', SW_HIDE, ewWaitUntilTerminated, Code);
     DelTree(Engine, True, True, True);
     DeleteFile(ExpandConstant('{userdesktop}\Stem Studio.lnk'));
     DeleteFile(ExpandConstant('{userprograms}\Stem Studio.lnk'));

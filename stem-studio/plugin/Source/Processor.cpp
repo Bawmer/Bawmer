@@ -160,14 +160,14 @@ bool StemStudioProcessor::openSession (const juce::File& folder)
     juce::String error;
     if (auto loaded = Session::load (folder, error))
     {
-        notice = {};
+        notice = loaded->warnings.joinIntoString (". ");
         currentSession = loaded;
         player.setSession (loaded);
     }
     else
         notice = error;
     sendChangeMessage();
-    return notice.isEmpty();
+    return error.isEmpty();
 }
 
 void StemStudioProcessor::changeListenerCallback (juce::ChangeBroadcaster*)

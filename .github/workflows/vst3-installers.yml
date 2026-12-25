@@ -72,8 +72,12 @@ jobs:
           if ($p.ExitCode) { throw "setup returned $($p.ExitCode)" }
           & "$env:LOCALAPPDATA\StemStudio\env\Scripts\python.exe" -I -c "import stemstudio; print(stemstudio.__version__)"
           if ($LASTEXITCODE) { throw 'engine broken after reinstall' }
-          Start-Process "$env:ProgramFiles\Stem Studio\unins000.exe" '/VERYSILENT' -Wait
+          Start-Process "$env:LOCALAPPDATA\StemStudio\env\Scripts\pythonw.exe" '-I -m stemstudio --engine'
+          foreach ($i in 1..60) { if (Test-Path "$env:LOCALAPPDATA\StemStudio\engine.json") { break }; Start-Sleep 1 }
+          if (-not (Test-Path "$env:LOCALAPPDATA\StemStudio\engine.json")) { throw 'engine did not start' }
+          Start-Process "$env:ProgramFiles\Stem Studio\unins000.exe" '/VERYSILENT /REMOVEENGINE' -Wait
           if (Test-Path "$env:CommonProgramFiles\VST3\Stem Studio.vst3") { throw 'plugin left behind' }
+          if (Test-Path "$env:LOCALAPPDATA\StemStudio\env") { Get-ChildItem -Recurse -File "$env:LOCALAPPDATA\StemStudio" | Select-Object -First 10 FullName; throw 'engine left behind' }
 
   lumen:
     runs-on: windows-latest

@@ -43,7 +43,8 @@ Run 'Installing PyTorch (about 3 GB with CUDA)' { & $uv pip install --python $py
 # The setup program ships a ready-made package; a source checkout is built here.
 $package = Get-ChildItem (Join-Path $PSScriptRoot '*.whl') -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
 if (-not $package) { $package = $PSScriptRoot }
-Run 'Installing Stem Studio' { & $uv pip install --python $python --torch-backend auto $package }
+$versions = Join-Path $PSScriptRoot 'constraints.txt'
+Run 'Installing Stem Studio' { & $uv pip install --python $python --torch-backend auto --constraint $versions $package }
 Run 'Installing the piano model' { & $uv pip install --python $python --no-deps transkun==2.0.1 }
 
 Run 'Checking the GPU' {

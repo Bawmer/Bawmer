@@ -27,6 +27,9 @@ std::shared_ptr<const Session> Session::load (const juce::File& folder, juce::St
     if (auto* chords = json["chords"].getArray())
         for (const auto& c : *chords)
             session->chords.push_back ({ c["start"], c["end"], c["name"].toString() });
+    if (auto* warnings = json["warnings"].getArray())
+        for (const auto& w : *warnings)
+            session->warnings.add (w.toString());
     session->seconds = json["duration"];
     session->sampleRate = json["sample_rate"];
     for (const auto& t : *list)

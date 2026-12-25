@@ -125,3 +125,17 @@ def test_rebound_is_not_a_second_hit():
     y = clicks([0.5, 0.6, 1.5, 1.62], [0.9, 0.35, 0.9, 0.9], 2.5, 60, 60)
     hits = transcribe_drums(y, SR, "kick", 36)
     assert np.allclose([h.start for h in hits], [0.5, 1.5, 1.62], atol=0.012)
+
+
+def test_processes_starting_together_do_not_break_each_other(tmp_path):
+    """They used to corrupt a shared cache of compiled code, and every later run crashed."""
+    import os
+    import subprocess
+    import sys
+
+    code = ("import numpy as np; from stemstudio.tempo import estimate_bpm; t = np.arange(44100 * 10) / 44100 % 0.5;"
+            "y = (np.sin(345 * t) * np.exp(-t * 18)).astype('f'); assert abs(estimate_bpm(np.stack([y, y])) - 120) < 1")
+    env = {k: v for k, v in os.environ.items() if k != "NUMBA_CACHE_DIR"}
+    together = [subprocess.Popen([sys.executable, "-c", code], env=env) for _ in range(3)]
+    assert [p.wait(180) for p in together] == [0, 0, 0]
+    assert subprocess.run([sys.executable, "-c", code], env=env).returncode == 0

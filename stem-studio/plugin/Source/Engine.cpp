@@ -99,12 +99,14 @@ void Engine::run()
 
         if (request != nullptr)
         {
+            if (jobId.isNotEmpty()) // replaced; before ensureOnline(), which may move on to another engine
+                http ("DELETE", "/api/jobs/" + std::exchange (jobId, {}));
             if (ensureOnline())
                 startJob (*request);
             else
                 update ([] (Snapshot& s) { s.job = Job::failed; s.message = s.linkMessage; });
         }
-        else if (online)
+        else if (online && jobId.isEmpty()) // a running job is only known to the engine we already talk to
             ensureOnline();
 
         if (stop && jobId.isNotEmpty())
@@ -191,9 +193,6 @@ bool Engine::ensureOnline()
 
 void Engine::startJob (const Request& request)
 {
-    if (jobId.isNotEmpty()) // replaced by a new request
-        http ("DELETE", "/api/jobs/" + std::exchange (jobId, {}));
-
     auto* body = new juce::DynamicObject();
     const juce::var holder (body);
     body->setProperty ("path", request.audio.getFullPathName());

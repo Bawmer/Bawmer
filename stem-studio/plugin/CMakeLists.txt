@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(StemStudioPlugin VERSION 1.2.0 LANGUAGES C CXX)
+project(StemStudioPlugin VERSION 1.2.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -40,4 +40,4 @@ target_compile_definitions(plugin_tests PRIVATE ${DEFINITIONS}
     JucePlugin_Name="Stem Studio" JUCE_MODAL_LOOPS_PERMITTED=1)
 target_link_libraries(plugin_tests PRIVATE juce::juce_audio_utils juce::juce_recommended_config_flags)
 add_test(NAME plugin_tests COMMAND plugin_tests)
-set_tests_properties(plugin_tests PROPERTIES ENVIRONMENT "STEMSTUDIO_RECORDINGS=${CMAKE_BINARY_DIR}/test-recordings")
+set_tests_properties(plugin_tests PROPERTIES ENVIRONMENT "STEMSTUDIO_RECORDINGS=${CMAKE_BINARY_DIR}/test-recordings;STEMSTUDIO_HOME=${CMAKE_BINARY_DIR}/test-home")

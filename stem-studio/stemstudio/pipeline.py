@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gc
 import json
+import logging
 import re
 import shutil
 import tempfile
@@ -17,10 +18,12 @@ import torch
 
 from . import audio, chords, models, reaper, separate, stems
 from .midi import bleed, piano, transcribe
+from .midi.notes import Performance
 from .midi.writer import write_chords, write_midi
 from .stems import KIT, RESIDUAL, STEMS
 from .tempo import estimate_bpm
 
+log = logging.getLogger(__name__)
 COLORS = {
     "Vocals": "#e8618c", "Drums": "#e5a03b", "Percussion": "#c9b458", "Bass": "#8b7be8", "Guitar": "#5fae6b",
     "Keys": "#4aa3df", "Synth": "#3fbfb0", "Strings": "#c77dd1", "Winds": "#dd7a4f", "Rest": "#8a909c",
@@ -57,7 +60,7 @@ class Settings:
 
 
 def safe_name(text: str) -> str:
-    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", text).strip(" .")[:80]
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", text).strip(" .")[:80].rstrip(" .")  # Windows drops them from folder names
     if re.fullmatch(r"(?i)con|prn|aux|nul|com\d|lpt\d", text):
         text += "_"
     return text or "Untitled"
@@ -245,17 +248,31 @@ def _export(folder: Path, title, mix, mix44, sr, scratch, settings: Settings, de
         })
         tick((i + 1) / (len(settings.stems) + 1))
 
+    warnings: list[str] = []
+
+    def attempt(what: str, work: Callable, fallback):
+        """The stems are finished by now: a failing extra must not cost the user the whole job."""
+        try:
+            return work()
+        except Cancelled:
+            raise
+        except Exception:
+            log.exception("%s failed", what)
+            warnings.append(f"{what} failed")
+            return fallback
+
     stage(0.86, 0.88, "Finding the tempo")
     seconds = n / sr
     bpm, bpm_source = settings.bpm, "manual"
     if bpm is None:
-        bpm, bpm_source = estimate_bpm(mix44), "detected"
+        bpm, bpm_source = attempt("Tempo detection", lambda: estimate_bpm(mix44), None), "detected"
     if bpm is None:
         bpm, bpm_source = 120.0, "default"
 
     cancelled()
     stage(0.88, 0.90, "Finding the chords")
-    harmony = chords.detect(mix44, device, None if bpm_source == "default" else bpm)
+    harmony = attempt("Chord detection",
+                      lambda: chords.detect(mix44, device, None if bpm_source == "default" else bpm), [])
     chord_file = None
     parts = {}
 
@@ -268,7 +285,10 @@ def _export(folder: Path, title, mix, mix44, sr, scratch, settings: Settings, de
             if stem != RESIDUAL and STEMS[stem].midi and not track["silent"]:
                 y = stem44(stem)
                 profiles[stem] = bleed.profile(y)
-                parts[stem] = transcribe(stem, y, device, settings.sensitivity, settings.bends, cancelled)
+                parts[stem] = attempt(
+                    f"{track['label']} MIDI",
+                    lambda stem=stem, y=y: transcribe(stem, y, device, settings.sensitivity, settings.bends, cancelled),
+                    Performance())
             tick((i + 1) / len(tracks))
         piano.unload()
         _free(device)
@@ -312,7 +332,7 @@ def _export(folder: Path, title, mix, mix44, sr, scratch, settings: Settings, de
         "key": str(key) if key else None, "chords_midi": chord_file,
         "chords": [{"start": round(c.start, 3), "end": round(c.end, 3), "name": text}
                    for c, (_, text) in zip(harmony, names)],
-        "tracks": tracks,
+        "warnings": warnings, "tracks": tracks,
     }
     (folder / "session.json").write_text(json.dumps(session), encoding="utf-8")
     return session

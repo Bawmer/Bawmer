@@ -89,3 +89,14 @@ def test_chord_midi(tmp_path):
             marks.append((now / song.ticks_per_beat, m.text))
     assert marks == [(0, "C/E"), (4, "Am7")]
     assert sum(m.type == "note_on" for m in song.tracks[1]) == 9
+
+
+@pytest.mark.parametrize("cents", [-45, 45])
+def test_recordings_away_from_a440(cents):
+    import soxr
+
+    y = play([C, AM, F, G7], 2.0)
+    speed = 2 ** (cents / 1200)
+    y = soxr.resample(y.T, SR * speed, SR).T
+    assert chords.tuning(soxr.resample(y.mean(axis=0), SR, chords.SR)) == pytest.approx(cents, abs=8)
+    assert [chords.label(c, None) for c in chords.detect(y, CPU)] == ["C", "Am", "F", "G7"]
