@@ -240,7 +240,8 @@ switch is touched (48 mode / channel / model combinations compared at 24 bits).
 * Vari-Mu and FET renders depended on what had been played before.
 * Typed values follow the unit shown: "2 s" and "16 kHz" were read as 2 ms and 16 Hz.
 * The current preset is remembered by name. It was a list position, so after presets were added or
-  removed a session could show, and delete, the wrong one. Deleting and replacing now ask first.
+  removed a session could show, and delete, the wrong one. Deleting and replacing now ask first,
+  and open dialogs close with the plugin window.
 * Undoing an A/B switch overwrote one slot with the other.
 * The transfer-curve display shows the operating point in Analog + Feedback.
 

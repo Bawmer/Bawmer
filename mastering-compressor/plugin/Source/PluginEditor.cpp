@@ -203,6 +203,13 @@ MainPanel::MainPanel (LumenAudioProcessor& p)
     refresh();
 }
 
+MainPanel::~MainPanel()
+{
+    // An open dialog must not outlive the editor: the host may unload the plugin next.
+    // (`question` closes itself.)
+    delete saveDialog.getComponent();
+}
+
 void MainPanel::loadPresetList()
 {
     proc.presets.refreshUserPresets();
@@ -241,11 +248,12 @@ void MainPanel::confirm (const juce::String& title, const juce::String& message,
                          std::function<void()> onYes)
 {
     juce::Component::SafePointer<MainPanel> safe (this);
-    juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, title, message, action, "Cancel", this,
-                                        juce::ModalCallbackFunction::create ([safe, onYes] (int result) {
-                                            if (result == 1 && safe != nullptr)
-                                                onYes();
-                                        }));
+    const auto options = juce::MessageBoxOptions::makeOptionsOkCancel (juce::MessageBoxIconType::QuestionIcon, title, message,
+                                                                       action, "Cancel", this);
+    question = juce::AlertWindow::showScopedAsync (options, [safe, onYes] (int result) {
+        if (result == 1 && safe != nullptr)
+            onYes();
+    });
 }
 
 void MainPanel::saveUserPreset (const juce::String& name)
@@ -261,6 +269,7 @@ void MainPanel::saveUserPreset (const juce::String& name)
 void MainPanel::showSaveDialog()
 {
     auto* w = new juce::AlertWindow ("Save Preset", "Name for the user preset:", juce::MessageBoxIconType::NoIcon);
+    saveDialog = w;
     w->addTextEditor ("name", proc.presets.isCurrentUserPreset() ? proc.presets.getCurrentName() : juce::String ("My Preset"));
     w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));

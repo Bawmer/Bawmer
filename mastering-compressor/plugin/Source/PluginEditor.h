@@ -46,6 +46,7 @@ public:
     static constexpr int kWidth = 1180, kHeight = 760;
 
     explicit MainPanel (LumenAudioProcessor&);
+    ~MainPanel() override;
     void paint (juce::Graphics&) override;
     void resized() override;
     void refresh(); // called by the editor timer (30 Hz)
@@ -85,6 +86,8 @@ private:
     GainHistoryView history;
     uint32_t historyReadIndex = 0;
     juce::String shownPresetKey;
+    juce::ScopedMessageBox question;
+    juce::Component::SafePointer<juce::AlertWindow> saveDialog;
 
     // main controls
     Knob threshold, ratio, attack, release, hold, knee, lookahead, makeup, mix, link;
